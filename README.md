@@ -20,6 +20,4 @@ The shared `x64-debug` and `x64-release` presets require `VCPKG_ROOT` to point t
 
 ## Contributing
 
-Open a pull request against `main` and use a [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/) title such as `fix(ui): correct column alignment`. Pull requests are squash-merged after the title, `clang-format`, and Windows x64 Debug build checks pass. Use `feat` for features and `fix` for fixes, with an optional scope. Mark breaking changes with `!` in the title or a `BREAKING CHANGE:` footer in the PR description.
-
-Format C and C++ files with the repository's `.clang-format` configuration. The repository uses LF for text files, including on Windows. Dependabot checks the vcpkg registry baseline weekly.
+See the [contributing guide](CONTRIBUTING.md) for the issue and pull request workflow.
