@@ -20,7 +20,7 @@ jobs:
           persist-credentials: false
       - name: Check the PR title or push commit subject
         shell: pwsh
-        run: ./.github/scripts/test-conventional-commit.ps1
+        run: ./.github/scripts/Test-ConventionalCommit.ps1
 
   format:
     name: C++ formatting
@@ -31,7 +31,7 @@ jobs:
           persist-credentials: false
       - name: Check clang-format
         shell: pwsh
-        run: ./.github/scripts/test-cpp-format.ps1
+        run: ./.github/scripts/Test-CppFormat.ps1
 
   powershell-lint:
     name: PowerShell lint
@@ -45,7 +45,7 @@ jobs:
         run: Install-PSResource -Name PSScriptAnalyzer -Version 1.25.0 -Repository PSGallery -TrustRepository -Scope CurrentUser
       - name: Analyze PowerShell scripts
         shell: pwsh
-        run: ./.github/scripts/test-powershell.ps1
+        run: ./.github/scripts/Test-PowerShellScript.ps1
 
   windows-debug:
     name: Windows x64 Debug
@@ -57,7 +57,7 @@ jobs:
       - name: Configure and build
         shell: pwsh
         run: |
-          . ./.github/scripts/configure-windows-debug.ps1
+          . ./.github/scripts/Initialize-WindowsDebugBuild.ps1
           cmake --build --preset x64-debug
 
   clang-tidy:
@@ -70,8 +70,8 @@ jobs:
       - name: Analyze Windows x64 Debug
         shell: pwsh
         run: |
-          . ./.github/scripts/configure-windows-debug.ps1
-          ./.github/scripts/run-clang-tidy.ps1 "$env:ProgramFiles/LLVM/bin/clang-tidy.exe"
+          . ./.github/scripts/Initialize-WindowsDebugBuild.ps1
+          ./.github/scripts/Invoke-ClangTidy.ps1 "$env:ProgramFiles/LLVM/bin/clang-tidy.exe"
 
   codeql:
     name: CodeQL C++
@@ -91,7 +91,7 @@ jobs:
       - name: Configure and build
         shell: pwsh
         run: |
-          . ./.github/scripts/configure-windows-debug.ps1
+          . ./.github/scripts/Initialize-WindowsDebugBuild.ps1
           cmake --build --preset x64-debug
       - name: Analyze and upload results
         uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
