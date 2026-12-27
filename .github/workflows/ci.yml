@@ -15,14 +15,12 @@ jobs:
     name: Conventional Commit
     runs-on: windows-2022
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Check the PR title or push commit subject
         shell: pwsh
-        run: |
-          $event = Get-Content -LiteralPath $env:GITHUB_EVENT_PATH -Raw | ConvertFrom-Json
-          $subject = $event.pull_request.title ?? ($event.head_commit.message -split '\r?\n', 2)[0]
-          if ($subject -cnotmatch '^[a-z]+(?:\([\w.-]+\))?!?: \S.*$') {
-            throw 'Use a Conventional Commit subject, for example fix(ui): correct column alignment.'
-          }
+        run: ./.github/scripts/test-conventional-commit.ps1
 
   format:
     name: C++ formatting
@@ -33,9 +31,21 @@ jobs:
           persist-credentials: false
       - name: Check clang-format
         shell: pwsh
-        run: |
-          $files = @(git ls-files -- '*.cpp' '*.c' '*.cc' '*.cxx' '*.h' '*.hpp' '*.hh' '*.hxx' '*.ixx' '*.cppm' '*.inl')
-          & "$env:ProgramFiles/LLVM/bin/clang-format.exe" --dry-run --Werror -- @files
+        run: ./.github/scripts/test-cpp-format.ps1
+
+  powershell-lint:
+    name: PowerShell lint
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install PSScriptAnalyzer
+        shell: pwsh
+        run: Install-PSResource -Name PSScriptAnalyzer -Version 1.25.0 -Repository PSGallery -TrustRepository -Scope CurrentUser
+      - name: Analyze PowerShell scripts
+        shell: pwsh
+        run: ./.github/scripts/test-powershell.ps1
 
   windows-debug:
     name: Windows x64 Debug

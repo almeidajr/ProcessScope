@@ -1,16 +1,30 @@
-param([string]$ClangTidy = 'clang-tidy')
+#Requires -Version 7.6
 
-$build = 'out/build/x64-debug'
-$root = $PWD.Path
-$firstParty = '(src|tests)[\\/]'
-$database = Get-Content -LiteralPath "$build/compile_commands.json" -Raw | ConvertFrom-Json
-$files = @($database | ForEach-Object { [IO.Path]::GetFullPath($_.file, $_.directory) } |
-    Where-Object { [IO.Path]::GetRelativePath($root, $_) -match "^$firstParty" } |
-    Sort-Object -Unique)
-if ($files.Count -eq 0) { throw 'No ProcessScope sources in the Windows x64 Debug compilation database.' }
+param(
+    [string]$ClangTidy = 'clang-tidy'
+)
 
-$headerRoot = ($root -split '[\\/]' | ForEach-Object { [regex]::Escape($_) }) -join '[\\/]'
-Write-Host "Analyzing $($files.Count) translation unit(s) using $build/compile_commands.json"
-$files | ForEach-Object { Write-Host $_ }
-& $ClangTidy -p $build "--header-filter=^($headerRoot[\\/])?$firstParty" @files
-if ($LASTEXITCODE -ne 0) { throw 'clang-tidy could not complete the analysis.' }
+$buildDirectory = 'out/build/x64-debug'
+$compilationDatabasePath = "$buildDirectory/compile_commands.json"
+$repositoryRoot = $PWD.Path
+$firstPartyPattern = '(src|tests)[\\/]'
+$compilationDatabase = Get-Content -LiteralPath $compilationDatabasePath -Raw -ErrorAction Stop | ConvertFrom-Json
+$translationUnits = @(
+    $compilationDatabase | ForEach-Object { [IO.Path]::GetFullPath($_.file, $_.directory) } |
+        Where-Object { [IO.Path]::GetRelativePath($repositoryRoot, $_) -match "^$firstPartyPattern" } |
+        Sort-Object -Unique
+)
+if ($translationUnits.Count -eq 0) {
+    throw 'No ProcessScope sources in the Windows x64 Debug compilation database.'
+}
+
+$headerRootPattern = ($repositoryRoot -split '[\\/]' | ForEach-Object { [regex]::Escape($_) }) -join '[\\/]'
+Write-Information "Analyzing $($translationUnits.Count) translation unit(s) using $compilationDatabasePath" -InformationAction Continue
+foreach ($translationUnit in $translationUnits) {
+    Write-Information $translationUnit -InformationAction Continue
+}
+
+& $ClangTidy -p $buildDirectory "--header-filter=^($headerRootPattern[\\/])?$firstPartyPattern" @translationUnits
+if ($LASTEXITCODE -ne 0) {
+    throw 'clang-tidy could not complete the analysis.'
+}
