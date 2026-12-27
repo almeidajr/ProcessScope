@@ -10,13 +10,15 @@ Format C and C++ files with the repository's `.clang-format` configuration. The 
 
 ## PowerShell scripts
 
-Use PowerShell 7.6 LTS or newer (`pwsh`) for repository scripts. Use clear names, approved `Verb-SingularNoun` function names, PascalCase parameter names, camelCase local variables, and full cmdlet names. Keep script filenames in kebab-case. Format scripts with `Invoke-Formatter` and the repository's four-space indentation.
+Use PowerShell 7.6 LTS or newer (`pwsh`) for repository scripts. Use PascalCase `Verb-SingularNoun` for function names and runnable `.ps1` filenames, with [verbs approved by PowerShell](https://learn.microsoft.com/en-us/powershell/scripting/developer/cmdlet/approved-verbs-for-windows-powershell-commands). Use PascalCase parameter names, camelCase local variables, and full cmdlet names. Format scripts with `Invoke-Formatter` and the repository's four-space indentation.
+
+Use the same PascalCase name for a module directory, script module, and manifest, such as `ProcessScopeTools/ProcessScopeTools.psm1` and `ProcessScopeTools/ProcessScopeTools.psd1`. Name a Pester test after its target when the file covers one script or function, such as `Test-ConventionalCommit.Tests.ps1`.
 
 The PowerShell lint job checks tracked `.ps1`, `.psm1`, and `.psd1` files with PSScriptAnalyzer's built-in rules and fails on warnings, errors, and parse errors. Run the same check from the repository root:
 
 ```powershell
 Install-PSResource -Name PSScriptAnalyzer -Version 1.25.0 -Repository PSGallery -Scope CurrentUser
-./.github/scripts/test-powershell.ps1
+./.github/scripts/Test-PowerShellScript.ps1
 ```
 
 ## Static analysis
@@ -27,7 +29,7 @@ To compare clang-tidy and Cppcheck locally, use PowerShell 7.6 LTS or newer with
 
 ```powershell
 cmake --preset x64-debug
-(Measure-Command { ./.github/scripts/run-clang-tidy.ps1 | Out-Host }).TotalSeconds
+(Measure-Command { ./.github/scripts/Invoke-ClangTidy.ps1 | Out-Host }).TotalSeconds
 (Measure-Command { cppcheck --project=out/build/x64-debug/compile_commands.json --platform=win64 --enable=warning | Out-Host }).TotalSeconds
 ```
 
