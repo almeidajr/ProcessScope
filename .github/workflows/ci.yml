@@ -13,7 +13,7 @@ permissions:
 jobs:
   conventional-commit:
     name: Conventional Commit
-    runs-on: windows-2022
+    runs-on: windows-2025
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -24,7 +24,7 @@ jobs:
 
   format:
     name: C++ formatting
-    runs-on: windows-2022
+    runs-on: windows-2025
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -35,7 +35,7 @@ jobs:
 
   powershell-lint:
     name: PowerShell lint
-    runs-on: windows-2022
+    runs-on: windows-2025
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -49,7 +49,7 @@ jobs:
 
   windows-debug:
     name: Windows x64 Debug
-    runs-on: windows-2022
+    runs-on: windows-2025
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -62,7 +62,7 @@ jobs:
 
   clang-tidy:
     name: clang-tidy
-    runs-on: windows-2022
+    runs-on: windows-2025
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -71,11 +71,11 @@ jobs:
         shell: pwsh
         run: |
           . ./.github/scripts/Initialize-WindowsDebugBuild.ps1
-          ./.github/scripts/Invoke-ClangTidy.ps1 "$env:ProgramFiles/LLVM/bin/clang-tidy.exe"
+          ./.github/scripts/Invoke-ClangTidy.ps1 "$visualStudioPath/VC/Tools/Llvm/x64/bin/clang-tidy.exe"
 
   codeql:
     name: CodeQL C++
-    runs-on: windows-2022
+    runs-on: windows-2025
     permissions:
       contents: read
       security-events: write

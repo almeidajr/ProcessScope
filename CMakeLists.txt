@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.25)
+cmake_minimum_required(VERSION 4.5)
 
 project(
     ProcessScope
@@ -6,12 +6,17 @@ project(
     LANGUAGES CXX
 )
 
+if(MSVC AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 19.52.37029)
+    message(FATAL_ERROR "ProcessScope requires MSVC 19.52.37029 or newer for /std:c++23.")
+endif()
+
 find_package(wil CONFIG REQUIRED)
 
 add_executable(ProcessScope src/main.cpp)
 target_compile_features(ProcessScope
-    PUBLIC cxx_std_20
+    PRIVATE cxx_std_23
 )
+set_property(TARGET ProcessScope PROPERTY CXX_SCAN_FOR_MODULES OFF)
 
 target_include_directories(ProcessScope
     PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src"
