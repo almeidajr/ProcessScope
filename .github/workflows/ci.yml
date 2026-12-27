@@ -1,0 +1,57 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize, edited, ready_for_review]
+
+permissions:
+  contents: read
+
+jobs:
+  conventional-commit:
+    name: Conventional Commit
+    runs-on: windows-2022
+    steps:
+      - name: Check the PR title or push commit subject
+        shell: pwsh
+        run: |
+          $event = Get-Content -LiteralPath $env:GITHUB_EVENT_PATH -Raw | ConvertFrom-Json
+          $subject = $event.pull_request.title ?? ($event.head_commit.message -split '\r?\n', 2)[0]
+          if ($subject -cnotmatch '^[a-z]+(?:\([\w.-]+\))?!?: \S.*$') {
+            throw 'Use a Conventional Commit subject, for example fix(ui): correct column alignment.'
+          }
+
+  format:
+    name: C++ formatting
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check clang-format
+        shell: pwsh
+        run: |
+          $files = @(git ls-files -- '*.cpp' '*.c' '*.cc' '*.cxx' '*.h' '*.hpp' '*.hh' '*.hxx' '*.ixx' '*.cppm' '*.inl')
+          & "$env:ProgramFiles/LLVM/bin/clang-format.exe" --dry-run --Werror -- @files
+
+  windows-debug:
+    name: Windows x64 Debug
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Configure and build
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          Import-Module "$vs/Common7/Tools/Microsoft.VisualStudio.DevShell.dll"
+          Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
+          $env:VCPKG_ROOT = $env:VCPKG_INSTALLATION_ROOT
+          cmake --preset x64-debug
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build --preset x64-debug
