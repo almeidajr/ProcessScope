@@ -4,7 +4,7 @@ Open [GitHub Issues](https://github.com/almeidajr/ProcessScope/issues) for bugs,
 
 ## Pull requests
 
-Open a pull request against `main` and use a [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/) title such as `fix(ui): correct column alignment`. Pull requests are squash-merged after the title, `clang-format`, PowerShell lint, and Windows x64 Debug build checks pass. Use `feat` for features and `fix` for fixes, with an optional scope. Mark breaking changes with `!` in the title or a `BREAKING CHANGE:` footer in the PR description.
+Open a pull request against `main` and use a [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/) title such as `fix(ui): correct column alignment`. Pull requests are squash-merged after the title, `clang-format`, PowerShell lint, Windows x64 Debug build, and clang-tidy checks pass. Use `feat` for features and `fix` for fixes, with an optional scope. Mark breaking changes with `!` in the title or a `BREAKING CHANGE:` footer in the PR description.
 
 Format C and C++ files with the repository's `.clang-format` configuration. The repository uses LF for text files, including on Windows. Dependabot checks the vcpkg registry baseline weekly.
 
@@ -25,7 +25,11 @@ Install-PSResource -Name PSScriptAnalyzer -Version 1.25.0 -Repository PSGallery 
 
 ## Static analysis
 
-CI runs clang-tidy and CodeQL as advisory checks against the Windows x64 Debug build. Use the clang-tidy bundled with your Visual Studio C++ toolchain so it can read the MSVC standard library headers. clang-tidy findings are in the job log. CodeQL publishes results to GitHub code scanning.
+CI requires clang-tidy to pass against the Windows x64 Debug configuration. Use the clang-tidy bundled with your Visual Studio C++ toolchain so it can read the MSVC standard library headers. The job log contains findings. CodeQL runs as an advisory check and publishes results to GitHub code scanning.
+
+`.clang-tidy` enables checks by default and treats findings in first-party code as errors. Document the reason for each repository-wide exclusion next to it in the config. For a local exception, use a check-specific `NOLINT` or `NOLINTNEXTLINE` with a reason. Apply the same policy to application code and tests.
+
+First-party C++ targets treat MSVC `/W4` compiler warnings as errors in both Debug and Release. Apply this policy to new first-party targets, including tests.
 
 To compare clang-tidy and Cppcheck locally, use PowerShell 7.6 LTS or newer with the Visual Studio x64 developer environment. From the repository root, set `VCPKG_ROOT` as described in the build instructions and put both analyzers on `PATH`.
 

@@ -36,6 +36,7 @@ target_compile_definitions(ProcessScope
 
 if(MSVC)
     foreach(target IN ITEMS ProcessScope)
+        set_property(TARGET ${target} PROPERTY COMPILE_WARNING_AS_ERROR ON)
         target_compile_options(${target}
             PRIVATE
                 /W4

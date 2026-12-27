@@ -1,1 +1,10 @@
-Checks: '-*,clang-analyzer-*'
+Checks:
+  - '*'
+  # These checks enforce LLVM libc implementation rules.
+  - '-llvmlibc-*'
+  # Fuchsia forbids the trailing return types required by modernize-use-trailing-return-type.
+  - '-fuchsia-trailing-return'
+WarningsAsErrors: '*'
+CheckOptions:
+  readability-identifier-naming.DefaultCase: lower_case
+  readability-identifier-naming.MacroDefinitionCase: UPPER_CASE
