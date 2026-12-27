@@ -8,6 +8,8 @@ Open a pull request against `main` and use a [Conventional Commits](https://www.
 
 Format C and C++ files with the repository's `.clang-format` configuration. The repository uses LF for text files, including on Windows. Dependabot checks the vcpkg registry baseline weekly.
 
+Follow the [C++ guidelines](docs/cpp-guidelines.md) for naming, ownership, error handling, and Windows API boundaries.
+
 ## PowerShell scripts
 
 Use PowerShell 7.6 LTS or newer (`pwsh`) for repository scripts. Use PascalCase `Verb-SingularNoun` for function names and runnable `.ps1` filenames, with [verbs approved by PowerShell](https://learn.microsoft.com/en-us/powershell/scripting/developer/cmdlet/approved-verbs-for-windows-powershell-commands). Use PascalCase parameter names, camelCase local variables, and full cmdlet names. Format scripts with `Invoke-Formatter` and the repository's four-space indentation.
@@ -23,7 +25,7 @@ Install-PSResource -Name PSScriptAnalyzer -Version 1.25.0 -Repository PSGallery 
 
 ## Static analysis
 
-CI runs clang-tidy and CodeQL as advisory checks against the Windows x64 Debug build. clang-tidy findings are in the job log. CodeQL publishes results to GitHub code scanning.
+CI runs clang-tidy and CodeQL as advisory checks against the Windows x64 Debug build. Use the clang-tidy bundled with your Visual Studio C++ toolchain so it can read the MSVC standard library headers. clang-tidy findings are in the job log. CodeQL publishes results to GitHub code scanning.
 
 To compare clang-tidy and Cppcheck locally, use PowerShell 7.6 LTS or newer with the Visual Studio x64 developer environment. From the repository root, set `VCPKG_ROOT` as described in the build instructions and put both analyzers on `PATH`.
 

@@ -12,9 +12,16 @@ The executable currently contains only `src/main.cpp`. It prints `Hello CMake.` 
 
 ## Build and run
 
-ProcessScope targets Windows x64 and uses C++20, CMake, Ninja, MSVC, and the Windows Implementation Library (WIL) through vcpkg. Install Visual Studio with the Desktop development with C++ workload and Windows SDK, CMake 3.25 or newer, Ninja, and vcpkg.
+ProcessScope targets Windows x64 and uses C++23. Install Visual Studio with the Desktop development with C++ workload, MSVC Build Tools 14.52 (compiler 19.52.37029) or newer, and a Windows SDK. Use CMake 4.5 or newer, Ninja, and vcpkg. If Visual Studio bundles an older CMake, install CMake separately and put it first on `PATH`. The vcpkg manifest supplies the Windows Implementation Library (WIL).
 
-Open the project folder in Visual Studio, select an x64 Debug or Release CMake preset, and choose Build All. Run the `ProcessScope` target from Visual Studio.
+From an x64 Visual Studio developer shell, configure and build with the shared presets:
+
+```powershell
+cmake --preset x64-debug
+cmake --build --preset x64-debug
+```
+
+Use `x64-release` for a Release build. In Visual Studio, select the matching preset and run the `ProcessScope` target. The IDE also needs to use CMake 4.5 or newer.
 
 The shared `x64-debug` and `x64-release` presets require `VCPKG_ROOT` to point to a vcpkg installation. Machine-specific settings can be placed in the gitignored `CMakeUserPresets.json`; the local presets on this machine use Visual Studio's bundled vcpkg.
 

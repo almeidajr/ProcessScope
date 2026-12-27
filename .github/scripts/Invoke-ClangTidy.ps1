@@ -24,7 +24,9 @@ foreach ($translationUnit in $translationUnits) {
     Write-Information $translationUnit -InformationAction Continue
 }
 
-& $ClangTidy -p $buildDirectory "--header-filter=^($headerRootPattern[\\/])?$firstPartyPattern" @translationUnits
+# This clang-cl version needs the Clang spelling to analyze in C++23 mode.
+& $ClangTidy -p $buildDirectory '--removed-arg=-std:c++23' '--extra-arg=/clang:-std=c++23' `
+    "--header-filter=^($headerRootPattern[\\/])?$firstPartyPattern" @translationUnits
 if ($LASTEXITCODE -ne 0) {
     throw 'clang-tidy could not complete the analysis.'
 }

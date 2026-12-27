@@ -1,0 +1,25 @@
+# C++ guidelines
+
+Use ISO C++23 and the [C++ Core Guidelines](https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines). Use the repository's [build presets](../README.md#build-and-run) and vcpkg manifest. Keep headers self-contained and use `#pragma once`. Adopt precompiled headers when build measurements justify them. Defer modules until there is a concrete reason to adopt them.
+
+## Naming and formatting
+
+Use the standard-library style in [NL.8–NL.10](https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines#nl8-use-a-consistent-naming-style). Use lowercase names with underscores for first-party identifiers such as `process_snapshot`, `collect_processes`, and `process_id`. Reserve `ALL_CAPS` for macros. Preserve names from Windows and third-party APIs. Use the repository's `.clang-format` for layout.
+
+## Functional core and Windows boundaries
+
+- Keep business logic deterministic. Collect process data at the Windows boundary, then pass ordinary C++ values to functions that filter, sort, and compute results. Keep `windows.h`, Win32 types, and WIL resource wrappers at the boundary.
+- Prefer pure functions, value semantics, and immutable inputs. Use free functions for stateless operations. Pass dependencies through function or constructor parameters and keep mutable state scoped to its owner.
+- Use ranges, views, algorithms, and lambdas when they make a transformation easier to read. Use local mutation or a loop when it makes the work clearer or avoids unnecessary copies. Keep borrowed data and views within the lifetime of their source.
+- Use RAII. Adopt owned Windows resources into a WIL wrapper that matches the API's cleanup function and invalid value. Pass borrowed resources without transferring ownership. Use standard containers and value types for ordinary data.
+- Use UTF-16 at Windows API boundaries and preserve native paths for round trips. Use UTF-8 for project-controlled text formats and convert explicitly where representations meet.
+
+## Results and failures
+
+- Use `std::optional<T>` when a value may be absent and the caller needs only to know whether it is present.
+- Use `std::expected<T, E>` when the caller can act on a typed failure. Use `std::variant` when the operation can produce several distinct valid outcomes.
+- Keep exceptions enabled for failures ordinary callers cannot handle locally, such as allocation failure. Catch and translate exceptions before they escape a Windows callback or another boundary that requires a status result.
+
+For example, a process can appear in a list even when access to its executable path is denied. Return the path lookup failure as a typed result and retain the process and data already collected. If a refresh cannot obtain a new snapshot and the caller can retain the previous one or offer a retry, return a typed refresh failure.
+
+Use GoogleTest and CTest for project tests. Exercise pure functions directly with fixed inputs and verify both successful results and failures that callers handle.
