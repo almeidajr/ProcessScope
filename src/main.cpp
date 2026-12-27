@@ -1,7 +1,13 @@
-#include <iostream>
+#include <cstdlib>
+#include <print>
 
-int main()
+auto main() -> int
+try
 {
-    std::cout << "Hello CMake." << std::endl;
-    return 0;
+    std::println("Hello CMake.");
+    return EXIT_SUCCESS;
+}
+catch (...)
+{
+    return EXIT_FAILURE;
 }

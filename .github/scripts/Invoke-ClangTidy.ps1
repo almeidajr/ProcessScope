@@ -28,5 +28,5 @@ foreach ($translationUnit in $translationUnits) {
 & $ClangTidy -p $buildDirectory '--removed-arg=-std:c++23' '--extra-arg=/clang:-std=c++23' `
     "--header-filter=^($headerRootPattern[\\/])?$firstPartyPattern" @translationUnits
 if ($LASTEXITCODE -ne 0) {
-    throw 'clang-tidy could not complete the analysis.'
+    throw 'clang-tidy failed. See the diagnostics above.'
 }
