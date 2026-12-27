@@ -4,15 +4,26 @@ Open [GitHub Issues](https://github.com/almeidajr/ProcessScope/issues) for bugs,
 
 ## Pull requests
 
-Open a pull request against `main` and use a [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/) title such as `fix(ui): correct column alignment`. Pull requests are squash-merged after the title, `clang-format`, and Windows x64 Debug build checks pass. Use `feat` for features and `fix` for fixes, with an optional scope. Mark breaking changes with `!` in the title or a `BREAKING CHANGE:` footer in the PR description.
+Open a pull request against `main` and use a [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/) title such as `fix(ui): correct column alignment`. Pull requests are squash-merged after the title, `clang-format`, PowerShell lint, and Windows x64 Debug build checks pass. Use `feat` for features and `fix` for fixes, with an optional scope. Mark breaking changes with `!` in the title or a `BREAKING CHANGE:` footer in the PR description.
 
 Format C and C++ files with the repository's `.clang-format` configuration. The repository uses LF for text files, including on Windows. Dependabot checks the vcpkg registry baseline weekly.
+
+## PowerShell scripts
+
+Use PowerShell 7.6 LTS or newer (`pwsh`) for repository scripts. Use clear names, approved `Verb-SingularNoun` function names, PascalCase parameter names, camelCase local variables, and full cmdlet names. Keep script filenames in kebab-case. Format scripts with `Invoke-Formatter` and the repository's four-space indentation.
+
+The PowerShell lint job checks tracked `.ps1`, `.psm1`, and `.psd1` files with PSScriptAnalyzer's built-in rules and fails on warnings, errors, and parse errors. Run the same check from the repository root:
+
+```powershell
+Install-PSResource -Name PSScriptAnalyzer -Version 1.25.0 -Repository PSGallery -Scope CurrentUser
+./.github/scripts/test-powershell.ps1
+```
 
 ## Static analysis
 
 CI runs clang-tidy and CodeQL as advisory checks against the Windows x64 Debug build. clang-tidy findings are in the job log. CodeQL publishes results to GitHub code scanning.
 
-To compare clang-tidy and Cppcheck locally, use PowerShell 7 with the Visual Studio x64 developer environment. From the repository root, set `VCPKG_ROOT` as described in the build instructions and put both analyzers on `PATH`.
+To compare clang-tidy and Cppcheck locally, use PowerShell 7.6 LTS or newer with the Visual Studio x64 developer environment. From the repository root, set `VCPKG_ROOT` as described in the build instructions and put both analyzers on `PATH`.
 
 ```powershell
 cmake --preset x64-debug
