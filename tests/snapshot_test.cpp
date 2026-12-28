@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <fcntl.h>
 #include <format>
+#include <functional>
 #include <iterator>
 #include <process.h>
 #include <stdio.h> // NOLINT(hicpp-deprecated-headers,modernize-deprecated-headers): declares the CRT extension _fileno.
@@ -136,13 +137,18 @@ TEST(process_table, preserves_unicode_and_escapes_row_and_terminal_controls)
 }
 
 using unique_descriptor =
-    wil::unique_any<int, decltype(&_close), _close, wil::details::pointer_access_all, int, int, -1, int>;
+    wil::unique_any<int, decltype(&_close), &_close, wil::details::pointer_access_all, int, int, -1, int>;
 
 static auto unicode_row(HANDLE /*snapshot*/, PROCESSENTRY32W* entry) -> BOOL
 {
     entry->th32ProcessID = 2;
     std::ranges::copy(L"é漢🌍\x{D800}\t\x{DC00}\u{85}\u{2028}.exe", std::begin(entry->szExeFile));
     return TRUE;
+}
+
+static void restore_stdout(int saved, int out)
+{
+    EXPECT_EQ(_dup2(saved, out), 0);
 }
 
 static void print_unicode(int destination)
@@ -152,7 +158,7 @@ static void print_unicode(int destination)
     const unique_descriptor saved{_dup(out)};
     ASSERT_TRUE(saved);
     ASSERT_EQ(_dup2(destination, out), 0);
-    const auto restore = wil::scope_exit([&]() -> void { EXPECT_EQ(_dup2(saved.get(), out), 0); });
+    const auto restore = wil::scope_exit(std::bind_front(&restore_stdout, saved.get(), out));
     EXPECT_EQ(run_command({.capture = test_handle, .first = &unicode_row, .next = fail_entry<ERROR_NO_MORE_FILES>}, {}),
               0);
 }

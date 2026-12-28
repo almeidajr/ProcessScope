@@ -36,9 +36,8 @@ auto run_command(tool_help api, command_output output) -> int
     for (;;)
     {
         std::array<char, MAX_PATH * 3> name{};
-        const int size = WideCharToMultiByte(CP_UTF8, 0, std::data(entry.szExeFile), -1, name.data(),
-                                             static_cast<int>(name.size()), nullptr, nullptr);
-        if (size == 0)
+        if (WideCharToMultiByte(CP_UTF8, 0, std::data(entry.szExeFile), -1, name.data(), static_cast<int>(name.size()),
+                                nullptr, nullptr) == 0)
         {
             return report_failure("WideCharToMultiByte", GetLastError());
         }
@@ -48,8 +47,7 @@ auto run_command(tool_help api, command_output output) -> int
             break;
         }
     }
-    const auto error = GetLastError();
-    if (error != ERROR_NO_MORE_FILES)
+    if (const auto error = GetLastError(); error != ERROR_NO_MORE_FILES)
     {
         return report_failure("Process32NextW", error);
     }
