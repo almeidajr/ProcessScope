@@ -1,4 +1,6 @@
+#include "collection.h"
 #include "command.h"
+#include "snapshot.h"
 #include "table.h"
 #include <gtest/gtest.h>
 
@@ -27,7 +29,7 @@
 TEST(process_table, retains_each_full_name_in_numeric_pid_order)
 {
     const std::string name(250, 'a');
-    std::vector<process_row> rows;
+    std::vector<process_info> rows;
     constexpr auto two_digit_pid = 10U;
     rows.emplace_back(two_digit_pid, name + "1.exe");
     rows.emplace_back(2U, name + "2.exe");
@@ -55,12 +57,24 @@ static auto capture_command(tool_help api, command_output destination)
                           .output = testing::internal::GetCapturedStdout()};
 }
 
+static auto event_name() -> std::wstring
+{
+    return std::format(L"ProcessScope-test-{}", _getpid());
+}
+
+static void expect_closed_snapshot()
+{
+    const wil::unique_handle remaining{OpenEventW(SYNCHRONIZE, FALSE, event_name().c_str())};
+    EXPECT_FALSE(remaining);
+}
+
 static void expect_failure(tool_help api, const std::string& diagnostic)
 {
     const auto [status, error, output] = capture_command(api, {});
     EXPECT_NE(status, 0);
     EXPECT_TRUE(output.empty());
     EXPECT_EQ(error, diagnostic);
+    expect_closed_snapshot();
 }
 
 static auto fail_capture(DWORD /*flags*/, DWORD /*pid*/) -> HANDLE
@@ -76,7 +90,7 @@ TEST(command, reports_failed_capture)
 
 static auto test_handle(DWORD /*flags*/, DWORD /*pid*/) -> HANDLE
 {
-    return CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    return CreateEventW(nullptr, FALSE, FALSE, event_name().c_str());
 }
 
 template <DWORD code> static auto fail_entry(HANDLE /*snapshot*/, PROCESSENTRY32W* /*entry*/) -> BOOL
@@ -117,6 +131,30 @@ static auto next_row(HANDLE handle, PROCESSENTRY32W* entry) -> BOOL
     return fail_entry<ERROR_NO_MORE_FILES>(handle, entry);
 }
 
+TEST(collection, names_an_unnamed_idle_process)
+{
+    const auto result = collect_processes({.capture = test_handle,
+                                           .first = [](HANDLE, PROCESSENTRY32W*) -> BOOL { return TRUE; },
+                                           .next = fail_entry<ERROR_NO_MORE_FILES>});
+    ASSERT_TRUE(result);
+    const auto& rows = std::get<std::vector<process_info>>(*result);
+    ASSERT_EQ(rows.size(), 1U);
+    EXPECT_EQ(rows.front().executable, "[System Process]");
+}
+
+TEST(collection, owns_names_after_entry_reuse_and_closes_the_snapshot)
+{
+    const auto result = collect_processes({.capture = test_handle, .first = first_row, .next = &next_row});
+    ASSERT_TRUE(result);
+    expect_closed_snapshot();
+    const auto& rows = std::get<std::vector<process_info>>(*result);
+    ASSERT_EQ(rows.size(), 2U);
+    EXPECT_TRUE(
+        std::ranges::any_of(rows, [](const auto& row) { return row.pid == 2 && row.executable == "brief.exe"; }));
+    EXPECT_TRUE(
+        std::ranges::any_of(rows, [](const auto& row) { return row.pid == 1 && row.executable == "other.exe"; }));
+}
+
 TEST(command, prints_owned_rows_at_normal_enumeration_end)
 {
     const auto [status, error, output] =
@@ -129,7 +167,7 @@ TEST(command, prints_owned_rows_at_normal_enumeration_end)
 TEST(process_table, preserves_unicode_and_escapes_row_and_terminal_controls)
 {
     const std::string name = "é漢🌍\t\r\n\x{1b}\x{1f}\x{7f}\u{80}\u{85}\u{9f}\u{2028}\u{2029}.exe";
-    std::vector<process_row> rows;
+    std::vector<process_info> rows;
     rows.emplace_back(2U, name);
     EXPECT_EQ(process_table(std::move(rows)),
               "       PID Executable\n         2 "

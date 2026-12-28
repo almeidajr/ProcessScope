@@ -1,4 +1,5 @@
 #include "table.h"
+#include "snapshot.h"
 #include <algorithm>
 #include <format>
 #include <string>
@@ -34,9 +35,9 @@ static void append_name(std::string& table, std::string_view name)
     }
 }
 
-auto process_table(std::vector<process_row> rows) -> std::string
+auto process_table(std::vector<process_info> rows) -> std::string
 {
-    std::ranges::sort(rows, {}, &process_row::pid);
+    std::ranges::sort(rows, {}, &process_info::pid);
     std::string table = "       PID Executable\n";
     for (const auto& row : rows)
     {
