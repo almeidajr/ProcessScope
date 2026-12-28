@@ -1,5 +1,6 @@
 #include "command.h"
 #include "table.h"
+#include <TlHelp32.h>
 #include <array>
 #include <cerrno>
 #include <cstdio>
@@ -8,7 +9,6 @@
 #include <print>
 #include <string_view>
 #include <system_error>
-#include <tlhelp32.h>
 #include <utility>
 #include <vector>
 #include <wil/resource.h>
