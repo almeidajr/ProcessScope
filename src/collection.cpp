@@ -70,20 +70,20 @@ static auto collect_fallback(tool_help api) -> std::expected<process_snapshot, c
     return rows;
 }
 
-auto resolve_query(HMODULE module) -> native_query
+auto resolve_query(HMODULE ntdll) -> native_query
 {
     // NOLINTNEXTLINE(bugprone-bitwise-pointer-cast): GetProcAddress returns a generic function pointer.
-    return std::bit_cast<native_query>(GetProcAddress(module, "NtQuerySystemInformation"));
+    return std::bit_cast<native_query>(GetProcAddress(ntdll, "NtQuerySystemInformation"));
 }
 
-static auto collect_native(collection_api api) -> std::expected<std::vector<measured_process>, capture_failure>
+static auto collect_native(const collection_api& api) -> std::expected<std::vector<measured_process>, capture_failure>
 {
-    auto* const module = api.module(L"ntdll.dll");
-    if (module == nullptr)
+    auto* const ntdll = api.get_module(L"ntdll.dll");
+    if (ntdll == nullptr)
     {
         return std::unexpected(capture_failure{.operation = "GetModuleHandleW(ntdll.dll)", .error = GetLastError()});
     }
-    const auto query = api.resolve(module);
+    const auto query = api.resolve(ntdll);
     if (query == nullptr)
     {
         return std::unexpected(
@@ -120,14 +120,14 @@ static auto collect_native(collection_api api) -> std::expected<std::vector<meas
         capture_failure{.operation = "NtQuerySystemInformation exhausted eight attempts", .status = mismatch});
 }
 
-auto collect_processes(collection_api api) -> std::expected<collection_result, collection_failure>
+auto collect_processes(const collection_api& api) -> std::expected<collection_result, collection_failure>
 {
     auto native = collect_native(api);
     if (native)
     {
         return collection_result{.snapshot = std::move(*native)};
     }
-    const auto failure = native.error();
+    const auto& failure = native.error();
     auto fallback = collect_fallback(api.fallback);
     if (!fallback)
     {
@@ -136,7 +136,7 @@ auto collect_processes(collection_api api) -> std::expected<collection_result, c
     return collection_result{.snapshot = std::move(*fallback), .warning = failure};
 }
 
-static auto valid_name(UNICODE_STRING name, std::span<const std::byte> storage) -> bool
+static auto is_valid_name(UNICODE_STRING name, std::span<const std::byte> storage) -> bool
 {
     if (name.MaximumLength == 0)
     {
@@ -183,7 +183,7 @@ auto interpret_processes(std::span<const std::byte> buffer, std::size_t used)
             return std::unexpected(capture_failure{.operation = "native PID out of range"});
         }
         const auto name = record.ImageName;
-        if (!valid_name(name, remaining.subspan(data_start, length - data_start)))
+        if (!is_valid_name(name, remaining.subspan(data_start, length - data_start)))
         {
             return std::unexpected(capture_failure{.operation = "invalid native executable name range"});
         }

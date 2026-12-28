@@ -9,9 +9,9 @@
 
 namespace
 {
-void require(bool ok, const char* message)
+void require(bool is_satisfied, const char* message)
 {
-    if (!ok)
+    if (!is_satisfied)
     {
         throw std::runtime_error(message);
     }

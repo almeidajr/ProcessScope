@@ -46,10 +46,15 @@ TEST(process_table, retains_each_full_name_in_numeric_pid_order)
     EXPECT_EQ(process_table(std::move(rows)), expected);
 }
 
+static void restore_locale(const std::locale& previous)
+{
+    std::locale::global(previous);
+}
+
 TEST(process_table, rounds_exact_bytes_in_both_columns_regardless_of_locale)
 {
     const auto previous = std::locale::global(std::locale("de-DE", std::locale::all));
-    const auto restore = wil::scope_exit([&]() -> void { std::locale::global(previous); });
+    const auto restore = wil::scope_exit(std::bind_front(&restore_locale, previous));
     constexpr auto below_threshold = 5242U;
     constexpr auto above_threshold = 5243U;
     constexpr auto tie = 131072U;
@@ -85,7 +90,7 @@ TEST(process_table, rounds_exact_bytes_in_both_columns_regardless_of_locale)
                                    "4294967295  17592186044416.00                 0.00  large\n");
 }
 
-static auto missing_query(HMODULE /*module*/) -> native_query
+static auto missing_query(HMODULE /*ntdll*/) -> native_query
 {
     SetLastError(ERROR_PROC_NOT_FOUND);
     return nullptr;
@@ -95,7 +100,7 @@ static constexpr auto cause = "GetProcAddress(NtQuerySystemInformation) failed (
 static constexpr auto warning = "warning: GetProcAddress(NtQuerySystemInformation) failed (Windows error 127). Tool "
                                 "Help supplied the process list without memory measurements.\n";
 
-static auto capture_command(collection_api api, command_output destination)
+static auto capture_command(const collection_api& api, command_output destination)
 {
     struct command_result
     {
@@ -140,7 +145,7 @@ static auto fail_capture(DWORD /*flags*/, DWORD /*pid*/) -> HANDLE
 
 TEST(command, distinguishes_missing_module_from_missing_export)
 {
-    const auto [status, error, output] = capture_command({.module = [](LPCWSTR) -> HMODULE {
+    const auto [status, error, output] = capture_command({.get_module = [](LPCWSTR) -> HMODULE {
                                                               SetLastError(ERROR_MOD_NOT_FOUND);
                                                               return nullptr;
                                                           },
@@ -200,12 +205,16 @@ static auto next_row(HANDLE handle, PROCESSENTRY32W* entry) -> BOOL
     return fail_entry<ERROR_NO_MORE_FILES>(handle, entry);
 }
 
+static auto idle_entry(HANDLE /*snapshot*/, PROCESSENTRY32W* /*entry*/) -> BOOL
+{
+    return TRUE;
+}
+
 TEST(collection, names_an_unnamed_idle_process)
 {
-    const auto result = collect_processes({.resolve = missing_query,
-                                           .fallback = {.capture = test_handle,
-                                                        .first = [](HANDLE, PROCESSENTRY32W*) -> BOOL { return TRUE; },
-                                                        .next = fail_entry<ERROR_NO_MORE_FILES>}});
+    const auto result = collect_processes(
+        {.resolve = missing_query,
+         .fallback = {.capture = test_handle, .first = &idle_entry, .next = fail_entry<ERROR_NO_MORE_FILES>}});
     ASSERT_TRUE(result);
     const auto& rows = std::get<std::vector<process_info>>(result->snapshot);
     ASSERT_EQ(rows.size(), 1U);
@@ -257,9 +266,9 @@ static auto unicode_row(HANDLE /*snapshot*/, PROCESSENTRY32W* entry) -> BOOL
     return TRUE;
 }
 
-static auto unicode_query(HMODULE /*module*/) -> native_query
+static auto unicode_query(HMODULE /*ntdll*/) -> native_query
 {
-    return [](SYSTEM_INFORMATION_CLASS, void* buffer, ULONG, ULONG* used) -> NTSTATUS {
+    return [](SYSTEM_INFORMATION_CLASS, PVOID buffer, ULONG, ULONG* used) -> NTSTATUS {
         auto* row = std::construct_at(static_cast<test_record*>(buffer));
         populate(*row, 2, L"é漢🌍\x{D800}\t\x{DC00}\u{85}\u{2028}.exe");
         row->header.PrivatePageCount = 1;
@@ -268,9 +277,9 @@ static auto unicode_query(HMODULE /*module*/) -> native_query
     };
 }
 
-static auto unicode_api(bool measured) -> collection_api
+static auto unicode_api(bool has_measurements) -> collection_api
 {
-    return {.resolve = measured ? unicode_query : missing_query,
+    return {.resolve = has_measurements ? unicode_query : missing_query,
             .fallback = {.capture = test_handle, .first = unicode_row, .next = fail_entry<ERROR_NO_MORE_FILES>}};
 }
 
@@ -279,7 +288,7 @@ static void restore_stdout(int saved, int out)
     EXPECT_EQ(_dup2(saved, out), 0);
 }
 
-static void print_unicode(int destination, bool measured)
+static void print_unicode(int destination, bool has_measurements)
 {
     const int out = _fileno(stdout);
     ASSERT_EQ(std::fflush(stdout), 0);
@@ -288,13 +297,13 @@ static void print_unicode(int destination, bool measured)
     ASSERT_EQ(_dup2(destination, out), 0);
     const auto restore = wil::scope_exit(std::bind_front(&restore_stdout, saved.get(), out));
     testing::internal::CaptureStderr();
-    EXPECT_EQ(run_command(unicode_api(measured), {}), 0);
-    EXPECT_EQ(testing::internal::GetCapturedStderr(), measured ? "" : warning);
+    EXPECT_EQ(run_command(unicode_api(has_measurements), {}), 0);
+    EXPECT_EQ(testing::internal::GetCapturedStderr(), has_measurements ? "" : warning);
 }
 
 static constexpr unsigned buffer_size = 4096;
 
-static void check_unicode(int source, bool measured)
+static void check_unicode(int source, bool has_measurements)
 {
     std::array<char, buffer_size> bytes{};
     const int count = _read(source, bytes.data(), buffer_size);
@@ -302,24 +311,24 @@ static void check_unicode(int source, bool measured)
     const std::string_view output{bytes.data(), static_cast<std::size_t>(count)};
     const std::string_view newline = output.ends_with("\r\n") ? "\r\n" : "\n";
     const std::string_view columns =
-        measured ? "               0.00                <0.01  " : "                N/A                  N/A  ";
+        has_measurements ? "               0.00                <0.01  " : "                N/A                  N/A  ";
     EXPECT_EQ(output, std::format("       PID  Working Set (MiB)  Private Bytes (MiB)  Executable{0}         "
                                   "2{1}é漢🌍\u{fffd}\\u0009\u{fffd}\\u0085\\u2028.exe{0}",
                                   newline, columns));
     EXPECT_EQ(_read(source, bytes.data(), buffer_size), 0);
 }
 
-static void redirect_to_file(bool measured)
+static void redirect_to_file(bool has_measurements)
 {
     unique_descriptor file;
     const auto name = std::format("snapshot-{}.tmp", _getpid());
     ASSERT_EQ(_sopen_s(file.put(), name.c_str(), _O_CREAT | _O_EXCL | _O_RDWR | _O_TEMPORARY | _O_TEXT, _SH_DENYRW,
                        _S_IREAD | _S_IWRITE),
               0);
-    ASSERT_NO_FATAL_FAILURE(print_unicode(file.get(), measured));
+    ASSERT_NO_FATAL_FAILURE(print_unicode(file.get(), has_measurements));
     ASSERT_NE(_setmode(file.get(), _O_BINARY), -1);
     ASSERT_EQ(_lseek(file.get(), 0, SEEK_SET), 0);
-    check_unicode(file.get(), measured);
+    check_unicode(file.get(), has_measurements);
 }
 
 TEST(command, redirects_unicode_to_file)
@@ -330,15 +339,15 @@ TEST(command, redirects_unicode_to_file)
 
 TEST(command, redirects_unicode_to_pipe)
 {
-    for (const bool measured : {false, true})
+    for (const bool has_measurements : {false, true})
     {
         std::array<int, 2> ends{};
         ASSERT_EQ(_pipe(ends.data(), buffer_size, _O_BINARY), 0);
         const unique_descriptor reader{ends.front()};
         unique_descriptor writer{ends.back()};
-        ASSERT_NO_FATAL_FAILURE(print_unicode(writer.get(), measured));
+        ASSERT_NO_FATAL_FAILURE(print_unicode(writer.get(), has_measurements));
         writer.reset(-1);
-        check_unicode(reader.get(), measured);
+        check_unicode(reader.get(), has_measurements);
     }
 }
 
@@ -355,12 +364,12 @@ static auto unexpected_flush(std::FILE* /*stream*/) -> int
 
 TEST(command, reports_print_failure_without_flushing)
 {
-    for (const bool measured : {false, true})
+    for (const bool has_measurements : {false, true})
     {
-        const std::string prefix = measured ? "" : warning;
+        const std::string prefix = has_measurements ? "" : warning;
 
         const auto [status, error, output] =
-            capture_command(unicode_api(measured), {.print = &broken_pipe, .flush = &unexpected_flush});
+            capture_command(unicode_api(has_measurements), {.print = &broken_pipe, .flush = &unexpected_flush});
         EXPECT_TRUE(output.empty());
         EXPECT_NE(status, 0);
         EXPECT_TRUE(error.starts_with(prefix + "print failed: pipe closed"));
@@ -376,20 +385,20 @@ static auto full_disk(std::FILE* stream) -> int
 
 TEST(command, reports_failed_final_stdout_flush)
 {
-    for (const bool measured : {false, true})
+    for (const bool has_measurements : {false, true})
     {
-        const std::string prefix = measured ? "" : warning;
+        const std::string prefix = has_measurements ? "" : warning;
 
-        const auto [status, error, output] = capture_command(unicode_api(measured), {.flush = &full_disk});
+        const auto [status, error, output] = capture_command(unicode_api(has_measurements), {.flush = &full_disk});
         EXPECT_NE(status, 0);
         EXPECT_EQ(error, prefix + "flush failed (errno " + std::to_string(ENOSPC) + ")\n");
-        EXPECT_TRUE(output.contains(measured ? "<0.01" : "N/A"));
+        EXPECT_TRUE(output.contains(has_measurements ? "<0.01" : "N/A"));
     }
 }
 
-static auto corrupt_query(HMODULE /*module*/) -> native_query
+static auto corrupt_query(HMODULE /*ntdll*/) -> native_query
 {
-    return [](SYSTEM_INFORMATION_CLASS, void* buffer, ULONG, ULONG* used) -> NTSTATUS {
+    return [](SYSTEM_INFORMATION_CLASS, PVOID buffer, ULONG, ULONG* used) -> NTSTATUS {
         using records = std::array<SYSTEM_PROCESS_INFORMATION, 2>;
         auto* rows = std::construct_at(static_cast<records*>(buffer));
         rows->front().NextEntryOffset = sizeof(SYSTEM_PROCESS_INFORMATION);
@@ -413,14 +422,16 @@ TEST(command, discards_all_native_rows_before_fresh_fallback)
     expect_closed_snapshot();
 }
 
+static auto denied_query(SYSTEM_INFORMATION_CLASS /*kind*/, PVOID /*buffer*/, ULONG /*capacity*/, ULONG* /*used*/)
+    -> NTSTATUS
+{
+    constexpr auto access_denied = static_cast<NTSTATUS>(0xc0000022UL);
+    return access_denied;
+}
+
 TEST(command, reports_query_status_and_tool_help_error)
 {
-    const auto denied = [](HMODULE) -> native_query {
-        return [](SYSTEM_INFORMATION_CLASS, void*, ULONG, ULONG*) -> NTSTATUS {
-            constexpr auto access_denied = static_cast<NTSTATUS>(0xc0000022UL);
-            return access_denied;
-        };
-    };
+    const auto denied = [](HMODULE) -> native_query { return &denied_query; };
     const auto [status, error, output] =
         capture_command({.resolve = denied, .fallback = {.capture = fail_capture}}, {});
     EXPECT_NE(status, 0);

@@ -106,7 +106,7 @@ static auto script() -> query_script&
     return current;
 }
 
-static auto scripted_query(SYSTEM_INFORMATION_CLASS kind, void* buffer, ULONG capacity, ULONG* used) -> NTSTATUS
+static auto scripted_query(SYSTEM_INFORMATION_CLASS kind, PVOID buffer, ULONG capacity, ULONG* used) -> NTSTATUS
 {
     EXPECT_EQ(kind, SystemProcessInformation);
     EXPECT_LE(capacity, limit);
@@ -127,24 +127,27 @@ static auto scripted_query(SYSTEM_INFORMATION_CLASS kind, void* buffer, ULONG ca
     return current.failure;
 }
 
+static auto reject_fallback(DWORD /*flags*/, DWORD /*pid*/) -> HANDLE
+{
+    ++script().fallbacks;
+    SetLastError(ERROR_ACCESS_DENIED);
+    return INVALID_HANDLE_VALUE;
+}
+
 static auto controlled_api() -> collection_api
 {
     return {.resolve = [](HMODULE) -> native_query { return scripted_query; },
-            .fallback = {.capture = [](DWORD, DWORD) -> HANDLE {
-                ++script().fallbacks;
-                SetLastError(ERROR_ACCESS_DENIED);
-                return INVALID_HANDLE_VALUE;
-            }}};
+            .fallback = {.capture = &reject_fallback}};
 }
 
-static auto reused_pid_query(HMODULE /*module*/) -> native_query
+static auto reused_pid_query(HMODULE /*ntdll*/) -> native_query
 {
-    return [](SYSTEM_INFORMATION_CLASS, void* buffer, ULONG, ULONG* used) -> NTSTATUS {
+    return [](SYSTEM_INFORMATION_CLASS, PVOID buffer, ULONG, ULONG* used) -> NTSTATUS {
         auto* row = std::construct_at(static_cast<test_record*>(buffer));
         populate(*row, 2, L"brief.exe");
-        const bool original = ++script().attempts == 1;
-        row->header.WorkingSetSize = original ? 1 : 0;
-        row->header.PrivatePageCount = original ? 0 : 1;
+        const bool is_original = ++script().attempts == 1;
+        row->header.WorkingSetSize = is_original ? 1 : 0;
+        row->header.PrivatePageCount = is_original ? 0 : 1;
         *used = sizeof(test_record);
         return 0;
     };
@@ -213,9 +216,9 @@ TEST(collection, releases_query_buffers_on_success_and_failure)
         _CrtMemState before{};
         _CrtMemState after{};
         _CrtMemCheckpoint(&before);
-        const bool measured = collect_processes(controlled_api()).has_value();
+        const bool was_collected = collect_processes(controlled_api()).has_value();
         _CrtMemCheckpoint(&after);
-        EXPECT_EQ(measured, succeed_on != 0);
+        EXPECT_EQ(was_collected, succeed_on != 0);
         EXPECT_EQ(std::get<_NORMAL_BLOCK>(std::to_array(after.lSizes)),
                   std::get<_NORMAL_BLOCK>(std::to_array(before.lSizes)));
     }

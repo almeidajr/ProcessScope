@@ -19,12 +19,12 @@ struct tool_help
 };
 
 using native_query = decltype(&NtQuerySystemInformation);
-auto resolve_query(HMODULE module) -> native_query;
+auto resolve_query(HMODULE ntdll) -> native_query;
 
 struct collection_api
 {
-    decltype(&GetModuleHandleW) module = &GetModuleHandleW;
-    native_query (*resolve)(HMODULE) = resolve_query;
+    decltype(&GetModuleHandleW) get_module = &GetModuleHandleW;
+    native_query (*resolve)(HMODULE) = &resolve_query;
     tool_help fallback{};
 };
 
@@ -47,7 +47,7 @@ struct collection_result
     std::optional<capture_failure> warning = std::nullopt;
 };
 
-auto collect_processes(collection_api api) -> std::expected<collection_result, collection_failure>;
+auto collect_processes(const collection_api& api) -> std::expected<collection_result, collection_failure>;
 
 auto interpret_processes(std::span<const std::byte> buffer, std::size_t used)
     -> std::expected<std::vector<measured_process>, capture_failure>;

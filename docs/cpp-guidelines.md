@@ -6,6 +6,8 @@ Use ISO C++23 and the [C++ Core Guidelines](https://isocpp.github.io/CppCoreGuid
 
 Use the standard-library style in [NL.8–NL.10](https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines#nl8-use-a-consistent-naming-style). Use lowercase names with underscores for first-party identifiers such as `process_snapshot`, `collect_processes`, and `process_id`. Reserve `ALL_CAPS` for macros. Preserve names from Windows and third-party APIs. Use the repository's `.clang-format` for layout.
 
+Name Boolean variables, parameters and predicates so they read as affirmative statements that can be true or false. Use `is_` for state (`is_ready`), `has_` for existence (`has_children`), `can_` for capability (`can_write`), `should_` for policy (`should_retry`), and `was_` or `will_` for time (`was_processed`, `will_expire`). Prefer `is_enabled` over `is_disabled` and `is_ready` over `is_not_ready` to avoid double negatives at call sites. Follow established standard library conventions where applicable, such as `empty()`, `contains()` and `starts_with()`.
+
 ## Functional core and Windows boundaries
 
 - Keep business logic deterministic. Collect process data at the Windows boundary, then pass ordinary C++ values to functions that filter, sort, and compute results. Keep `windows.h`, Win32 types, and WIL resource wrappers at the boundary.

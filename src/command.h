@@ -19,4 +19,4 @@ struct command_output
     int (*flush)(std::FILE*) = &flush_stream;
 };
 
-auto run_command(collection_api api, command_output output) -> int;
+auto run_command(const collection_api& api, command_output output) -> int;

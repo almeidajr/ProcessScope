@@ -12,18 +12,18 @@
 
 static auto describe(capture_failure failure) -> std::string
 {
-    if (failure.status)
+    if (failure.status.has_value())
     {
         return std::format("{} (NTSTATUS {:#010x})", failure.operation, static_cast<DWORD>(*failure.status));
     }
-    if (!failure.error)
+    if (!failure.error.has_value())
     {
         return std::format("{}", failure.operation);
     }
     return std::format("{} failed (Windows error {})", failure.operation, *failure.error);
 }
 
-auto run_command(collection_api api, command_output output) -> int
+auto run_command(const collection_api& api, command_output output) -> int
 {
     auto result = collect_processes(api);
     if (!result)

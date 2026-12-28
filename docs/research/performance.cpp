@@ -81,8 +81,8 @@ int main(int argc, char** argv)
     static std::vector<std::byte> records;
     static ULONG capacity;
     static unsigned attempts;
-    auto* const module = GetModuleHandleW(L"ntdll.dll");
-    static const auto query = module ? resolve_query(module) : nullptr;
+    auto* const ntdll = GetModuleHandleW(L"ntdll.dll");
+    static const auto query = ntdll ? resolve_query(ntdll) : nullptr;
     if (!query)
     {
         std::println(stderr, "Missing native query");
