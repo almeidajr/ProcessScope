@@ -16,6 +16,7 @@
 #include <format>
 #include <functional>
 #include <iterator>
+#include <locale>
 #include <process.h>
 #include <stdio.h> // NOLINT(hicpp-deprecated-headers,modernize-deprecated-headers): declares the CRT extension _fileno.
 #include <string>
@@ -35,10 +36,41 @@ TEST(process_table, retains_each_full_name_in_numeric_pid_order)
     rows.emplace_back(2U, name + "2.exe");
     rows.emplace_back(0U, "Idle");
     rows.emplace_back(UINT32_MAX, "last");
-    const auto expected = "       PID Executable\n         0 Idle\n         2 " + name + "2.exe\n        10 " + name +
-                          "1.exe\n4294967295 last\n";
+    const auto expected = "       PID  Working Set (MiB)  Private Bytes (MiB)  Executable\n         0                "
+                          "N/A                  N/A  Idle\n         2                N/A                  N/A  " +
+                          name + "2.exe\n        10                N/A                  N/A  " + name +
+                          "1.exe\n4294967295                N/A                  N/A  last\n";
     EXPECT_EQ(process_table(std::move(rows)), expected);
 }
+
+TEST(process_table, rounds_exact_bytes_in_both_columns_regardless_of_locale)
+{
+    const auto previous = std::locale::global(std::locale("de-DE"));
+    const auto restore = wil::scope_exit([&] { std::locale::global(previous); });
+    const std::vector<measured_process> rows{
+        {{10, "swap"}, {131072, 5243}},           {{0, "Idle"}, {0, UINT64_MAX}}, {{2, "tiny"}, {1, 5242}},
+        {{UINT32_MAX, "large"}, {UINT64_MAX, 0}}, {{3, "small"}, {5242, 1}},      {{4, "half"}, {5243, 131072}},
+        {{5, "carry"}, {1048575, 1048575}},       {{6, "empty"}, {0, 0}}};
+    EXPECT_EQ(process_table(rows), "       PID  Working Set (MiB)  Private Bytes (MiB)  Executable\n"
+                                   "         0               0.00    17592186044416.00  Idle\n"
+                                   "         2              <0.01                <0.01  tiny\n"
+                                   "         3              <0.01                <0.01  small\n"
+                                   "         4               0.01                 0.13  half\n"
+                                   "         5               1.00                 1.00  carry\n"
+                                   "         6               0.00                 0.00  empty\n"
+                                   "        10               0.13                 0.01  swap\n"
+                                   "4294967295  17592186044416.00                 0.00  large\n");
+}
+
+static auto missing_query() -> native_query
+{
+    SetLastError(ERROR_PROC_NOT_FOUND);
+    return nullptr;
+}
+
+static constexpr auto cause = "GetProcAddress(NtQuerySystemInformation) failed (Windows error 127)";
+static const auto warning =
+    std::format("warning: {}. Tool Help supplied the process list without memory measurements.\n", cause);
 
 static auto capture_command(tool_help api, command_output destination)
 {
@@ -51,7 +83,7 @@ static auto capture_command(tool_help api, command_output destination)
 
     testing::internal::CaptureStdout();
     testing::internal::CaptureStderr();
-    const auto status = run_command(api, destination);
+    const auto status = run_command({.resolve = missing_query, .fallback = api}, destination);
     return command_result{.status = status,
                           .error = testing::internal::GetCapturedStderr(),
                           .output = testing::internal::GetCapturedStdout()};
@@ -73,7 +105,7 @@ static void expect_failure(tool_help api, const std::string& diagnostic)
     const auto [status, error, output] = capture_command(api, {});
     EXPECT_NE(status, 0);
     EXPECT_TRUE(output.empty());
-    EXPECT_EQ(error, diagnostic);
+    EXPECT_EQ(error, std::string(cause) + "\n" + diagnostic);
     expect_closed_snapshot();
 }
 
@@ -133,21 +165,23 @@ static auto next_row(HANDLE handle, PROCESSENTRY32W* entry) -> BOOL
 
 TEST(collection, names_an_unnamed_idle_process)
 {
-    const auto result = collect_processes({.capture = test_handle,
-                                           .first = [](HANDLE, PROCESSENTRY32W*) -> BOOL { return TRUE; },
-                                           .next = fail_entry<ERROR_NO_MORE_FILES>});
+    const auto result = collect_processes({.resolve = missing_query,
+                                           .fallback = {.capture = test_handle,
+                                                        .first = [](HANDLE, PROCESSENTRY32W*) -> BOOL { return TRUE; },
+                                                        .next = fail_entry<ERROR_NO_MORE_FILES>}});
     ASSERT_TRUE(result);
-    const auto& rows = std::get<std::vector<process_info>>(*result);
+    const auto& rows = std::get<std::vector<process_info>>(result->snapshot);
     ASSERT_EQ(rows.size(), 1U);
     EXPECT_EQ(rows.front().executable, "[System Process]");
 }
 
 TEST(collection, owns_names_after_entry_reuse_and_closes_the_snapshot)
 {
-    const auto result = collect_processes({.capture = test_handle, .first = first_row, .next = &next_row});
+    const auto result = collect_processes(
+        {.resolve = missing_query, .fallback = {.capture = test_handle, .first = first_row, .next = &next_row}});
     ASSERT_TRUE(result);
     expect_closed_snapshot();
-    const auto& rows = std::get<std::vector<process_info>>(*result);
+    const auto& rows = std::get<std::vector<process_info>>(result->snapshot);
     ASSERT_EQ(rows.size(), 2U);
     EXPECT_TRUE(std::ranges::any_of(
         rows, [](const auto& row) -> bool { return row.pid == 2 && row.executable == "brief.exe"; }, std::identity{}));
@@ -160,8 +194,9 @@ TEST(command, prints_owned_rows_at_normal_enumeration_end)
     const auto [status, error, output] =
         capture_command({.capture = test_handle, .first = first_row, .next = &next_row}, {});
     EXPECT_EQ(status, 0);
-    EXPECT_TRUE(error.empty());
-    EXPECT_EQ(output, "       PID Executable\n         1 other.exe\n         2 brief.exe\n");
+    EXPECT_EQ(error, warning);
+    EXPECT_EQ(output, "       PID  Working Set (MiB)  Private Bytes (MiB)  Executable\n         1                N/A   "
+                      "               N/A  other.exe\n         2                N/A                  N/A  brief.exe\n");
 }
 
 TEST(process_table, preserves_unicode_and_escapes_row_and_terminal_controls)
@@ -170,7 +205,8 @@ TEST(process_table, preserves_unicode_and_escapes_row_and_terminal_controls)
     std::vector<process_info> rows;
     rows.emplace_back(2U, name);
     EXPECT_EQ(process_table(std::move(rows)),
-              "       PID Executable\n         2 "
+              "       PID  Working Set (MiB)  Private Bytes (MiB)  Executable\n         2                N/A           "
+              "       N/A  "
               "é漢🌍\\u0009\\u000d\\u000a\\u001b\\u001f\\u007f\\u0080\\u0085\\u009f\\u2028\\u2029.exe\n");
 }
 
@@ -197,8 +233,12 @@ static void print_unicode(int destination)
     ASSERT_TRUE(saved);
     ASSERT_EQ(_dup2(destination, out), 0);
     const auto restore = wil::scope_exit(std::bind_front(&restore_stdout, saved.get(), out));
-    EXPECT_EQ(run_command({.capture = test_handle, .first = &unicode_row, .next = fail_entry<ERROR_NO_MORE_FILES>}, {}),
-              0);
+    EXPECT_EQ(
+        run_command(
+            {.resolve = missing_query,
+             .fallback = {.capture = test_handle, .first = &unicode_row, .next = fail_entry<ERROR_NO_MORE_FILES>}},
+            {}),
+        0);
 }
 
 static constexpr unsigned buffer_size = 4096;
@@ -210,9 +250,9 @@ static void check_unicode(int source)
     ASSERT_GT(count, 0);
     const std::string_view output{bytes.data(), static_cast<std::size_t>(count)};
     const std::string_view newline = output.ends_with("\r\n") ? "\r\n" : "\n";
-    EXPECT_EQ(
-        output,
-        std::format("       PID Executable{0}         2 é漢🌍\u{fffd}\\u0009\u{fffd}\\u0085\\u2028.exe{0}", newline));
+    EXPECT_EQ(output, std::format("       PID  Working Set (MiB)  Private Bytes (MiB)  Executable{0}         2         "
+                                  "       N/A                  N/A  é漢🌍\u{fffd}\\u0009\u{fffd}\\u0085\\u2028.exe{0}",
+                                  newline));
     EXPECT_EQ(_read(source, bytes.data(), buffer_size), 0);
 }
 
@@ -258,7 +298,7 @@ TEST(command, reports_print_failure_without_flushing)
                         {.print = &broken_pipe, .flush = &unexpected_flush});
     EXPECT_TRUE(output.empty());
     EXPECT_NE(status, 0);
-    EXPECT_TRUE(error.starts_with("print failed: pipe closed"));
+    EXPECT_TRUE(error.starts_with(warning + "print failed: pipe closed"));
 }
 
 static auto full_disk(std::FILE* stream) -> int
@@ -273,6 +313,7 @@ TEST(command, reports_failed_final_stdout_flush)
     const auto [status, error, output] = capture_command(
         {.capture = test_handle, .first = first_row, .next = fail_entry<ERROR_NO_MORE_FILES>}, {.flush = &full_disk});
     EXPECT_NE(status, 0);
-    EXPECT_EQ(error, "flush failed (errno " + std::to_string(ENOSPC) + ")\n");
-    EXPECT_EQ(output, "       PID Executable\n         2 brief.exe\n");
+    EXPECT_EQ(error, warning + "flush failed (errno " + std::to_string(ENOSPC) + ")\n");
+    EXPECT_EQ(output, "       PID  Working Set (MiB)  Private Bytes (MiB)  Executable\n         2                N/A   "
+                      "               N/A  brief.exe\n");
 }

@@ -1,39 +1,62 @@
 #include "collection.h"
 #include "snapshot.h"
 #include <TlHelp32.h>
-#include <array>
+#include <algorithm>
+#include <bit>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
 #include <expected>
 #include <iterator>
+#include <memory>
+#include <span>
+#include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 #include <wil/resource.h>
+#include <winternl.h>
 
-auto collect_processes(tool_help api) -> std::expected<process_snapshot, collection_failure>
+static auto process(std::uint32_t pid, std::wstring_view name) -> std::expected<process_info, capture_failure>
+{
+    if (name.empty())
+    {
+        return process_info{.pid = pid, .executable = pid == 0 ? "[System Process]" : ""};
+    }
+    constexpr auto max_bytes_per_unit = 3U;
+    std::string text(name.size() * max_bytes_per_unit, '\0');
+    const int size = WideCharToMultiByte(CP_UTF8, 0, name.data(), static_cast<int>(name.size()), text.data(),
+                                         static_cast<int>(text.size()), nullptr, nullptr);
+    if (!size)
+    {
+        return std::unexpected(capture_failure{.operation = "WideCharToMultiByte", .error = GetLastError()});
+    }
+    text.resize(static_cast<std::size_t>(size));
+    return process_info{.pid = pid, .executable = std::move(text)};
+}
+
+static auto collect_fallback(tool_help api) -> std::expected<process_snapshot, capture_failure>
 {
     const wil::unique_tool_help_snapshot snapshot{api.capture(TH32CS_SNAPPROCESS, 0)};
     if (!snapshot)
     {
-        return std::unexpected(collection_failure{.operation = "CreateToolhelp32Snapshot", .error = GetLastError()});
+        return std::unexpected(capture_failure{.operation = "CreateToolhelp32Snapshot", .error = GetLastError()});
     }
     PROCESSENTRY32W entry{};
     entry.dwSize = sizeof(entry);
     if (api.first(snapshot.get(), &entry) == FALSE)
     {
-        return std::unexpected(collection_failure{.operation = "Process32FirstW", .error = GetLastError()});
+        return std::unexpected(capture_failure{.operation = "Process32FirstW", .error = GetLastError()});
     }
     std::vector<process_info> rows;
     for (;;)
     {
-        std::array<char, MAX_PATH * 3> name{};
-        if (WideCharToMultiByte(CP_UTF8, 0, std::data(entry.szExeFile), -1, name.data(), static_cast<int>(name.size()),
-                                nullptr, nullptr) == 0)
+        auto row = process(entry.th32ProcessID, std::data(entry.szExeFile));
+        if (!row)
         {
-            return std::unexpected(collection_failure{.operation = "WideCharToMultiByte", .error = GetLastError()});
+            return std::unexpected(row.error());
         }
-        auto& row = rows.emplace_back(entry.th32ProcessID, name.data());
-        if (row.pid == 0 && row.executable.empty())
-        {
-            row.executable = "[System Process]";
-        }
+        rows.push_back(std::move(*row));
         if (api.next(snapshot.get(), &entry) == FALSE)
         {
             break;
@@ -41,7 +64,133 @@ auto collect_processes(tool_help api) -> std::expected<process_snapshot, collect
     }
     if (const auto error = GetLastError(); error != ERROR_NO_MORE_FILES)
     {
-        return std::unexpected(collection_failure{.operation = "Process32NextW", .error = error});
+        return std::unexpected(capture_failure{.operation = "Process32NextW", .error = error});
     }
     return rows;
+}
+
+auto resolve_query() -> native_query
+{
+    const auto module = GetModuleHandleW(L"ntdll.dll");
+    return module ? std::bit_cast<native_query>(GetProcAddress(module, "NtQuerySystemInformation")) : nullptr;
+}
+
+static auto collect_native(native_query query) -> std::expected<std::vector<measured_process>, capture_failure>
+{
+    if (!query)
+    {
+        return std::unexpected(
+            capture_failure{.operation = "GetProcAddress(NtQuerySystemInformation)", .error = GetLastError()});
+    }
+    constexpr ULONG initial = 64UL * 1024;
+    constexpr ULONG limit = 64UL * 1024 * 1024;
+    constexpr unsigned max_attempts = 8;
+    constexpr auto mismatch = static_cast<NTSTATUS>(0xc0000004UL);
+    ULONG capacity = initial;
+    for (unsigned attempt = 0; attempt < max_attempts; ++attempt)
+    {
+        auto buffer = std::make_unique_for_overwrite<std::byte[]>(capacity);
+        ULONG used = 0;
+        const auto status = query(SystemProcessInformation, buffer.get(), capacity, &used);
+        if (status == 0)
+        {
+            return interpret_processes({buffer.get(), capacity}, used);
+        }
+        if (status != mismatch)
+        {
+            return std::unexpected(capture_failure{.operation = "NtQuerySystemInformation", .status = status});
+        }
+        if (used > limit || capacity == limit)
+        {
+            return std::unexpected(
+                capture_failure{.operation = "NtQuerySystemInformation exceeded 64 MiB", .status = status});
+        }
+        capacity = std::min(limit, std::max(capacity * 2, used + initial));
+    }
+    return std::unexpected(
+        capture_failure{.operation = "NtQuerySystemInformation exhausted eight attempts", .status = mismatch});
+}
+
+auto collect_processes(collection_api api) -> std::expected<collection_result, collection_failure>
+{
+    auto native = collect_native(api.resolve());
+    if (native)
+    {
+        return collection_result{.snapshot = std::move(*native)};
+    }
+    const auto failure = native.error();
+    auto fallback = collect_fallback(api.fallback);
+    if (!fallback)
+    {
+        return std::unexpected(collection_failure{.native = failure, .fallback = fallback.error()});
+    }
+    return collection_result{.snapshot = std::move(*fallback), .warning = failure};
+}
+
+static auto valid_name(UNICODE_STRING name, std::span<const std::byte> storage) -> bool
+{
+    if (name.MaximumLength == 0)
+    {
+        return name.Length == 0;
+    }
+    const auto address = std::bit_cast<std::uintptr_t>(name.Buffer);
+    const auto first = std::bit_cast<std::uintptr_t>(storage.data());
+    return name.Length <= name.MaximumLength && name.Length % sizeof(wchar_t) == 0 &&
+           name.MaximumLength % sizeof(wchar_t) == 0 && address % alignof(wchar_t) == 0 && address >= first &&
+           name.MaximumLength <= storage.size() && address - first <= storage.size() - name.MaximumLength;
+}
+
+auto interpret_processes(std::span<const std::byte> buffer, std::size_t used)
+    -> std::expected<std::vector<measured_process>, capture_failure>
+{
+    if (used == 0 || used > buffer.size())
+    {
+        return std::unexpected(capture_failure{.operation = "invalid native result length"});
+    }
+    std::vector<measured_process> rows;
+    auto remaining = buffer.first(used);
+    for (;;)
+    {
+        SYSTEM_PROCESS_INFORMATION record{};
+        if (remaining.size() < sizeof(record))
+        {
+            return std::unexpected(capture_failure{.operation = "truncated native process record"});
+        }
+        std::memcpy(&record, remaining.data(), sizeof(record));
+        const auto offset = record.NextEntryOffset;
+        const auto length = offset == 0 ? remaining.size() : offset;
+        if (length < sizeof(record) || length > remaining.size() || offset % alignof(SYSTEM_PROCESS_INFORMATION) != 0)
+        {
+            return std::unexpected(capture_failure{.operation = "invalid native record offset"});
+        }
+        const auto data_start = sizeof(record) + record.NumberOfThreads * sizeof(SYSTEM_THREAD_INFORMATION);
+        if (data_start > length)
+        {
+            return std::unexpected(capture_failure{.operation = "invalid native thread count"});
+        }
+        const auto pid = std::bit_cast<std::uintptr_t>(record.UniqueProcessId);
+        if (pid > UINT32_MAX)
+        {
+            return std::unexpected(capture_failure{.operation = "native PID out of range"});
+        }
+        const auto name = record.ImageName;
+        if (!valid_name(name, remaining.first(length).subspan(data_start)))
+        {
+            return std::unexpected(capture_failure{.operation = "invalid native executable name range"});
+        }
+        auto info =
+            process(static_cast<std::uint32_t>(pid),
+                    name.Length ? std::wstring_view{name.Buffer, name.Length / sizeof(wchar_t)} : std::wstring_view{});
+        if (!info)
+        {
+            return std::unexpected(info.error());
+        }
+        rows.push_back({.info = std::move(*info),
+                        .memory = {.working_set = record.WorkingSetSize, .private_bytes = record.PrivatePageCount}});
+        if (record.NextEntryOffset == 0)
+        {
+            return rows;
+        }
+        remaining = remaining.subspan(record.NextEntryOffset);
+    }
 }

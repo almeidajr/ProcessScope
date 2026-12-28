@@ -3,8 +3,13 @@
 #include <Windows.h>
 
 #include <TlHelp32.h>
+#include <cstddef>
 #include <expected>
+#include <optional>
+#include <span>
 #include <string_view>
+#include <vector>
+#include <winternl.h>
 
 struct tool_help
 {
@@ -13,10 +18,35 @@ struct tool_help
     decltype(&Process32NextW) next = &Process32NextW;
 };
 
-struct collection_failure
+using native_query = decltype(&NtQuerySystemInformation);
+auto resolve_query() -> native_query;
+
+struct collection_api
 {
-    std::string_view operation;
-    DWORD error;
+    native_query (*resolve)() = resolve_query;
+    tool_help fallback{};
 };
 
-auto collect_processes(tool_help api) -> std::expected<process_snapshot, collection_failure>;
+struct capture_failure
+{
+    std::string_view operation;
+    std::optional<DWORD> error;
+    std::optional<NTSTATUS> status;
+};
+
+struct collection_failure
+{
+    capture_failure native;
+    capture_failure fallback;
+};
+
+struct collection_result
+{
+    process_snapshot snapshot;
+    std::optional<capture_failure> warning;
+};
+
+auto collect_processes(collection_api api) -> std::expected<collection_result, collection_failure>;
+
+auto interpret_processes(std::span<const std::byte> buffer, std::size_t used)
+    -> std::expected<std::vector<measured_process>, capture_failure>;

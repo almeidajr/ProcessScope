@@ -1,25 +1,42 @@
 #include "command.h"
 #include "collection.h"
-#include "snapshot.h"
 #include "table.h"
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
+#include <format>
 #include <print>
+#include <string>
 #include <system_error>
 #include <utility>
-#include <vector>
 
-auto run_command(tool_help api, command_output output) -> int
+static auto describe(capture_failure failure) -> std::string
+{
+    if (failure.status)
+    {
+        return std::format("{} (NTSTATUS {:#010x})", failure.operation, static_cast<unsigned long>(*failure.status));
+    }
+    if (!failure.error)
+    {
+        return std::string(failure.operation);
+    }
+    return std::format("{} failed (Windows error {})", failure.operation, *failure.error);
+}
+
+auto run_command(collection_api api, command_output output) -> int
 {
     auto result = collect_processes(api);
     if (!result)
     {
-        const auto& [operation, error] = result.error();
-        std::println(stderr, "{} failed (Windows error {})", operation, error);
+        std::println(stderr, "{}\n{}", describe(result.error().native), describe(result.error().fallback));
         return EXIT_FAILURE;
     }
-    const auto table = process_table(std::get<std::vector<process_info>>(std::move(*result)));
+    if (result->warning)
+    {
+        std::println(stderr, "warning: {}. Tool Help supplied the process list without memory measurements.",
+                     describe(*result->warning));
+    }
+    const auto table = process_table(std::move(result->snapshot));
     try
     {
         output.print(table);

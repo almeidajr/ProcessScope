@@ -1,5 +1,5 @@
 find_package(GTest CONFIG REQUIRED)
-add_executable(ProcessScopeTests snapshot_test.cpp)
+add_executable(ProcessScopeTests snapshot_test.cpp native_test.cpp)
 target_link_libraries(ProcessScopeTests PRIVATE snapshot GTest::gtest_main)
 include(GoogleTest)
 gtest_discover_tests(ProcessScopeTests)
