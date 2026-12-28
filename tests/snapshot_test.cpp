@@ -3,16 +3,23 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
 #include <cerrno>
 #include <cstdint>
 #include <cstdio>
+#include <fcntl.h>
+#include <format>
+#include <io.h>
 #include <iterator>
+#include <share.h>
 #include <string>
 #include <string_view>
+#include <sys/stat.h>
 #include <system_error>
 #include <tlhelp32.h>
 #include <utility>
 #include <vector>
+#include <wil/resource.h>
 
 TEST(process_table, retains_each_full_name_in_numeric_pid_order)
 {
@@ -112,18 +119,61 @@ TEST(process_table, preserves_unicode_and_escapes_row_and_terminal_controls)
               "é漢🌍\\u0009\\u000d\\u000a\\u001b\\u001f\\u007f\\u0080\\u0085\\u009f\\u2028\\u2029.exe\n");
 }
 
-TEST(command, prints_unicode_and_replaces_unpaired_surrogates)
+using unique_descriptor =
+    wil::unique_any<int, decltype(&_close), _close, wil::details::pointer_access_all, int, int, -1, int>;
+
+static void print_unicode(int destination)
 {
     const auto first = [](HANDLE /*snapshot*/, PROCESSENTRY32W* entry) -> BOOL {
         entry->th32ProcessID = 2;
         std::ranges::copy(L"é漢🌍\xD800\t\xDC00\u0085\u2028.exe", std::begin(entry->szExeFile));
         return TRUE;
     };
-    testing::internal::CaptureStdout();
-    const auto status = run_command({.capture = test_handle, .first = first, .next = fail_entry<ERROR_NO_MORE_FILES>});
-    const auto output = testing::internal::GetCapturedStdout();
-    EXPECT_EQ(status, 0);
-    EXPECT_EQ(output, "       PID Executable\n         2 é漢🌍\ufffd\\u0009\ufffd\\u0085\\u2028.exe\n");
+    const int out = _fileno(stdout);
+    ASSERT_EQ(std::fflush(stdout), 0);
+    const unique_descriptor saved{_dup(out)};
+    ASSERT_TRUE(saved);
+    ASSERT_EQ(_dup2(destination, out), 0);
+    const auto restore = wil::scope_exit([&] { EXPECT_EQ(_dup2(saved.get(), out), 0); });
+    EXPECT_EQ(run_command({.capture = test_handle, .first = first, .next = fail_entry<ERROR_NO_MORE_FILES>}, {}), 0);
+}
+
+static constexpr unsigned buffer_size = 4096;
+
+static void check_unicode(int source)
+{
+    std::array<char, buffer_size> bytes{};
+    const int count = _read(source, bytes.data(), buffer_size);
+    ASSERT_GT(count, 0);
+    const std::string_view output{bytes.data(), static_cast<std::size_t>(count)};
+    const auto newline = output.ends_with("\r\n") ? "\r\n" : "\n";
+    EXPECT_EQ(output,
+              std::format("       PID Executable{0}         2 é漢🌍\ufffd\\u0009\ufffd\\u0085\\u2028.exe{0}", newline));
+    EXPECT_EQ(_read(source, bytes.data(), buffer_size), 0);
+}
+
+TEST(command, redirects_unicode_to_file)
+{
+    unique_descriptor file;
+    const auto name = std::format("snapshot-{}.tmp", GetCurrentProcessId());
+    ASSERT_EQ(_sopen_s(file.put(), name.c_str(), _O_CREAT | _O_EXCL | _O_RDWR | _O_TEMPORARY | _O_TEXT, _SH_DENYRW,
+                       _S_IREAD | _S_IWRITE),
+              0);
+    ASSERT_NO_FATAL_FAILURE(print_unicode(file.get()));
+    ASSERT_NE(_setmode(file.get(), _O_BINARY), -1);
+    ASSERT_EQ(_lseek(file.get(), 0, SEEK_SET), 0);
+    check_unicode(file.get());
+}
+
+TEST(command, redirects_unicode_to_pipe)
+{
+    std::array<int, 2> ends{};
+    ASSERT_EQ(_pipe(ends.data(), buffer_size, _O_BINARY), 0);
+    const unique_descriptor reader{ends.front()};
+    unique_descriptor writer{ends.back()};
+    ASSERT_NO_FATAL_FAILURE(print_unicode(writer.get()));
+    writer.reset();
+    check_unicode(reader.get());
 }
 
 TEST(command, reports_print_failure_without_flushing)
