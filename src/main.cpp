@@ -4,7 +4,7 @@
 auto main() -> int
 try
 {
-    return run_command({});
+    return run_command({}, {});
 }
 catch (...)
 {

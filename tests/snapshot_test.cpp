@@ -5,13 +5,15 @@
 #include <algorithm>
 #include <array>
 #include <cerrno>
+#include <corecrt_io.h>
+#include <corecrt_share.h>
 #include <cstdint>
 #include <cstdio>
 #include <fcntl.h>
 #include <format>
-#include <io.h>
 #include <iterator>
-#include <share.h>
+#include <process.h>
+#include <stdio.h> // NOLINT(hicpp-deprecated-headers,modernize-deprecated-headers): declares the CRT extension _fileno.
 #include <string>
 #include <string_view>
 #include <sys/stat.h>
@@ -35,13 +37,26 @@ TEST(process_table, retains_each_full_name_in_numeric_pid_order)
     EXPECT_EQ(process_table(std::move(rows)), expected);
 }
 
-static void expect_failure(tool_help api, const std::string& diagnostic)
+static auto capture_command(tool_help api, command_output destination)
 {
+    struct command_result
+    {
+        int status;
+        std::string error;
+        std::string output;
+    };
+
     testing::internal::CaptureStdout();
     testing::internal::CaptureStderr();
-    const auto status = run_command(api);
-    const auto error = testing::internal::GetCapturedStderr();
-    const auto output = testing::internal::GetCapturedStdout();
+    const auto status = run_command(api, destination);
+    return command_result{.status = status,
+                          .error = testing::internal::GetCapturedStderr(),
+                          .output = testing::internal::GetCapturedStdout()};
+}
+
+static void expect_failure(tool_help api, const std::string& diagnostic)
+{
+    const auto [status, error, output] = capture_command(api, {});
     EXPECT_NE(status, 0);
     EXPECT_TRUE(output.empty());
     EXPECT_EQ(error, diagnostic);
@@ -99,11 +114,8 @@ TEST(command, prints_owned_rows_at_normal_enumeration_end)
         }
         return fail_entry<ERROR_NO_MORE_FILES>(handle, entry);
     };
-    testing::internal::CaptureStdout();
-    testing::internal::CaptureStderr();
-    const auto status = run_command({.capture = test_handle, .first = first_row, .next = next});
-    const auto error = testing::internal::GetCapturedStderr();
-    const auto output = testing::internal::GetCapturedStdout();
+    const auto [status, error, output] =
+        capture_command({.capture = test_handle, .first = first_row, .next = next}, {});
     EXPECT_EQ(status, 0);
     EXPECT_TRUE(error.empty());
     EXPECT_EQ(output, "       PID Executable\n         1 other.exe\n         2 brief.exe\n");
@@ -134,7 +146,7 @@ static void print_unicode(int destination)
     const unique_descriptor saved{_dup(out)};
     ASSERT_TRUE(saved);
     ASSERT_EQ(_dup2(destination, out), 0);
-    const auto restore = wil::scope_exit([&] { EXPECT_EQ(_dup2(saved.get(), out), 0); });
+    const auto restore = wil::scope_exit([&]() -> void { EXPECT_EQ(_dup2(saved.get(), out), 0); });
     EXPECT_EQ(run_command({.capture = test_handle, .first = first, .next = fail_entry<ERROR_NO_MORE_FILES>}, {}), 0);
 }
 
@@ -146,7 +158,7 @@ static void check_unicode(int source)
     const int count = _read(source, bytes.data(), buffer_size);
     ASSERT_GT(count, 0);
     const std::string_view output{bytes.data(), static_cast<std::size_t>(count)};
-    const auto newline = output.ends_with("\r\n") ? "\r\n" : "\n";
+    const std::string_view newline = output.ends_with("\r\n") ? "\r\n" : "\n";
     EXPECT_EQ(output,
               std::format("       PID Executable{0}         2 é漢🌍\ufffd\\u0009\ufffd\\u0085\\u2028.exe{0}", newline));
     EXPECT_EQ(_read(source, bytes.data(), buffer_size), 0);
@@ -155,7 +167,7 @@ static void check_unicode(int source)
 TEST(command, redirects_unicode_to_file)
 {
     unique_descriptor file;
-    const auto name = std::format("snapshot-{}.tmp", GetCurrentProcessId());
+    const auto name = std::format("snapshot-{}.tmp", _getpid());
     ASSERT_EQ(_sopen_s(file.put(), name.c_str(), _O_CREAT | _O_EXCL | _O_RDWR | _O_TEMPORARY | _O_TEXT, _SH_DENYRW,
                        _S_IREAD | _S_IWRITE),
               0);
@@ -172,7 +184,7 @@ TEST(command, redirects_unicode_to_pipe)
     const unique_descriptor reader{ends.front()};
     unique_descriptor writer{ends.back()};
     ASSERT_NO_FATAL_FAILURE(print_unicode(writer.get()));
-    writer.reset();
+    writer.reset(-1);
     check_unicode(reader.get());
 }
 
@@ -185,11 +197,10 @@ TEST(command, reports_print_failure_without_flushing)
         ADD_FAILURE() << "flush after print failure";
         return 0;
     };
-    testing::internal::CaptureStderr();
-    const auto status =
-        run_command({.capture = test_handle, .first = first_row, .next = fail_entry<ERROR_NO_MORE_FILES>},
-                    {.print = print, .flush = flush});
-    const auto error = testing::internal::GetCapturedStderr();
+    const auto [status, error, output] =
+        capture_command({.capture = test_handle, .first = first_row, .next = fail_entry<ERROR_NO_MORE_FILES>},
+                        {.print = print, .flush = flush});
+    EXPECT_TRUE(output.empty());
     EXPECT_NE(status, 0);
     EXPECT_TRUE(error.starts_with("print failed: pipe closed"));
 }
@@ -201,12 +212,8 @@ TEST(command, reports_failed_final_stdout_flush)
         errno = ENOSPC;
         return EOF;
     };
-    testing::internal::CaptureStdout();
-    testing::internal::CaptureStderr();
-    const auto status = run_command(
+    const auto [status, error, output] = capture_command(
         {.capture = test_handle, .first = first_row, .next = fail_entry<ERROR_NO_MORE_FILES>}, {.flush = flush});
-    const auto error = testing::internal::GetCapturedStderr();
-    const auto output = testing::internal::GetCapturedStdout();
     EXPECT_NE(status, 0);
     EXPECT_EQ(error, "flush failed (errno " + std::to_string(ENOSPC) + ")\n");
     EXPECT_EQ(output, "       PID Executable\n         2 brief.exe\n");

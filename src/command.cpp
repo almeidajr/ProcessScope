@@ -19,11 +19,6 @@ static auto report_failure(std::string_view operation, DWORD error) -> int
     return EXIT_FAILURE;
 }
 
-auto run_command(tool_help api) -> int
-{
-    return run_command(api, {});
-}
-
 auto run_command(tool_help api, command_output output) -> int
 {
     const wil::unique_tool_help_snapshot snapshot{api.capture(TH32CS_SNAPPROCESS, 0)};

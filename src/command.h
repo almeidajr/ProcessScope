@@ -20,4 +20,3 @@ struct command_output
 };
 
 auto run_command(tool_help api, command_output output) -> int;
-auto run_command(tool_help api) -> int;
