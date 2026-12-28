@@ -1,0 +1,25 @@
+# Comparing process memory tools on Windows
+
+For [#29](https://github.com/almeidajr/ProcessScope/issues/29), compare the same PID, counter, units and sampling time. A [working set](https://learn.microsoft.com/en-us/windows/win32/procthread/process-working-set) includes shared pages. Private working set excludes them. [Private commit](https://learn.microsoft.com/en-us/windows/win32/api/psapi/ns-psapi-process_memory_counters_ex) can include memory outside the working set. These numbers need not agree.
+
+## Task Manager
+
+[Microsoft's Details example](https://learn.microsoft.com/en-us/troubleshoot/windows-server/support-tools/media/support-tools-task-manager/task-mgr-process-detail.png) shows a truncated Memory heading and values in K. [Microsoft documents](https://learn.microsoft.com/en-us/troubleshoot/windows-server/support-tools/support-tools-task-manager) configurable columns, different grouping by tab and multiple sources including private APIs. The [Windows 11 update speed control](https://blogs.windows.com/windows-insider/2022/04/06/announcing-windows-11-insider-preview-build-22593/) supports pausing.
+
+The installed Task Manager 10.0.26100.10248 English resources (`System32/en-US/Taskmgr.exe.mui`) distinguish **Memory (active private working set)**, **Memory (private working set)**, **Working set (memory)** and **Commit size**. The active variant's tooltip excludes suspended UWP processes. The [older Processes layout](https://learn.microsoft.com/en-us/archive/msdn-magazine/2009/may/memory-usage-auditing-for-net-applications) already offered separate total and private working sets. Select the full column explicitly before comparing.
+
+## Sysinternals Process Explorer
+
+[Sysinternals v15.3](https://techcommunity.microsoft.com/blog/sysinternals-blog/updates-pendmoves-v1-2-process-explorer-v15-3-sigcheck-v1-91-zoomit-v4-42/726001) added heat maps for **Private Bytes** and **Working Set**. [Windows Internals, sixth edition](https://www.microsoftpressstore.com/content/images/9780735665873/samplepages/9780735665873.pdf#page=167) describes choosing these and WS Private and WS Shareable under View → Select Columns → Process Memory. The [v17.22 distribution](https://learn.microsoft.com/en-us/sysinternals/downloads/process-explorer) still contains those labels in procexp64.exe, plus menu text for timed updates, pause and a single refresh with F5.
+
+For both Microsoft GUIs, the resource observations above identify available labels only. I could not establish factory column selections for current builds, exact per-column collection paths, normal sampling intervals or how missing values appear. Process Explorer contains K and MB strings but their mapping to individual columns is unverified.
+
+## System Informer
+
+The [initial tree](https://github.com/winsiderss/systeminformer/blob/c53fc90adc02e14f6b32b1f4329c5d84926d6f3d/SystemInformer/proctree.c#L136-L155) shows **Private bytes** by default. Working set, Private WS, Shared WS, Shareable WS and peaks are optional. The [provider](https://github.com/winsiderss/systeminformer/blob/c53fc90adc02e14f6b32b1f4329c5d84926d6f3d/SystemInformer/procprv.c#L2657) enumerates processes. The [tree](https://github.com/winsiderss/systeminformer/blob/c53fc90adc02e14f6b32b1f4329c5d84926d6f3d/SystemInformer/proctree.c#L3578-L3676) reads PagefileUsage, WorkingSetSize and WorkingSetPrivateSize respectively for private bytes, total WS and private WS. It can aggregate values, suppresses zero for these three and uses [size labels from B through EB](https://github.com/winsiderss/systeminformer/blob/c53fc90adc02e14f6b32b1f4329c5d84926d6f3d/phlib/format.c#L36-L45). A [failed supplementary WS query](https://github.com/winsiderss/systeminformer/blob/c53fc90adc02e14f6b32b1f4329c5d84926d6f3d/SystemInformer/proctree.c#L1096-L1116) clears the shared/shareable counters to zero. [Refresh choices](https://github.com/winsiderss/systeminformer/blob/c53fc90adc02e14f6b32b1f4329c5d84926d6f3d/SystemInformer/mainwnd.c#L3750-L3754) span 0.5–10 seconds with 1 second labelled Normal.
+
+## PowerShell Get-Process
+
+The [open-source command](https://github.com/PowerShell/PowerShell/blob/6460b241f9291c850a0df92000b3544191739748/src/Microsoft.PowerShell.Commands.Management/commands/management/Process.cs#L276) caches Process.GetProcesses() per command. Rerun to resample. The [default table](https://github.com/PowerShell/PowerShell/blob/6460b241f9291c850a0df92000b3544191739748/src/System.Management.Automation/FormatAndOutput/DefaultFormatters/DotNetTypes_format_ps1xml.cs#L584-L626) divides PM(M) and WS(M) by 1MB and shows two decimals. NPM(K) divides by 1024. Alternate views expose WorkingSet64. [PowerShell documentation](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.management/get-process) describes PM as pageable memory. The formatter specifies no memory-specific failure marker.
+
+**Implication for ProcessScope.** Name each counter and unit. Compare raw bytes for a stable process across nearby samples, allowing for change. Keep unavailable distinct from measured zero. A blank cell or an aggregate in another tool cannot validate either state.
