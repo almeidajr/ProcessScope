@@ -206,7 +206,8 @@ TEST(collection, releases_query_buffers_on_success_and_failure)
         const bool measured = collect_processes(controlled_api()).has_value();
         _CrtMemCheckpoint(&after);
         EXPECT_EQ(measured, succeed_on != 0);
-        EXPECT_EQ(std::span(after.lSizes)[_NORMAL_BLOCK], std::span(before.lSizes)[_NORMAL_BLOCK]);
+        EXPECT_EQ(std::get<_NORMAL_BLOCK>(std::to_array(after.lSizes)),
+                  std::get<_NORMAL_BLOCK>(std::to_array(before.lSizes)));
     }
 }
 #endif

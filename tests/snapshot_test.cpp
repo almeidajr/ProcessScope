@@ -418,7 +418,8 @@ TEST(command, reports_query_status_and_tool_help_error)
 {
     const auto denied = []() -> native_query {
         return [](SYSTEM_INFORMATION_CLASS, void*, ULONG, ULONG*) -> NTSTATUS {
-            return static_cast<NTSTATUS>(0xc0000022UL);
+            constexpr auto access_denied = static_cast<NTSTATUS>(0xc0000022UL);
+            return access_denied;
         };
     };
     const auto [status, error, output] =
