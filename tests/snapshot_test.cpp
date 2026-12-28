@@ -149,10 +149,10 @@ TEST(collection, owns_names_after_entry_reuse_and_closes_the_snapshot)
     expect_closed_snapshot();
     const auto& rows = std::get<std::vector<process_info>>(*result);
     ASSERT_EQ(rows.size(), 2U);
-    EXPECT_TRUE(
-        std::ranges::any_of(rows, [](const auto& row) { return row.pid == 2 && row.executable == "brief.exe"; }));
-    EXPECT_TRUE(
-        std::ranges::any_of(rows, [](const auto& row) { return row.pid == 1 && row.executable == "other.exe"; }));
+    EXPECT_TRUE(std::ranges::any_of(
+        rows, [](const auto& row) -> bool { return row.pid == 2 && row.executable == "brief.exe"; }, std::identity{}));
+    EXPECT_TRUE(std::ranges::any_of(
+        rows, [](const auto& row) -> bool { return row.pid == 1 && row.executable == "other.exe"; }, std::identity{}));
 }
 
 TEST(command, prints_owned_rows_at_normal_enumeration_end)
