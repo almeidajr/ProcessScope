@@ -3,9 +3,13 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <cstdint>
+#include <cstdio>
 #include <iterator>
 #include <string>
+#include <string_view>
+#include <system_error>
 #include <tlhelp32.h>
 #include <utility>
 #include <vector>
@@ -120,4 +124,40 @@ TEST(command, prints_unicode_and_replaces_unpaired_surrogates)
     const auto output = testing::internal::GetCapturedStdout();
     EXPECT_EQ(status, 0);
     EXPECT_EQ(output, "       PID Executable\n         2 é漢🌍\ufffd\\u0009\ufffd\\u0085\\u2028.exe\n");
+}
+
+TEST(command, reports_print_failure_without_flushing)
+{
+    const auto print = [](std::string_view) -> void {
+        throw std::system_error(std::make_error_code(std::errc::broken_pipe), "pipe closed");
+    };
+    const auto flush = [](std::FILE*) -> int {
+        ADD_FAILURE() << "flush after print failure";
+        return 0;
+    };
+    testing::internal::CaptureStderr();
+    const auto status =
+        run_command({.capture = test_handle, .first = first_row, .next = fail_entry<ERROR_NO_MORE_FILES>},
+                    {.print = print, .flush = flush});
+    const auto error = testing::internal::GetCapturedStderr();
+    EXPECT_NE(status, 0);
+    EXPECT_TRUE(error.starts_with("print failed: pipe closed"));
+}
+
+TEST(command, reports_failed_final_stdout_flush)
+{
+    const auto flush = [](std::FILE* stream) -> int {
+        EXPECT_EQ(stream, stdout);
+        errno = ENOSPC;
+        return EOF;
+    };
+    testing::internal::CaptureStdout();
+    testing::internal::CaptureStderr();
+    const auto status = run_command(
+        {.capture = test_handle, .first = first_row, .next = fail_entry<ERROR_NO_MORE_FILES>}, {.flush = flush});
+    const auto error = testing::internal::GetCapturedStderr();
+    const auto output = testing::internal::GetCapturedStdout();
+    EXPECT_NE(status, 0);
+    EXPECT_EQ(error, "flush failed (errno " + std::to_string(ENOSPC) + ")\n");
+    EXPECT_EQ(output, "       PID Executable\n         2 brief.exe\n");
 }

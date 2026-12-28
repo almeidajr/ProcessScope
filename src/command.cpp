@@ -1,11 +1,13 @@
 #include "command.h"
 #include "table.h"
 #include <array>
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <iterator>
 #include <print>
 #include <string_view>
+#include <system_error>
 #include <tlhelp32.h>
 #include <utility>
 #include <vector>
@@ -18,6 +20,11 @@ static auto report_failure(std::string_view operation, DWORD error) -> int
 }
 
 auto run_command(tool_help api) -> int
+{
+    return run_command(api, {});
+}
+
+auto run_command(tool_help api, command_output output) -> int
 {
     const wil::unique_tool_help_snapshot snapshot{api.capture(TH32CS_SNAPPROCESS, 0)};
     if (!snapshot)
@@ -51,6 +58,21 @@ auto run_command(tool_help api) -> int
     {
         return report_failure("Process32NextW", error);
     }
-    std::print("{}", process_table(std::move(rows)));
+    const auto table = process_table(std::move(rows));
+    try
+    {
+        output.print(table);
+    }
+    catch (const std::system_error& failure)
+    {
+        std::println(stderr, "print failed: {}", failure.what());
+        return EXIT_FAILURE;
+    }
+    if (output.flush(stdout) != 0)
+    {
+        const int flush_error = errno;
+        std::println(stderr, "flush failed (errno {})", flush_error);
+        return EXIT_FAILURE;
+    }
     return EXIT_SUCCESS;
 }
