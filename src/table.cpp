@@ -1,8 +1,11 @@
 #include "table.h"
+#include "snapshot.h"
 #include <algorithm>
+#include <cstdint>
 #include <format>
 #include <string>
 #include <string_view>
+#include <variant>
 #include <vector>
 
 static void append_name(std::string& table, std::string_view name)
@@ -34,15 +37,55 @@ static void append_name(std::string& table, std::string_view name)
     }
 }
 
-auto process_table(std::vector<process_row> rows) -> std::string
+static auto mib(std::uint64_t bytes) -> std::string
 {
-    std::ranges::sort(rows, {}, &process_row::pid);
-    std::string table = "       PID Executable\n";
+    constexpr std::uint64_t unit = 1048576;
+    constexpr auto scale = 100U;
+    const auto fraction = (((bytes % unit) * scale) + (unit / 2)) / unit;
+    if (bytes != 0 && bytes < unit && fraction == 0)
+    {
+        return "<0.01";
+    }
+    return std::format("{}.{:02}", (bytes / unit) + (fraction / scale), fraction % scale);
+}
+
+static auto identity(const process_info& info) -> const process_info&
+{
+    return info; // NOLINT(bugprone-return-const-ref-from-parameter): only borrows rows during the visit.
+}
+static auto identity(const measured_process& row) -> const process_info&
+{
+    return row.info;
+}
+
+static auto render_table(auto& rows) -> std::string
+{
+    // Even UINT64_MAX rounds to 17 characters, so both headers cover every value.
+    std::string table = "       PID  Working Set (MiB)  Private Bytes (MiB)  Executable\n";
+    static constexpr auto row_format = "{:10}  {:>17}  {:>19}  ";
+    std::ranges::sort(rows, {}, [](const auto& row) -> std::uint32_t { return identity(row).pid; });
     for (const auto& row : rows)
     {
-        table += std::format("{:10} ", row.pid);
-        append_name(table, row.executable);
+        const auto& info = identity(row);
+        if constexpr (requires { row.memory; })
+        {
+            table += std::format(row_format, info.pid, mib(row.memory.working_set), mib(row.memory.private_bytes));
+        }
+        else
+        {
+            table += std::format(row_format, info.pid, "N/A", "N/A");
+        }
+        append_name(table, info.executable);
         table += '\n';
     }
     return table;
+}
+
+auto process_table(process_snapshot snapshot) -> std::string
+{
+    if (auto* rows = std::get_if<std::vector<measured_process>>(&snapshot))
+    {
+        return render_table(*rows);
+    }
+    return render_table(std::get<std::vector<process_info>>(snapshot));
 }

@@ -1,17 +1,8 @@
 #pragma once
-#include <Windows.h>
-
-#include <TlHelp32.h>
+#include "collection.h"
 #include <cstdio>
 #include <print>
 #include <string_view>
-
-struct tool_help
-{
-    decltype(&CreateToolhelp32Snapshot) capture = &CreateToolhelp32Snapshot;
-    decltype(&Process32FirstW) first = &Process32FirstW;
-    decltype(&Process32NextW) next = &Process32NextW;
-};
 
 struct command_output
 {
@@ -28,4 +19,4 @@ struct command_output
     int (*flush)(std::FILE*) = &flush_stream;
 };
 
-auto run_command(tool_help api, command_output output) -> int;
+auto run_command(const collection_api& api, command_output output) -> int;

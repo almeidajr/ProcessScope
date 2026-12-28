@@ -1,12 +1,5 @@
 #pragma once
-#include <cstdint>
+#include "snapshot.h"
 #include <string>
-#include <vector>
 
-struct process_row
-{
-    std::uint32_t pid;
-    std::string executable;
-};
-
-auto process_table(std::vector<process_row> rows) -> std::string;
+auto process_table(process_snapshot snapshot) -> std::string;

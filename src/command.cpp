@@ -1,57 +1,42 @@
 #include "command.h"
+#include "collection.h"
 #include "table.h"
-#include <TlHelp32.h>
-#include <array>
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
-#include <iterator>
+#include <format>
 #include <print>
-#include <string_view>
+#include <string>
 #include <system_error>
 #include <utility>
-#include <vector>
-#include <wil/resource.h>
 
-static auto report_failure(std::string_view operation, DWORD error) -> int
+static auto describe(capture_failure failure) -> std::string
 {
-    std::println(stderr, "{} failed (Windows error {})", operation, error);
-    return EXIT_FAILURE;
+    if (failure.status.has_value())
+    {
+        return std::format("{} (NTSTATUS {:#010x})", failure.operation, static_cast<DWORD>(*failure.status));
+    }
+    if (!failure.error.has_value())
+    {
+        return std::format("{}", failure.operation);
+    }
+    return std::format("{} failed (Windows error {})", failure.operation, *failure.error);
 }
 
-auto run_command(tool_help api, command_output output) -> int
+auto run_command(const collection_api& api, command_output output) -> int
 {
-    const wil::unique_tool_help_snapshot snapshot{api.capture(TH32CS_SNAPPROCESS, 0)};
-    if (!snapshot)
+    auto result = collect_processes(api);
+    if (!result)
     {
-        return report_failure("CreateToolhelp32Snapshot", GetLastError());
+        std::println(stderr, "{}\n{}", describe(result.error().native), describe(result.error().fallback));
+        return EXIT_FAILURE;
     }
-    PROCESSENTRY32W entry{};
-    entry.dwSize = sizeof(entry);
-    if (api.first(snapshot.get(), &entry) == FALSE)
+    if (result->warning)
     {
-        return report_failure("Process32FirstW", GetLastError());
+        std::println(stderr, "warning: {}. Tool Help supplied the process list without memory measurements.",
+                     describe(*result->warning));
     }
-    std::vector<process_row> rows;
-    for (;;)
-    {
-        std::array<char, MAX_PATH * 3> name{};
-        if (WideCharToMultiByte(CP_UTF8, 0, std::data(entry.szExeFile), -1, name.data(), static_cast<int>(name.size()),
-                                nullptr, nullptr) == 0)
-        {
-            return report_failure("WideCharToMultiByte", GetLastError());
-        }
-        rows.emplace_back(entry.th32ProcessID, name.data());
-        if (api.next(snapshot.get(), &entry) == FALSE)
-        {
-            break;
-        }
-    }
-    if (const auto error = GetLastError(); error != ERROR_NO_MORE_FILES)
-    {
-        return report_failure("Process32NextW", error);
-    }
-    const auto table = process_table(std::move(rows));
+    const auto table = process_table(std::move(result->snapshot));
     try
     {
         output.print(table);
