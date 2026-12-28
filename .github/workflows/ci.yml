@@ -50,6 +50,8 @@ jobs:
   windows-debug:
     name: Windows x64 Debug
     runs-on: windows-2025
+    outputs:
+      project: ${{ steps.auth.outputs.project-key }}
     permissions:
       contents: read
       id-token: write
@@ -72,7 +74,7 @@ jobs:
           }
       - name: Cache SonarQube packages
         if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.sonar/cache
           key: ${{ runner.os }}-sonar
@@ -87,6 +89,35 @@ jobs:
           args: >
             -Dsonar.organization=${{ steps.auth.outputs.organization }}
             -Dsonar.projectKey=${{ steps.auth.outputs.project-key }}
+            -Dsonar.qualitygate.wait=true
+
+  sonar-issues:
+    name: Zero new SonarQube issues
+    if: github.event_name == 'pull_request'
+    needs: windows-debug
+    runs-on: windows-2025
+    permissions: {}
+    steps:
+      - name: Verify the PR analysis
+        shell: pwsh
+        env:
+          PROJECT: ${{ needs.windows-debug.outputs.project }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if (-not $env:PROJECT) {
+              throw 'An analysis is required. Review fork changes and resubmit on a repository branch.'
+          }
+          $result = Invoke-RestMethod "https://sonarcloud.io/api/project_pull_requests/list?project=$env:PROJECT"
+          $analysis = $result.pullRequests | Where-Object key -EQ $env:PR_NUMBER
+          if ($analysis.commit.sha -ne $env:PR_HEAD) {
+              throw 'SonarQube did not report an analysis for this PR revision.'
+          }
+          foreach ($metric in 'bugs', 'vulnerabilities', 'codeSmells') {
+              if ($analysis.status.$metric -ne 0) {
+                  throw "Expected zero new $metric. See https://sonarcloud.io/dashboard?id=$env:PROJECT&pullRequest=$env:PR_NUMBER"
+              }
+          }
 
   clang-tidy:
     name: clang-tidy

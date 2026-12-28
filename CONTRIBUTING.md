@@ -27,7 +27,11 @@ Install-PSResource -Name PSScriptAnalyzer -Version 1.25.0 -Repository PSGallery 
 
 The Windows x64 Debug job runs CTest under Microsoft.CodeCoverage.Console. Run the tests locally after building with `ctest --test-dir out/build/x64-debug --no-tests=error --output-on-failure`.
 
-On pushes to main and same-repository PRs, GitHub Actions authenticates to SonarQube Cloud with OIDC. Keep secretless analysis enabled for the organization and automatic analysis disabled for ProcessScope. The scanner uses the Debug compilation database and imports `out/coverage.xml`. Tests are analyzed for issues and excluded from coverage metrics.
+On pushes to main and same-repository PRs, GitHub Actions authenticates to SonarQube Cloud with OIDC. Keep secretless analysis enabled for the organization and automatic analysis disabled for ProcessScope. The scanner uses the Debug compilation database and imports `out/coverage.xml`. Tests and CI scripts are analyzed for issues and excluded from coverage metrics.
+
+Every PR, including Dependabot updates, must pass the SonarQube quality gate and introduce zero issues of any severity. Sonar way requires 80% coverage on new production code, subject to the small-change exemption. The separate issue check verifies the analyzed commit and blocks new bugs, vulnerabilities and code smells even when the ratings pass.
+
+Fork PRs run the build and tests without SonarQube authentication. A maintainer must review the changes and resubmit them on a branch in this repository for analysis before merging.
 
 CI requires clang-tidy to pass against the Windows x64 Debug configuration. Use the clang-tidy bundled with your Visual Studio C++ toolchain so it can read the MSVC standard library headers. The job log contains findings. CodeQL runs as an advisory check and publishes results to GitHub code scanning.
 
