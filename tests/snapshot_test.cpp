@@ -196,7 +196,7 @@ TEST(command, redirects_unicode_to_pipe)
     check_unicode(reader.get());
 }
 
-static void broken_pipe(std::string_view /*table*/)
+[[noreturn]] static void broken_pipe(std::string_view /*table*/)
 {
     throw std::system_error(std::make_error_code(std::errc::broken_pipe), "pipe closed");
 }
