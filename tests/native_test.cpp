@@ -106,7 +106,7 @@ static auto script() -> query_script&
     return current;
 }
 
-static auto scripted_query(SYSTEM_INFORMATION_CLASS kind, PVOID buffer, ULONG capacity, ULONG* used) -> NTSTATUS
+static auto scripted_query(SYSTEM_INFORMATION_CLASS kind, auto* buffer, ULONG capacity, ULONG* used) -> NTSTATUS
 {
     EXPECT_EQ(kind, SystemProcessInformation);
     EXPECT_LE(capacity, limit);
@@ -142,7 +142,7 @@ static auto controlled_api() -> collection_api
 
 static auto reused_pid_query(HMODULE /*ntdll*/) -> native_query
 {
-    return [](SYSTEM_INFORMATION_CLASS, PVOID buffer, ULONG, ULONG* used) -> NTSTATUS {
+    return [](SYSTEM_INFORMATION_CLASS, auto* buffer, ULONG, ULONG* used) -> NTSTATUS {
         auto* row = std::construct_at(static_cast<test_record*>(buffer));
         populate(*row, 2, L"brief.exe");
         const bool is_original = ++script().attempts == 1;

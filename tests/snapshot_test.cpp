@@ -268,7 +268,7 @@ static auto unicode_row(HANDLE /*snapshot*/, PROCESSENTRY32W* entry) -> BOOL
 
 static auto unicode_query(HMODULE /*ntdll*/) -> native_query
 {
-    return [](SYSTEM_INFORMATION_CLASS, PVOID buffer, ULONG, ULONG* used) -> NTSTATUS {
+    return [](SYSTEM_INFORMATION_CLASS, auto* buffer, ULONG, ULONG* used) -> NTSTATUS {
         auto* row = std::construct_at(static_cast<test_record*>(buffer));
         populate(*row, 2, L"é漢🌍\x{D800}\t\x{DC00}\u{85}\u{2028}.exe");
         row->header.PrivatePageCount = 1;
@@ -398,7 +398,7 @@ TEST(command, reports_failed_final_stdout_flush)
 
 static auto corrupt_query(HMODULE /*ntdll*/) -> native_query
 {
-    return [](SYSTEM_INFORMATION_CLASS, PVOID buffer, ULONG, ULONG* used) -> NTSTATUS {
+    return [](SYSTEM_INFORMATION_CLASS, auto* buffer, ULONG, ULONG* used) -> NTSTATUS {
         using records = std::array<SYSTEM_PROCESS_INFORMATION, 2>;
         auto* rows = std::construct_at(static_cast<records*>(buffer));
         rows->front().NextEntryOffset = sizeof(SYSTEM_PROCESS_INFORMATION);
@@ -422,7 +422,7 @@ TEST(command, discards_all_native_rows_before_fresh_fallback)
     expect_closed_snapshot();
 }
 
-static auto denied_query(SYSTEM_INFORMATION_CLASS /*kind*/, PVOID /*buffer*/, ULONG /*capacity*/, ULONG* /*used*/)
+static auto denied_query(SYSTEM_INFORMATION_CLASS /*kind*/, auto* /*buffer*/, ULONG /*capacity*/, ULONG* /*used*/)
     -> NTSTATUS
 {
     constexpr auto access_denied = static_cast<NTSTATUS>(0xc0000022UL);
@@ -431,7 +431,7 @@ static auto denied_query(SYSTEM_INFORMATION_CLASS /*kind*/, PVOID /*buffer*/, UL
 
 TEST(command, reports_query_status_and_tool_help_error)
 {
-    const auto denied = [](HMODULE) -> native_query { return &denied_query; };
+    const auto denied = [](HMODULE) -> native_query { return denied_query; };
     const auto [status, error, output] =
         capture_command({.resolve = denied, .fallback = {.capture = fail_capture}}, {});
     EXPECT_NE(status, 0);
