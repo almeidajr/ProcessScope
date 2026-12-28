@@ -97,3 +97,27 @@ TEST(command, prints_owned_rows_at_normal_enumeration_end)
     EXPECT_TRUE(error.empty());
     EXPECT_EQ(output, "       PID Executable\n         1 other.exe\n         2 brief.exe\n");
 }
+
+TEST(process_table, preserves_unicode_and_escapes_row_and_terminal_controls)
+{
+    const std::string name = "é漢🌍\t\r\n\x1b\x1f\x7f\u0080\u0085\u009f\u2028\u2029.exe";
+    std::vector<process_row> rows;
+    rows.emplace_back(2U, name);
+    EXPECT_EQ(process_table(std::move(rows)),
+              "       PID Executable\n         2 "
+              "é漢🌍\\u0009\\u000d\\u000a\\u001b\\u001f\\u007f\\u0080\\u0085\\u009f\\u2028\\u2029.exe\n");
+}
+
+TEST(command, prints_unicode_and_replaces_unpaired_surrogates)
+{
+    const auto first = [](HANDLE /*snapshot*/, PROCESSENTRY32W* entry) -> BOOL {
+        entry->th32ProcessID = 2;
+        std::ranges::copy(L"é漢🌍\xD800\t\xDC00\u0085\u2028.exe", std::begin(entry->szExeFile));
+        return TRUE;
+    };
+    testing::internal::CaptureStdout();
+    const auto status = run_command({.capture = test_handle, .first = first, .next = fail_entry<ERROR_NO_MORE_FILES>});
+    const auto output = testing::internal::GetCapturedStdout();
+    EXPECT_EQ(status, 0);
+    EXPECT_EQ(output, "       PID Executable\n         2 é漢🌍\ufffd\\u0009\ufffd\\u0085\\u2028.exe\n");
+}
