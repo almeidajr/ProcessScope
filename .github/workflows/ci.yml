@@ -65,17 +65,28 @@ jobs:
           cmake --build --preset x64-debug
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $collector = "$visualStudioPath/Common7/IDE/Extensions/Microsoft/CodeCoverage.Console/Microsoft.CodeCoverage.Console.exe"
-          & $collector collect -f cobertura -o out/coverage.xml ctest --test-dir out/build/x64-debug --no-tests=error --output-on-failure
+          & $collector collect -f xml -o out/coverage.xml ctest --test-dir out/build/x64-debug --no-tests=error --output-on-failure
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           if (-not (Select-String -LiteralPath out/coverage.xml -SimpleMatch "$PWD\src\" -Quiet)) {
               throw 'No production sources in coverage report.'
           }
+      - name: Cache SonarQube packages
+        if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.sonar/cache
+          key: ${{ runner.os }}-sonar
       - name: Authenticate to SonarQube Cloud
+        id: auth
         if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
         uses: SonarSource/sonarqube-auth-action@b372e2c2930aadfcc4f4399446da1e12772709ad # v1.2.0
       - name: Analyze C++ and import coverage
         if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
         uses: SonarSource/sonarqube-scan-action@df8fcbf68e4d0aa897a60b23717c13dec6bfe079 # v9.0.0
+        with:
+          args: >
+            -Dsonar.organization=${{ steps.auth.outputs.organization }}
+            -Dsonar.projectKey=${{ steps.auth.outputs.project-key }}
 
   clang-tidy:
     name: clang-tidy
