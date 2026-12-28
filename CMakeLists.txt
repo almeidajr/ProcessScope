@@ -12,30 +12,35 @@ endif()
 
 find_package(wil CONFIG REQUIRED)
 
+add_library(snapshot STATIC src/table.cpp src/command.cpp)
 add_executable(ProcessScope src/main.cpp)
-target_compile_features(ProcessScope
-    PRIVATE cxx_std_23
-)
-set_property(TARGET ProcessScope PROPERTY CXX_SCAN_FOR_MODULES OFF)
+target_link_libraries(ProcessScope PRIVATE snapshot)
+enable_testing()
+add_subdirectory(tests)
 
-target_include_directories(ProcessScope
-    PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src"
-)
+foreach(target IN ITEMS ProcessScope ProcessScopeTests snapshot)
+    target_compile_features(${target}
+        PRIVATE cxx_std_23
+    )
+    set_property(TARGET ${target} PROPERTY CXX_SCAN_FOR_MODULES OFF)
 
-target_link_libraries(ProcessScope
-    PRIVATE WIL::WIL
-)
+    target_include_directories(${target}
+        PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    )
 
-target_compile_definitions(ProcessScope
-    PRIVATE
-        WIN32_LEAN_AND_MEAN
-        NOMINMAX
-        UNICODE
-        _UNICODE
-)
+    target_link_libraries(${target}
+        PRIVATE WIL::WIL
+    )
 
-if(MSVC)
-    foreach(target IN ITEMS ProcessScope)
+    target_compile_definitions(${target}
+        PRIVATE
+            WIN32_LEAN_AND_MEAN
+            NOMINMAX
+            UNICODE
+            _UNICODE
+    )
+
+    if(MSVC)
         set_property(TARGET ${target} PROPERTY COMPILE_WARNING_AS_ERROR ON)
         target_compile_options(${target}
             PRIVATE
@@ -44,5 +49,5 @@ if(MSVC)
                 /utf-8
                 /Zc:__cplusplus
         )
-    endforeach()
-endif()
+    endif()
+endforeach()

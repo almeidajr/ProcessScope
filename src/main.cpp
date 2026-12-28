@@ -1,11 +1,10 @@
+#include "command.h"
 #include <cstdlib>
-#include <print>
 
 auto main() -> int
 try
 {
-    std::println("Hello CMake.");
-    return EXIT_SUCCESS;
+    return run_command({});
 }
 catch (...)
 {

@@ -1,0 +1,99 @@
+#include "command.h"
+#include "table.h"
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <cstdint>
+#include <iterator>
+#include <string>
+#include <tlhelp32.h>
+#include <utility>
+#include <vector>
+
+TEST(process_table, retains_each_full_name_in_numeric_pid_order)
+{
+    const std::string name(250, 'a');
+    std::vector<process_row> rows;
+    constexpr auto two_digit_pid = 10U;
+    rows.emplace_back(two_digit_pid, name + "1.exe");
+    rows.emplace_back(2U, name + "2.exe");
+    rows.emplace_back(0U, "Idle");
+    rows.emplace_back(UINT32_MAX, "last");
+    const auto expected = "       PID Executable\n         0 Idle\n         2 " + name + "2.exe\n        10 " + name +
+                          "1.exe\n4294967295 last\n";
+    EXPECT_EQ(process_table(std::move(rows)), expected);
+}
+
+static void expect_failure(tool_help api, const std::string& diagnostic)
+{
+    testing::internal::CaptureStdout();
+    testing::internal::CaptureStderr();
+    const auto status = run_command(api);
+    const auto error = testing::internal::GetCapturedStderr();
+    const auto output = testing::internal::GetCapturedStdout();
+    EXPECT_NE(status, 0);
+    EXPECT_TRUE(output.empty());
+    EXPECT_EQ(error, diagnostic);
+}
+
+TEST(command, reports_failed_capture)
+{
+    expect_failure({.capture = [](DWORD, DWORD) -> HANDLE {
+                       SetLastError(ERROR_ACCESS_DENIED);
+                       return INVALID_HANDLE_VALUE;
+                   }},
+                   "CreateToolhelp32Snapshot failed (Windows error 5)\n");
+}
+
+static auto test_handle(DWORD /*flags*/, DWORD /*pid*/) -> HANDLE
+{
+    return CreateEventW(nullptr, FALSE, FALSE, nullptr);
+}
+
+template <DWORD code> static auto fail_entry(HANDLE /*snapshot*/, PROCESSENTRY32W* /*entry*/) -> BOOL
+{
+    SetLastError(code);
+    return FALSE;
+}
+
+TEST(command, reports_failed_first_entry)
+{
+    expect_failure({.capture = test_handle, .first = fail_entry<ERROR_NO_MORE_FILES>},
+                   "Process32FirstW failed (Windows error 18)\n");
+    expect_failure({.capture = test_handle, .first = fail_entry<ERROR_INVALID_HANDLE>},
+                   "Process32FirstW failed (Windows error 6)\n");
+}
+
+static auto first_row(HANDLE /*snapshot*/, PROCESSENTRY32W* entry) -> BOOL
+{
+    entry->th32ProcessID = 2;
+    std::ranges::copy(L"brief.exe", std::begin(entry->szExeFile));
+    return TRUE;
+}
+
+TEST(command, discards_rows_on_unexpected_next_entry_failure)
+{
+    expect_failure({.capture = test_handle, .first = first_row, .next = fail_entry<ERROR_INVALID_HANDLE>},
+                   "Process32NextW failed (Windows error 6)\n");
+}
+
+TEST(command, prints_owned_rows_at_normal_enumeration_end)
+{
+    const auto next = [](HANDLE handle, PROCESSENTRY32W* entry) -> BOOL {
+        if (entry->th32ProcessID == 2)
+        {
+            entry->th32ProcessID = 1;
+            std::ranges::copy(L"other.exe", std::begin(entry->szExeFile));
+            return TRUE;
+        }
+        return fail_entry<ERROR_NO_MORE_FILES>(handle, entry);
+    };
+    testing::internal::CaptureStdout();
+    testing::internal::CaptureStderr();
+    const auto status = run_command({.capture = test_handle, .first = first_row, .next = next});
+    const auto error = testing::internal::GetCapturedStderr();
+    const auto output = testing::internal::GetCapturedStdout();
+    EXPECT_EQ(status, 0);
+    EXPECT_TRUE(error.empty());
+    EXPECT_EQ(output, "       PID Executable\n         1 other.exe\n         2 brief.exe\n");
+}
