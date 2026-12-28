@@ -1,0 +1,220 @@
+#include "command.h"
+#include "table.h"
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <array>
+#include <cerrno>
+#include <corecrt_io.h>
+#include <corecrt_share.h>
+#include <cstdint>
+#include <cstdio>
+#include <fcntl.h>
+#include <format>
+#include <iterator>
+#include <process.h>
+#include <stdio.h> // NOLINT(hicpp-deprecated-headers,modernize-deprecated-headers): declares the CRT extension _fileno.
+#include <string>
+#include <string_view>
+#include <sys/stat.h>
+#include <system_error>
+#include <tlhelp32.h>
+#include <utility>
+#include <vector>
+#include <wil/resource.h>
+
+TEST(process_table, retains_each_full_name_in_numeric_pid_order)
+{
+    const std::string name(250, 'a');
+    std::vector<process_row> rows;
+    constexpr auto two_digit_pid = 10U;
+    rows.emplace_back(two_digit_pid, name + "1.exe");
+    rows.emplace_back(2U, name + "2.exe");
+    rows.emplace_back(0U, "Idle");
+    rows.emplace_back(UINT32_MAX, "last");
+    const auto expected = "       PID Executable\n         0 Idle\n         2 " + name + "2.exe\n        10 " + name +
+                          "1.exe\n4294967295 last\n";
+    EXPECT_EQ(process_table(std::move(rows)), expected);
+}
+
+static auto capture_command(tool_help api, command_output destination)
+{
+    struct command_result
+    {
+        int status;
+        std::string error;
+        std::string output;
+    };
+
+    testing::internal::CaptureStdout();
+    testing::internal::CaptureStderr();
+    const auto status = run_command(api, destination);
+    return command_result{.status = status,
+                          .error = testing::internal::GetCapturedStderr(),
+                          .output = testing::internal::GetCapturedStdout()};
+}
+
+static void expect_failure(tool_help api, const std::string& diagnostic)
+{
+    const auto [status, error, output] = capture_command(api, {});
+    EXPECT_NE(status, 0);
+    EXPECT_TRUE(output.empty());
+    EXPECT_EQ(error, diagnostic);
+}
+
+TEST(command, reports_failed_capture)
+{
+    expect_failure({.capture = [](DWORD, DWORD) -> HANDLE {
+                       SetLastError(ERROR_ACCESS_DENIED);
+                       return INVALID_HANDLE_VALUE;
+                   }},
+                   "CreateToolhelp32Snapshot failed (Windows error 5)\n");
+}
+
+static auto test_handle(DWORD /*flags*/, DWORD /*pid*/) -> HANDLE
+{
+    return CreateEventW(nullptr, FALSE, FALSE, nullptr);
+}
+
+template <DWORD code> static auto fail_entry(HANDLE /*snapshot*/, PROCESSENTRY32W* /*entry*/) -> BOOL
+{
+    SetLastError(code);
+    return FALSE;
+}
+
+TEST(command, reports_failed_first_entry)
+{
+    expect_failure({.capture = test_handle, .first = fail_entry<ERROR_NO_MORE_FILES>},
+                   "Process32FirstW failed (Windows error 18)\n");
+    expect_failure({.capture = test_handle, .first = fail_entry<ERROR_INVALID_HANDLE>},
+                   "Process32FirstW failed (Windows error 6)\n");
+}
+
+static auto first_row(HANDLE /*snapshot*/, PROCESSENTRY32W* entry) -> BOOL
+{
+    entry->th32ProcessID = 2;
+    std::ranges::copy(L"brief.exe", std::begin(entry->szExeFile));
+    return TRUE;
+}
+
+TEST(command, discards_rows_on_unexpected_next_entry_failure)
+{
+    expect_failure({.capture = test_handle, .first = first_row, .next = fail_entry<ERROR_INVALID_HANDLE>},
+                   "Process32NextW failed (Windows error 6)\n");
+}
+
+TEST(command, prints_owned_rows_at_normal_enumeration_end)
+{
+    const auto next = [](HANDLE handle, PROCESSENTRY32W* entry) -> BOOL {
+        if (entry->th32ProcessID == 2)
+        {
+            entry->th32ProcessID = 1;
+            std::ranges::copy(L"other.exe", std::begin(entry->szExeFile));
+            return TRUE;
+        }
+        return fail_entry<ERROR_NO_MORE_FILES>(handle, entry);
+    };
+    const auto [status, error, output] =
+        capture_command({.capture = test_handle, .first = first_row, .next = next}, {});
+    EXPECT_EQ(status, 0);
+    EXPECT_TRUE(error.empty());
+    EXPECT_EQ(output, "       PID Executable\n         1 other.exe\n         2 brief.exe\n");
+}
+
+TEST(process_table, preserves_unicode_and_escapes_row_and_terminal_controls)
+{
+    const std::string name = "é漢🌍\t\r\n\x1b\x1f\x7f\u0080\u0085\u009f\u2028\u2029.exe";
+    std::vector<process_row> rows;
+    rows.emplace_back(2U, name);
+    EXPECT_EQ(process_table(std::move(rows)),
+              "       PID Executable\n         2 "
+              "é漢🌍\\u0009\\u000d\\u000a\\u001b\\u001f\\u007f\\u0080\\u0085\\u009f\\u2028\\u2029.exe\n");
+}
+
+using unique_descriptor =
+    wil::unique_any<int, decltype(&_close), _close, wil::details::pointer_access_all, int, int, -1, int>;
+
+static void print_unicode(int destination)
+{
+    const auto first = [](HANDLE /*snapshot*/, PROCESSENTRY32W* entry) -> BOOL {
+        entry->th32ProcessID = 2;
+        std::ranges::copy(L"é漢🌍\xD800\t\xDC00\u0085\u2028.exe", std::begin(entry->szExeFile));
+        return TRUE;
+    };
+    const int out = _fileno(stdout);
+    ASSERT_EQ(std::fflush(stdout), 0);
+    const unique_descriptor saved{_dup(out)};
+    ASSERT_TRUE(saved);
+    ASSERT_EQ(_dup2(destination, out), 0);
+    const auto restore = wil::scope_exit([&]() -> void { EXPECT_EQ(_dup2(saved.get(), out), 0); });
+    EXPECT_EQ(run_command({.capture = test_handle, .first = first, .next = fail_entry<ERROR_NO_MORE_FILES>}, {}), 0);
+}
+
+static constexpr unsigned buffer_size = 4096;
+
+static void check_unicode(int source)
+{
+    std::array<char, buffer_size> bytes{};
+    const int count = _read(source, bytes.data(), buffer_size);
+    ASSERT_GT(count, 0);
+    const std::string_view output{bytes.data(), static_cast<std::size_t>(count)};
+    const std::string_view newline = output.ends_with("\r\n") ? "\r\n" : "\n";
+    EXPECT_EQ(output,
+              std::format("       PID Executable{0}         2 é漢🌍\ufffd\\u0009\ufffd\\u0085\\u2028.exe{0}", newline));
+    EXPECT_EQ(_read(source, bytes.data(), buffer_size), 0);
+}
+
+TEST(command, redirects_unicode_to_file)
+{
+    unique_descriptor file;
+    const auto name = std::format("snapshot-{}.tmp", _getpid());
+    ASSERT_EQ(_sopen_s(file.put(), name.c_str(), _O_CREAT | _O_EXCL | _O_RDWR | _O_TEMPORARY | _O_TEXT, _SH_DENYRW,
+                       _S_IREAD | _S_IWRITE),
+              0);
+    ASSERT_NO_FATAL_FAILURE(print_unicode(file.get()));
+    ASSERT_NE(_setmode(file.get(), _O_BINARY), -1);
+    ASSERT_EQ(_lseek(file.get(), 0, SEEK_SET), 0);
+    check_unicode(file.get());
+}
+
+TEST(command, redirects_unicode_to_pipe)
+{
+    std::array<int, 2> ends{};
+    ASSERT_EQ(_pipe(ends.data(), buffer_size, _O_BINARY), 0);
+    const unique_descriptor reader{ends.front()};
+    unique_descriptor writer{ends.back()};
+    ASSERT_NO_FATAL_FAILURE(print_unicode(writer.get()));
+    writer.reset(-1);
+    check_unicode(reader.get());
+}
+
+TEST(command, reports_print_failure_without_flushing)
+{
+    const auto print = [](std::string_view) -> void {
+        throw std::system_error(std::make_error_code(std::errc::broken_pipe), "pipe closed");
+    };
+    const auto flush = [](std::FILE*) -> int {
+        ADD_FAILURE() << "flush after print failure";
+        return 0;
+    };
+    const auto [status, error, output] =
+        capture_command({.capture = test_handle, .first = first_row, .next = fail_entry<ERROR_NO_MORE_FILES>},
+                        {.print = print, .flush = flush});
+    EXPECT_TRUE(output.empty());
+    EXPECT_NE(status, 0);
+    EXPECT_TRUE(error.starts_with("print failed: pipe closed"));
+}
+
+TEST(command, reports_failed_final_stdout_flush)
+{
+    const auto flush = [](std::FILE* stream) -> int {
+        EXPECT_EQ(stream, stdout);
+        errno = ENOSPC;
+        return EOF;
+    };
+    const auto [status, error, output] = capture_command(
+        {.capture = test_handle, .first = first_row, .next = fail_entry<ERROR_NO_MORE_FILES>}, {.flush = flush});
+    EXPECT_NE(status, 0);
+    EXPECT_EQ(error, "flush failed (errno " + std::to_string(ENOSPC) + ")\n");
+    EXPECT_EQ(output, "       PID Executable\n         2 brief.exe\n");
+}

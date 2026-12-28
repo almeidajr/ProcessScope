@@ -4,7 +4,19 @@ Checks:
   - '-llvmlibc-*'
   # Fuchsia forbids the trailing return types required by modernize-use-trailing-return-type.
   - '-fuchsia-trailing-return'
+  # Project headers use #pragma once with MSVC.
+  - '-llvm-header-guard'
+  - '-portability-avoid-pragma-once'
+  # FPGA packing and loop unrolling advice does not apply to Windows x64.
+  - '-altera-struct-pack-align'
+  - '-altera-unroll-loops'
+  # Use the same lowercase_with_underscores style for tests as for production code.
+  - '-google-readability-avoid-underscore-in-googletest-name'
+  # Prefer internal linkage via static functions, as enforced by llvm-prefer-static-over-anonymous-namespace.
+  - '-misc-use-anonymous-namespace'
 WarningsAsErrors: '*'
 CheckOptions:
+  # Include windows.h as required by the SDK instead of directly including its implementation headers.
+  misc-include-cleaner.IgnoreHeaders: '.*[\\/](minwindef|windef|winnt|winerror|errhandlingapi|handleapi|synchapi|stringapiset|[Ww]in[Nn]ls)\.h'
   readability-identifier-naming.DefaultCase: lower_case
   readability-identifier-naming.MacroDefinitionCase: UPPER_CASE
