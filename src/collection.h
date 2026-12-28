@@ -30,8 +30,8 @@ struct collection_api
 struct capture_failure
 {
     std::string_view operation;
-    std::optional<DWORD> error;
-    std::optional<NTSTATUS> status;
+    std::optional<DWORD> error = std::nullopt;
+    std::optional<NTSTATUS> status = std::nullopt;
 };
 
 struct collection_failure
@@ -43,7 +43,7 @@ struct collection_failure
 struct collection_result
 {
     process_snapshot snapshot;
-    std::optional<capture_failure> warning;
+    std::optional<capture_failure> warning = std::nullopt;
 };
 
 auto collect_processes(collection_api api) -> std::expected<collection_result, collection_failure>;

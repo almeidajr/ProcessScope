@@ -8,6 +8,7 @@
 #include <cstring>
 #include <expected>
 #include <iterator>
+#include <libloaderapi.h>
 #include <memory>
 #include <span>
 #include <string>
@@ -27,11 +28,11 @@ static auto process(std::uint32_t pid, std::wstring_view name) -> std::expected<
     std::string text(name.size() * max_bytes_per_unit, '\0');
     const int size = WideCharToMultiByte(CP_UTF8, 0, name.data(), static_cast<int>(name.size()), text.data(),
                                          static_cast<int>(text.size()), nullptr, nullptr);
-    if (!size)
+    if (size == 0)
     {
         return std::unexpected(capture_failure{.operation = "WideCharToMultiByte", .error = GetLastError()});
     }
-    text.resize(static_cast<std::size_t>(size));
+    text.resize(static_cast<std::size_t>(size), '\0');
     return process_info{.pid = pid, .executable = std::move(text)};
 }
 
@@ -71,13 +72,15 @@ static auto collect_fallback(tool_help api) -> std::expected<process_snapshot, c
 
 auto resolve_query() -> native_query
 {
-    const auto module = GetModuleHandleW(L"ntdll.dll");
-    return module ? std::bit_cast<native_query>(GetProcAddress(module, "NtQuerySystemInformation")) : nullptr;
+    auto* const module = GetModuleHandleW(L"ntdll.dll");
+    // NOLINTNEXTLINE(bugprone-bitwise-pointer-cast): GetProcAddress returns a generic function pointer.
+    return module != nullptr ? std::bit_cast<native_query>(GetProcAddress(module, "NtQuerySystemInformation"))
+                             : nullptr;
 }
 
 static auto collect_native(native_query query) -> std::expected<std::vector<measured_process>, capture_failure>
 {
-    if (!query)
+    if (query == nullptr)
     {
         return std::unexpected(
             capture_failure{.operation = "GetProcAddress(NtQuerySystemInformation)", .error = GetLastError()});
@@ -89,6 +92,7 @@ static auto collect_native(native_query query) -> std::expected<std::vector<meas
     ULONG capacity = initial;
     for (unsigned attempt = 0; attempt < max_attempts; ++attempt)
     {
+        // NOLINTNEXTLINE(*-avoid-c-arrays): exact uninitialized buffer for the native API.
         auto buffer = std::make_unique_for_overwrite<std::byte[]>(capacity);
         ULONG used = 0;
         const auto status = query(SystemProcessInformation, buffer.get(), capacity, &used);
@@ -163,7 +167,7 @@ auto interpret_processes(std::span<const std::byte> buffer, std::size_t used)
         {
             return std::unexpected(capture_failure{.operation = "invalid native record offset"});
         }
-        const auto data_start = sizeof(record) + record.NumberOfThreads * sizeof(SYSTEM_THREAD_INFORMATION);
+        const auto data_start = sizeof(record) + (record.NumberOfThreads * sizeof(SYSTEM_THREAD_INFORMATION));
         if (data_start > length)
         {
             return std::unexpected(capture_failure{.operation = "invalid native thread count"});
@@ -174,13 +178,13 @@ auto interpret_processes(std::span<const std::byte> buffer, std::size_t used)
             return std::unexpected(capture_failure{.operation = "native PID out of range"});
         }
         const auto name = record.ImageName;
-        if (!valid_name(name, remaining.first(length).subspan(data_start)))
+        if (!valid_name(name, remaining.subspan(data_start, length - data_start)))
         {
             return std::unexpected(capture_failure{.operation = "invalid native executable name range"});
         }
-        auto info =
-            process(static_cast<std::uint32_t>(pid),
-                    name.Length ? std::wstring_view{name.Buffer, name.Length / sizeof(wchar_t)} : std::wstring_view{});
+        auto info = process(static_cast<std::uint32_t>(pid),
+                            name.Length != 0 ? std::wstring_view{name.Buffer, name.Length / sizeof(wchar_t)}
+                                             : std::wstring_view{});
         if (!info)
         {
             return std::unexpected(info.error());
@@ -191,6 +195,6 @@ auto interpret_processes(std::span<const std::byte> buffer, std::size_t used)
         {
             return rows;
         }
-        remaining = remaining.subspan(record.NextEntryOffset);
+        remaining = remaining.subspan(offset, remaining.size() - offset);
     }
 }

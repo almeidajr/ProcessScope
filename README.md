@@ -8,7 +8,18 @@ The intended scope includes exploring process details and hierarchy, monitoring 
 
 ## Current status
 
-Run ProcessScope without elevation to print a fresh Process Snapshot. Each row shows the PID and executable name, sorted by numeric PID. If capture or enumeration fails, ProcessScope reports the operation and Windows error on stderr, skips the table, and exits with a nonzero status.
+Run ProcessScope without elevation to print a fresh Process Snapshot sorted by numeric PID. Each row shows the PID, two current memory measurements and the full executable name. Control characters appear as visible escapes. Files and pipes receive UTF-8 without a byte order mark.
+
+- **Working Set** counts pageable memory resident in RAM. Shared pages can appear in multiple rows.
+- **Private Bytes** counts private committed memory, including memory outside the Working Set. It does not measure pagefile use.
+
+Both columns use MiB (1,048,576 bytes), rounded to two decimals with ties up. `0.00` means exactly zero. `<0.01` means a positive value that would round to zero.
+
+A private resident page can contribute to both columns. Adding them double-counts some memory, and their difference does not measure sharing. One snapshot cannot establish a leak or predict how much RAM exiting a process would free.
+
+ProcessScope reads each PID, name and pair of counters from the same Windows record, even if the process exits before display. Rows can reflect different moments during collection. ProcessScope treats the native WorkingSetSize and PrivatePageCount fields as bytes. Structural checks cannot detect changes to their units on untested Windows builds.
+
+If native collection fails, ProcessScope prints a fresh Tool Help list with `N/A` in both columns throughout and one warning on stderr. If both sources fail, it reports both causes on stderr and prints no table. Collection, print and flush failures return a nonzero exit status. Output failures can leave a partial table.
 
 ## Build and run
 

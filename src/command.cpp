@@ -14,11 +14,11 @@ static auto describe(capture_failure failure) -> std::string
 {
     if (failure.status)
     {
-        return std::format("{} (NTSTATUS {:#010x})", failure.operation, static_cast<unsigned long>(*failure.status));
+        return std::format("{} (NTSTATUS {:#010x})", failure.operation, static_cast<DWORD>(*failure.status));
     }
     if (!failure.error)
     {
-        return std::string(failure.operation);
+        return std::format("{}", failure.operation);
     }
     return std::format("{} failed (Windows error {})", failure.operation, *failure.error);
 }

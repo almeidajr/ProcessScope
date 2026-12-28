@@ -38,19 +38,19 @@ static void append_name(std::string& table, std::string_view name)
 
 static auto mib(std::uint64_t bytes) -> std::string
 {
-    constexpr std::uint64_t unit = 1U << 20;
+    constexpr std::uint64_t unit = 1048576;
     constexpr auto scale = 100U;
-    const auto fraction = ((bytes % unit) * scale + unit / 2) / unit;
+    const auto fraction = (((bytes % unit) * scale) + (unit / 2)) / unit;
     if (bytes != 0 && bytes < unit && fraction == 0)
     {
         return "<0.01";
     }
-    return std::format("{}.{:02}", bytes / unit + fraction / scale, fraction % scale);
+    return std::format("{}.{:02}", (bytes / unit) + (fraction / scale), fraction % scale);
 }
 
 static auto identity(const process_info& info) -> const process_info&
 {
-    return info;
+    return info; // NOLINT(bugprone-return-const-ref-from-parameter): only borrows rows during the visit.
 }
 static auto identity(const measured_process& row) -> const process_info&
 {
@@ -62,8 +62,8 @@ auto process_table(process_snapshot snapshot) -> std::string
     // Even UINT64_MAX rounds to 17 characters, so both headers cover every value.
     std::string table = "       PID  Working Set (MiB)  Private Bytes (MiB)  Executable\n";
     std::visit(
-        [&](auto& rows) {
-            std::ranges::sort(rows, {}, [](const auto& row) { return identity(row).pid; });
+        [&](auto& rows) -> void {
+            std::ranges::sort(rows, {}, [](const auto& row) -> std::uint32_t { return identity(row).pid; });
             for (const auto& row : rows)
             {
                 const auto& info = identity(row);
