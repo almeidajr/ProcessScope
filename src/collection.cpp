@@ -18,7 +18,7 @@
 #include <wil/resource.h>
 #include <winternl.h>
 
-static auto process(std::uint32_t pid, std::wstring_view name) -> std::expected<process_info, capture_failure>
+static auto make_process_info(std::uint32_t pid, std::wstring_view name) -> std::expected<process_info, capture_failure>
 {
     if (name.empty())
     {
@@ -52,7 +52,7 @@ static auto collect_fallback(tool_help api) -> std::expected<process_snapshot, c
     std::vector<process_info> rows;
     for (;;)
     {
-        auto row = process(entry.th32ProcessID, std::data(entry.szExeFile));
+        auto row = make_process_info(entry.th32ProcessID, std::data(entry.szExeFile));
         if (!row)
         {
             return std::unexpected(row.error());
@@ -70,16 +70,20 @@ static auto collect_fallback(tool_help api) -> std::expected<process_snapshot, c
     return rows;
 }
 
-auto resolve_query() -> native_query
+auto resolve_query(HMODULE module) -> native_query
 {
-    auto* const module = GetModuleHandleW(L"ntdll.dll");
     // NOLINTNEXTLINE(bugprone-bitwise-pointer-cast): GetProcAddress returns a generic function pointer.
-    return module != nullptr ? std::bit_cast<native_query>(GetProcAddress(module, "NtQuerySystemInformation"))
-                             : nullptr;
+    return std::bit_cast<native_query>(GetProcAddress(module, "NtQuerySystemInformation"));
 }
 
-static auto collect_native(native_query query) -> std::expected<std::vector<measured_process>, capture_failure>
+static auto collect_native(collection_api api) -> std::expected<std::vector<measured_process>, capture_failure>
 {
+    auto* const module = api.module(L"ntdll.dll");
+    if (module == nullptr)
+    {
+        return std::unexpected(capture_failure{.operation = "GetModuleHandleW(ntdll.dll)", .error = GetLastError()});
+    }
+    const auto query = api.resolve(module);
     if (query == nullptr)
     {
         return std::unexpected(
@@ -92,7 +96,8 @@ static auto collect_native(native_query query) -> std::expected<std::vector<meas
     ULONG capacity = initial;
     for (unsigned attempt = 0; attempt < max_attempts; ++attempt)
     {
-        // NOLINTNEXTLINE(*-avoid-c-arrays): exact uninitialized buffer for the native API.
+        // Request an uninitialized buffer of exactly the native query capacity.
+        // NOLINTNEXTLINE(cppcoreguidelines-avoid-c-arrays,hicpp-avoid-c-arrays,modernize-avoid-c-arrays)
         auto buffer = std::make_unique_for_overwrite<std::byte[]>(capacity);
         ULONG used = 0;
         const auto status = query(SystemProcessInformation, buffer.get(), capacity, &used);
@@ -117,7 +122,7 @@ static auto collect_native(native_query query) -> std::expected<std::vector<meas
 
 auto collect_processes(collection_api api) -> std::expected<collection_result, collection_failure>
 {
-    auto native = collect_native(api.resolve());
+    auto native = collect_native(api);
     if (native)
     {
         return collection_result{.snapshot = std::move(*native)};
@@ -182,9 +187,9 @@ auto interpret_processes(std::span<const std::byte> buffer, std::size_t used)
         {
             return std::unexpected(capture_failure{.operation = "invalid native executable name range"});
         }
-        auto info = process(static_cast<std::uint32_t>(pid),
-                            name.Length != 0 ? std::wstring_view{name.Buffer, name.Length / sizeof(wchar_t)}
-                                             : std::wstring_view{});
+        auto info = make_process_info(static_cast<std::uint32_t>(pid),
+                                      name.Length != 0 ? std::wstring_view{name.Buffer, name.Length / sizeof(wchar_t)}
+                                                       : std::wstring_view{});
         if (!info)
         {
             return std::unexpected(info.error());

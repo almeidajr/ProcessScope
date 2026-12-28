@@ -1,5 +1,6 @@
 #include "collection.h"
 #include "command.h"
+#include "native_record.h"
 #include "snapshot.h"
 #include "table.h"
 #include <gtest/gtest.h>
@@ -7,7 +8,6 @@
 #include <TlHelp32.h>
 #include <algorithm>
 #include <array>
-#include <bit>
 #include <cerrno>
 #include <corecrt_io.h>
 #include <corecrt_share.h>
@@ -85,7 +85,7 @@ TEST(process_table, rounds_exact_bytes_in_both_columns_regardless_of_locale)
                                    "4294967295  17592186044416.00                 0.00  large\n");
 }
 
-static auto missing_query() -> native_query
+static auto missing_query(HMODULE /*module*/) -> native_query
 {
     SetLastError(ERROR_PROC_NOT_FOUND);
     return nullptr;
@@ -136,6 +136,20 @@ static auto fail_capture(DWORD /*flags*/, DWORD /*pid*/) -> HANDLE
 {
     SetLastError(ERROR_ACCESS_DENIED);
     return INVALID_HANDLE_VALUE;
+}
+
+TEST(command, distinguishes_missing_module_from_missing_export)
+{
+    const auto [status, error, output] = capture_command({.module = [](LPCWSTR) -> HMODULE {
+                                                              SetLastError(ERROR_MOD_NOT_FOUND);
+                                                              return nullptr;
+                                                          },
+                                                          .fallback = {.capture = fail_capture}},
+                                                         {});
+    EXPECT_NE(status, 0);
+    EXPECT_TRUE(output.empty());
+    EXPECT_EQ(error, "GetModuleHandleW(ntdll.dll) failed (Windows error 126)\n"
+                     "CreateToolhelp32Snapshot failed (Windows error 5)\n");
 }
 
 TEST(command, reports_failed_capture)
@@ -243,26 +257,21 @@ static auto unicode_row(HANDLE /*snapshot*/, PROCESSENTRY32W* entry) -> BOOL
     return TRUE;
 }
 
-static auto unicode_query() -> native_query
+static auto unicode_query(HMODULE /*module*/) -> native_query
 {
     return [](SYSTEM_INFORMATION_CLASS, void* buffer, ULONG, ULONG* used) -> NTSTATUS {
-        struct native_row
-        {
-            SYSTEM_PROCESS_INFORMATION header{};
-            std::array<wchar_t, MAX_PATH> name{};
-        };
-        auto* row = std::construct_at(static_cast<native_row*>(buffer));
-        row->header.UniqueProcessId = std::bit_cast<HANDLE>(std::uintptr_t{2});
+        auto* row = std::construct_at(static_cast<test_record*>(buffer));
+        populate(*row, 2, L"é漢🌍\x{D800}\t\x{DC00}\u{85}\u{2028}.exe");
         row->header.PrivatePageCount = 1;
-        constexpr auto name = L"é漢🌍\x{D800}\t\x{DC00}\u{85}\u{2028}.exe";
-        const std::wstring_view text{name};
-        std::ranges::copy(text, std::begin(row->name));
-        row->header.ImageName.Buffer = std::data(row->name);
-        row->header.ImageName.Length = static_cast<USHORT>(text.size() * sizeof(wchar_t));
-        row->header.ImageName.MaximumLength = sizeof(row->name);
-        *used = sizeof(native_row);
+        *used = sizeof(test_record);
         return 0;
     };
+}
+
+static auto unicode_api(bool measured) -> collection_api
+{
+    return {.resolve = measured ? unicode_query : missing_query,
+            .fallback = {.capture = test_handle, .first = unicode_row, .next = fail_entry<ERROR_NO_MORE_FILES>}};
 }
 
 static void restore_stdout(int saved, int out)
@@ -279,12 +288,7 @@ static void print_unicode(int destination, bool measured)
     ASSERT_EQ(_dup2(destination, out), 0);
     const auto restore = wil::scope_exit(std::bind_front(&restore_stdout, saved.get(), out));
     testing::internal::CaptureStderr();
-    EXPECT_EQ(
-        run_command(
-            {.resolve = measured ? unicode_query : missing_query,
-             .fallback = {.capture = test_handle, .first = &unicode_row, .next = fail_entry<ERROR_NO_MORE_FILES>}},
-            {}),
-        0);
+    EXPECT_EQ(run_command(unicode_api(measured), {}), 0);
     EXPECT_EQ(testing::internal::GetCapturedStderr(), measured ? "" : warning);
 }
 
@@ -355,10 +359,8 @@ TEST(command, reports_print_failure_without_flushing)
     {
         const std::string prefix = measured ? "" : warning;
 
-        const auto [status, error, output] = capture_command(
-            {.resolve = measured ? unicode_query : missing_query,
-             .fallback = {.capture = test_handle, .first = first_row, .next = fail_entry<ERROR_NO_MORE_FILES>}},
-            {.print = &broken_pipe, .flush = &unexpected_flush});
+        const auto [status, error, output] =
+            capture_command(unicode_api(measured), {.print = &broken_pipe, .flush = &unexpected_flush});
         EXPECT_TRUE(output.empty());
         EXPECT_NE(status, 0);
         EXPECT_TRUE(error.starts_with(prefix + "print failed: pipe closed"));
@@ -378,17 +380,14 @@ TEST(command, reports_failed_final_stdout_flush)
     {
         const std::string prefix = measured ? "" : warning;
 
-        const auto [status, error, output] = capture_command(
-            {.resolve = measured ? unicode_query : missing_query,
-             .fallback = {.capture = test_handle, .first = first_row, .next = fail_entry<ERROR_NO_MORE_FILES>}},
-            {.flush = &full_disk});
+        const auto [status, error, output] = capture_command(unicode_api(measured), {.flush = &full_disk});
         EXPECT_NE(status, 0);
         EXPECT_EQ(error, prefix + "flush failed (errno " + std::to_string(ENOSPC) + ")\n");
         EXPECT_TRUE(output.contains(measured ? "<0.01" : "N/A"));
     }
 }
 
-static auto corrupt_query() -> native_query
+static auto corrupt_query(HMODULE /*module*/) -> native_query
 {
     return [](SYSTEM_INFORMATION_CLASS, void* buffer, ULONG, ULONG* used) -> NTSTATUS {
         using records = std::array<SYSTEM_PROCESS_INFORMATION, 2>;
@@ -416,7 +415,7 @@ TEST(command, discards_all_native_rows_before_fresh_fallback)
 
 TEST(command, reports_query_status_and_tool_help_error)
 {
-    const auto denied = []() -> native_query {
+    const auto denied = [](HMODULE) -> native_query {
         return [](SYSTEM_INFORMATION_CLASS, void*, ULONG, ULONG*) -> NTSTATUS {
             constexpr auto access_denied = static_cast<NTSTATUS>(0xc0000022UL);
             return access_denied;

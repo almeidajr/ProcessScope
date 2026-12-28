@@ -1,9 +1,9 @@
 #include "collection.h"
+#include "native_record.h"
 #include "snapshot.h"
 #include "table.h"
 #include <gtest/gtest.h>
 
-#include <algorithm>
 #include <array>
 #include <bit>
 #include <cstdint>
@@ -11,30 +11,13 @@
 #ifdef _DEBUG
 #include <crtdbg.h>
 #endif
+#include <memory>
 #include <span>
 #include <string_view>
 #include <vector>
 #include <winternl.h>
 
-namespace
-{
-constexpr auto name_capacity = 320U;
-struct test_record
-{
-    SYSTEM_PROCESS_INFORMATION header{};
-    std::array<wchar_t, name_capacity> name{};
-};
-} // namespace
-static void populate(test_record& record, std::uintptr_t pid, const std::wstring_view text)
-{
-    record.header.UniqueProcessId = std::bit_cast<HANDLE>(pid);
-    std::ranges::copy(text, record.name.begin());
-    record.header.ImageName.Buffer = record.name.data();
-    record.header.ImageName.Length = static_cast<USHORT>(text.size() * sizeof(wchar_t));
-    record.header.ImageName.MaximumLength = sizeof(record.name);
-}
-
-TEST(native_capture, owns_exact_counters_and_names_after_exit_and_same_name_pid_reuse)
+TEST(native_capture, owns_exact_counters_and_names_after_source_is_cleared)
 {
     std::array<test_record, 2> source{};
     auto& first = source.front();
@@ -44,8 +27,6 @@ TEST(native_capture, owns_exact_counters_and_names_after_exit_and_same_name_pid_
     first.header.PrivatePageCount = 1;
     const auto result = interpret_processes(std::as_bytes(std::span(source)), sizeof(source));
     ASSERT_TRUE(result);
-    first.header.WorkingSetSize = 0;
-    first.header.PrivatePageCount = UINT64_MAX;
     source = {};
     ASSERT_EQ(result->size(), 2U);
     EXPECT_EQ(result->front().memory.working_set, UINT64_MAX);
@@ -140,7 +121,6 @@ static auto scripted_query(SYSTEM_INFORMATION_CLASS kind, void* buffer, ULONG ca
     {
         *used = sizeof(record);
         EXPECT_EQ(capacity, limit);
-        SetLastError(ERROR_ACCESS_DENIED);
         return 0;
     }
     *used = current.attempts == max_attempts - 1 || current.succeed_on == 0 ? current.hint : 0;
@@ -149,12 +129,42 @@ static auto scripted_query(SYSTEM_INFORMATION_CLASS kind, void* buffer, ULONG ca
 
 static auto controlled_api() -> collection_api
 {
-    return {.resolve = []() -> native_query { return scripted_query; },
+    return {.resolve = [](HMODULE) -> native_query { return scripted_query; },
             .fallback = {.capture = [](DWORD, DWORD) -> HANDLE {
                 ++script().fallbacks;
                 SetLastError(ERROR_ACCESS_DENIED);
                 return INVALID_HANDLE_VALUE;
             }}};
+}
+
+static auto reused_pid_query(HMODULE /*module*/) -> native_query
+{
+    return [](SYSTEM_INFORMATION_CLASS, void* buffer, ULONG, ULONG* used) -> NTSTATUS {
+        auto* row = std::construct_at(static_cast<test_record*>(buffer));
+        populate(*row, 2, L"brief.exe");
+        const bool original = ++script().attempts == 1;
+        row->header.WorkingSetSize = original ? 1 : 0;
+        row->header.PrivatePageCount = original ? 0 : 1;
+        *used = sizeof(test_record);
+        return 0;
+    };
+}
+
+TEST(collection, keeps_original_counters_after_exit_and_same_name_pid_reuse)
+{
+    script() = {};
+    auto api = controlled_api();
+    api.resolve = reused_pid_query;
+    const auto original = collect_processes(api);
+    EXPECT_EQ(script().attempts, 1U);
+    const auto replacement = collect_processes(api);
+    ASSERT_TRUE(original && replacement);
+    EXPECT_TRUE(process_table(replacement->snapshot)
+                    .ends_with("         2               0.00                <0.01  brief.exe\n"));
+    EXPECT_TRUE(
+        process_table(original->snapshot).ends_with("         2              <0.01                 0.00  brief.exe\n"));
+    EXPECT_EQ(script().attempts, 2U);
+    EXPECT_EQ(script().fallbacks, 0U);
 }
 
 TEST(collection, accepts_only_last_membership_at_attempt_and_buffer_limits)

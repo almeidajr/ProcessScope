@@ -35,7 +35,8 @@ int main(int argc, char** argv)
     assert(median == 100.5 && p95 == 190);
     using clock = std::chrono::steady_clock;
     using us = std::chrono::duration<double, std::micro>;
-    std::vector<double> collection, rendering;
+    std::vector<double> collection;
+    std::vector<double> rendering;
     std::vector<std::size_t> processes;
     std::vector<DWORD> handles;
     for (int i = -10; i < 200; ++i)
@@ -80,7 +81,8 @@ int main(int argc, char** argv)
     static std::vector<std::byte> records;
     static ULONG capacity;
     static unsigned attempts;
-    static const auto query = resolve_query();
+    auto* const module = GetModuleHandleW(L"ntdll.dll");
+    static const auto query = module ? resolve_query(module) : nullptr;
     if (!query)
     {
         std::println(stderr, "Missing native query");
@@ -89,7 +91,7 @@ int main(int argc, char** argv)
     for (int i = 0; i < 2; ++i)
     {
         attempts = 0;
-        const auto result = collect_processes({.resolve = []() -> native_query {
+        const auto result = collect_processes({.resolve = [](HMODULE) -> native_query {
             return [](SYSTEM_INFORMATION_CLASS type, PVOID buffer, ULONG size, PULONG used) -> NTSTATUS {
                 ++attempts;
                 const auto status = query(type, buffer, size, used);

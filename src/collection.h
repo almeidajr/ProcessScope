@@ -19,11 +19,12 @@ struct tool_help
 };
 
 using native_query = decltype(&NtQuerySystemInformation);
-auto resolve_query() -> native_query;
+auto resolve_query(HMODULE module) -> native_query;
 
 struct collection_api
 {
-    native_query (*resolve)() = resolve_query;
+    decltype(&GetModuleHandleW) module = &GetModuleHandleW;
+    native_query (*resolve)(HMODULE) = resolve_query;
     tool_help fallback{};
 };
 

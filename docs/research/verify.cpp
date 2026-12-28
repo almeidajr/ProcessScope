@@ -65,7 +65,8 @@ auto event_handle(DWORD parent, wchar_t id) -> wil::unique_handle
 
 auto child(DWORD parent) -> int
 {
-    auto ready = event_handle(parent, L'r'), go = event_handle(parent, L'g');
+    auto ready = event_handle(parent, L'r');
+    auto go = event_handle(parent, L'g');
     auto pause = [&] {
         require(SetEvent(ready.get()) != 0, "ready");
         wait(go.get());
@@ -93,7 +94,8 @@ try
         return child(std::stoul(argv[1]));
     }
     const auto parent = GetCurrentProcessId();
-    auto ready = event_handle(parent, L'r'), go = event_handle(parent, L'g');
+    auto ready = event_handle(parent, L'r');
+    auto go = event_handle(parent, L'g');
     std::println("pid stage sample before_ws before_private captured_ws captured_private after_ws after_private");
     for (int i = 0; i < 2; ++i)
     {
@@ -104,7 +106,8 @@ try
         require(CreateProcessW(L"out\\prova-雪.exe", command.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr,
                                &startup, &info) != 0,
                 "CreateProcess");
-        wil::unique_handle process{info.hProcess}, thread{info.hThread};
+        wil::unique_handle process{info.hProcess};
+        wil::unique_handle thread{info.hThread};
         for (int stage = 0; stage < 3; ++stage)
         {
             wait(ready.get());
