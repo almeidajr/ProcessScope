@@ -1,6 +1,6 @@
 # Memory collection on Windows x64
 
-For [#28](https://github.com/almeidajr/ProcessScope/issues/28), keep Tool Help for membership and use PSAPI for best-effort memory **if a later sample by PID is acceptable**. If every displayed value must provably belong to the captured process, this pairing falls short.
+For [Research Windows process collection strategies](https://github.com/almeidajr/ProcessScope/issues/28), keep Tool Help for membership and use PSAPI for best-effort memory **if a later sample by PID is acceptable**. If every displayed value must provably belong to the captured process, this pairing falls short.
 
 ## What Windows supplies
 
