@@ -2,6 +2,7 @@
 #include "table.h"
 #include <gtest/gtest.h>
 
+#include <TlHelp32.h>
 #include <algorithm>
 #include <array>
 #include <cerrno>
@@ -18,7 +19,6 @@
 #include <string_view>
 #include <sys/stat.h>
 #include <system_error>
-#include <tlhelp32.h>
 #include <utility>
 #include <vector>
 #include <wil/resource.h>
@@ -62,13 +62,15 @@ static void expect_failure(tool_help api, const std::string& diagnostic)
     EXPECT_EQ(error, diagnostic);
 }
 
+static auto fail_capture(DWORD /*flags*/, DWORD /*pid*/) -> HANDLE
+{
+    SetLastError(ERROR_ACCESS_DENIED);
+    return INVALID_HANDLE_VALUE;
+}
+
 TEST(command, reports_failed_capture)
 {
-    expect_failure({.capture = [](DWORD, DWORD) -> HANDLE {
-                       SetLastError(ERROR_ACCESS_DENIED);
-                       return INVALID_HANDLE_VALUE;
-                   }},
-                   "CreateToolhelp32Snapshot failed (Windows error 5)\n");
+    expect_failure({.capture = &fail_capture}, "CreateToolhelp32Snapshot failed (Windows error 5)\n");
 }
 
 static auto test_handle(DWORD /*flags*/, DWORD /*pid*/) -> HANDLE
@@ -103,19 +105,21 @@ TEST(command, discards_rows_on_unexpected_next_entry_failure)
                    "Process32NextW failed (Windows error 6)\n");
 }
 
+static auto next_row(HANDLE handle, PROCESSENTRY32W* entry) -> BOOL
+{
+    if (entry->th32ProcessID == 2)
+    {
+        entry->th32ProcessID = 1;
+        std::ranges::copy(L"other.exe", std::begin(entry->szExeFile));
+        return TRUE;
+    }
+    return fail_entry<ERROR_NO_MORE_FILES>(handle, entry);
+}
+
 TEST(command, prints_owned_rows_at_normal_enumeration_end)
 {
-    const auto next = [](HANDLE handle, PROCESSENTRY32W* entry) -> BOOL {
-        if (entry->th32ProcessID == 2)
-        {
-            entry->th32ProcessID = 1;
-            std::ranges::copy(L"other.exe", std::begin(entry->szExeFile));
-            return TRUE;
-        }
-        return fail_entry<ERROR_NO_MORE_FILES>(handle, entry);
-    };
     const auto [status, error, output] =
-        capture_command({.capture = test_handle, .first = first_row, .next = next}, {});
+        capture_command({.capture = test_handle, .first = first_row, .next = &next_row}, {});
     EXPECT_EQ(status, 0);
     EXPECT_TRUE(error.empty());
     EXPECT_EQ(output, "       PID Executable\n         1 other.exe\n         2 brief.exe\n");
@@ -123,7 +127,7 @@ TEST(command, prints_owned_rows_at_normal_enumeration_end)
 
 TEST(process_table, preserves_unicode_and_escapes_row_and_terminal_controls)
 {
-    const std::string name = "é漢🌍\t\r\n\x1b\x1f\x7f\u0080\u0085\u009f\u2028\u2029.exe";
+    const std::string name = "é漢🌍\t\r\n\x{1b}\x{1f}\x{7f}\u{80}\u{85}\u{9f}\u{2028}\u{2029}.exe";
     std::vector<process_row> rows;
     rows.emplace_back(2U, name);
     EXPECT_EQ(process_table(std::move(rows)),
@@ -134,20 +138,23 @@ TEST(process_table, preserves_unicode_and_escapes_row_and_terminal_controls)
 using unique_descriptor =
     wil::unique_any<int, decltype(&_close), _close, wil::details::pointer_access_all, int, int, -1, int>;
 
+static auto unicode_row(HANDLE /*snapshot*/, PROCESSENTRY32W* entry) -> BOOL
+{
+    entry->th32ProcessID = 2;
+    std::ranges::copy(L"é漢🌍\x{D800}\t\x{DC00}\u{85}\u{2028}.exe", std::begin(entry->szExeFile));
+    return TRUE;
+}
+
 static void print_unicode(int destination)
 {
-    const auto first = [](HANDLE /*snapshot*/, PROCESSENTRY32W* entry) -> BOOL {
-        entry->th32ProcessID = 2;
-        std::ranges::copy(L"é漢🌍\xD800\t\xDC00\u0085\u2028.exe", std::begin(entry->szExeFile));
-        return TRUE;
-    };
     const int out = _fileno(stdout);
     ASSERT_EQ(std::fflush(stdout), 0);
     const unique_descriptor saved{_dup(out)};
     ASSERT_TRUE(saved);
     ASSERT_EQ(_dup2(destination, out), 0);
     const auto restore = wil::scope_exit([&]() -> void { EXPECT_EQ(_dup2(saved.get(), out), 0); });
-    EXPECT_EQ(run_command({.capture = test_handle, .first = first, .next = fail_entry<ERROR_NO_MORE_FILES>}, {}), 0);
+    EXPECT_EQ(run_command({.capture = test_handle, .first = &unicode_row, .next = fail_entry<ERROR_NO_MORE_FILES>}, {}),
+              0);
 }
 
 static constexpr unsigned buffer_size = 4096;
@@ -159,8 +166,9 @@ static void check_unicode(int source)
     ASSERT_GT(count, 0);
     const std::string_view output{bytes.data(), static_cast<std::size_t>(count)};
     const std::string_view newline = output.ends_with("\r\n") ? "\r\n" : "\n";
-    EXPECT_EQ(output,
-              std::format("       PID Executable{0}         2 é漢🌍\ufffd\\u0009\ufffd\\u0085\\u2028.exe{0}", newline));
+    EXPECT_EQ(
+        output,
+        std::format("       PID Executable{0}         2 é漢🌍\u{fffd}\\u0009\u{fffd}\\u0085\\u2028.exe{0}", newline));
     EXPECT_EQ(_read(source, bytes.data(), buffer_size), 0);
 }
 
@@ -188,32 +196,38 @@ TEST(command, redirects_unicode_to_pipe)
     check_unicode(reader.get());
 }
 
+[[noreturn]] static void broken_pipe(std::string_view /*table*/)
+{
+    throw std::system_error(std::make_error_code(std::errc::broken_pipe), "pipe closed");
+}
+
+static auto unexpected_flush(std::FILE* /*stream*/) -> int
+{
+    ADD_FAILURE() << "flush after print failure";
+    return 0;
+}
+
 TEST(command, reports_print_failure_without_flushing)
 {
-    const auto print = [](std::string_view) -> void {
-        throw std::system_error(std::make_error_code(std::errc::broken_pipe), "pipe closed");
-    };
-    const auto flush = [](std::FILE*) -> int {
-        ADD_FAILURE() << "flush after print failure";
-        return 0;
-    };
     const auto [status, error, output] =
         capture_command({.capture = test_handle, .first = first_row, .next = fail_entry<ERROR_NO_MORE_FILES>},
-                        {.print = print, .flush = flush});
+                        {.print = &broken_pipe, .flush = &unexpected_flush});
     EXPECT_TRUE(output.empty());
     EXPECT_NE(status, 0);
     EXPECT_TRUE(error.starts_with("print failed: pipe closed"));
 }
 
+static auto full_disk(std::FILE* stream) -> int
+{
+    EXPECT_EQ(stream, stdout);
+    errno = ENOSPC;
+    return EOF;
+}
+
 TEST(command, reports_failed_final_stdout_flush)
 {
-    const auto flush = [](std::FILE* stream) -> int {
-        EXPECT_EQ(stream, stdout);
-        errno = ENOSPC;
-        return EOF;
-    };
     const auto [status, error, output] = capture_command(
-        {.capture = test_handle, .first = first_row, .next = fail_entry<ERROR_NO_MORE_FILES>}, {.flush = flush});
+        {.capture = test_handle, .first = first_row, .next = fail_entry<ERROR_NO_MORE_FILES>}, {.flush = &full_disk});
     EXPECT_NE(status, 0);
     EXPECT_EQ(error, "flush failed (errno " + std::to_string(ENOSPC) + ")\n");
     EXPECT_EQ(output, "       PID Executable\n         2 brief.exe\n");

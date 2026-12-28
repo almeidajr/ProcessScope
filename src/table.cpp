@@ -9,10 +9,9 @@ static void append_name(std::string& table, std::string_view name)
 {
     while (!name.empty())
     {
-        constexpr auto first_c1 = "\u0080";
-        constexpr auto last_c1 = "\u009f";
-        const auto byte = static_cast<unsigned char>(name.front());
-        if (byte < ' ' || byte == '\x7f')
+        constexpr auto first_c1 = "\u{80}";
+        constexpr auto last_c1 = "\u{9f}";
+        if (const auto byte = static_cast<unsigned char>(name.front()); byte < ' ' || byte == '\x{7f}')
         {
             table += std::format("\\u{:04x}", byte);
         }
@@ -22,9 +21,9 @@ static void append_name(std::string& table, std::string_view name)
             table += std::format("\\u{:04x}", static_cast<unsigned char>(pair.back()));
             name.remove_prefix(1);
         }
-        else if (name.starts_with("\u2028") || name.starts_with("\u2029"))
+        else if (name.starts_with("\u{2028}") || name.starts_with("\u{2029}"))
         {
-            table += name.starts_with("\u2028") ? "\\u2028" : "\\u2029";
+            table += name.starts_with("\u{2028}") ? "\\u2028" : "\\u2029";
             name.remove_prefix(2);
         }
         else
