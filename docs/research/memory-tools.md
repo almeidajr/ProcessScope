@@ -1,6 +1,6 @@
 # Comparing process memory tools on Windows
 
-For [#29](https://github.com/almeidajr/ProcessScope/issues/29), compare the same PID, counter, units and sampling time. A [working set](https://learn.microsoft.com/en-us/windows/win32/procthread/process-working-set) includes shared pages. Private working set excludes them. [Private commit](https://learn.microsoft.com/en-us/windows/win32/api/psapi/ns-psapi-process_memory_counters_ex) can include memory outside the working set. These numbers need not agree.
+For [Research established process monitoring tools](https://github.com/almeidajr/ProcessScope/issues/29), compare the same PID, counter, units and sampling time. A [working set](https://learn.microsoft.com/en-us/windows/win32/procthread/process-working-set) includes shared pages. Private working set excludes them. [Private commit](https://learn.microsoft.com/en-us/windows/win32/api/psapi/ns-psapi-process_memory_counters_ex) can include memory outside the working set. These numbers need not agree.
 
 ## Task Manager
 
