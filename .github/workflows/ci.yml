@@ -67,7 +67,7 @@ jobs:
           $collector = "$visualStudioPath/Common7/IDE/Extensions/Microsoft/CodeCoverage.Console/Microsoft.CodeCoverage.Console.exe"
           & $collector collect -f cobertura -o out/coverage.xml ctest --test-dir out/build/x64-debug --no-tests=error --output-on-failure
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          if (-not (Select-String -LiteralPath out/coverage.xml -Pattern 'filename="[^"]+[\\/]src[\\/]' -Quiet)) {
+          if (-not (Select-String -LiteralPath out/coverage.xml -SimpleMatch "$PWD\src\" -Quiet)) {
               throw 'No production sources in coverage report.'
           }
       - name: Authenticate to SonarQube Cloud
