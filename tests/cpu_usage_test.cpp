@@ -63,8 +63,8 @@ static void expect_usage(std::span<const sample> samples)
     ASSERT_EQ(session.observations.size(), samples.size());
     for (const auto& [observation, expected] : std::views::zip(session.observations, samples))
     {
-        EXPECT_EQ(observation.changes.rows.at(0), expected.change) << "observation " << observation.number;
-        const auto usage = observation.changes.cpu_usage.at(0);
+        const auto& [row, change, usage] = observation.outcome.value().processes.at(0);
+        EXPECT_EQ(change, expected.change) << "observation " << observation.number;
         EXPECT_EQ(usage.has_value(), expected.usage.has_value()) << "observation " << observation.number;
         EXPECT_DOUBLE_EQ(usage.value_or(0), expected.usage.value_or(0)) << "observation " << observation.number;
     }
@@ -156,8 +156,8 @@ TEST(cpu_usage, is_unavailable_for_arrivals_and_pid_0_but_not_pid_4)
     const std::array script{attempt{.result = before}, attempt{.result = after}};
     const auto session = run_script(script, 1s);
     constexpr std::array<std::optional<double>, 4> expected{std::nullopt, std::nullopt, std::nullopt, 1.0};
-    EXPECT_TRUE(std::ranges::equal(session.observations.back().changes.cpu_usage, expected, {}, std::identity{},
-                                   std::identity{}));
+    EXPECT_TRUE(std::ranges::equal(session.observations.back().outcome.value().processes, expected, {},
+                                   &observed_process::cpu_usage, std::identity{}));
 }
 
 TEST(cpu_usage, never_spans_a_fallback_or_failed_attempt)
@@ -173,7 +173,10 @@ TEST(cpu_usage, never_spans_a_fallback_or_failed_attempt)
     std::vector<std::optional<double>> usage;
     for (const auto& observation : session.observations)
     {
-        usage.append_range(observation.changes.cpu_usage);
+        if (observation.outcome)
+        {
+            usage.append_range(observation.outcome->processes | std::views::transform(&observed_process::cpu_usage));
+        }
     }
     constexpr std::array<std::optional<double>, 6> expected{std::nullopt, std::nullopt, std::nullopt,
                                                             1.0,          std::nullopt, 1.0};

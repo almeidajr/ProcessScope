@@ -37,11 +37,10 @@ enum class process_change : std::uint8_t
     unknown_continuity
 };
 
-struct process_changes
+struct observed_process
 {
-    // One entry per snapshot row, in the same order.
-    std::vector<process_change> rows;
-    // Unrounded percentages of the whole machine, one entry per snapshot row.
-    std::vector<std::optional<double>> cpu_usage;
-    std::vector<process_info> departures;
+    process_row row;
+    process_change change = process_change::none;
+    // An unrounded percentage of the whole machine.
+    std::optional<double> cpu_usage;
 };
