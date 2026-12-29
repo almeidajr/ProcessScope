@@ -1,4 +1,5 @@
 #include "capture_failure.h"
+#include "captured_command.h"
 #include "collection.h"
 #include "command.h"
 #include "redirected_stdout.h"
@@ -34,24 +35,6 @@ static constexpr native_failure denied{.operation = native_operation::query, .st
 static constexpr windows_failure no_snapshot{.operation = windows_operation::create_snapshot, .error = 5};
 static constexpr std::array monitor{"--monitor"};
 static constexpr unsigned pipe_capacity = 4096;
-
-static auto capture_command(std::span<const char* const> arguments, scripted_session& session,
-                            command_output destination)
-{
-    struct command_result
-    {
-        int status;
-        std::string error;
-        std::string output;
-    };
-
-    testing::internal::CaptureStdout();
-    testing::internal::CaptureStderr();
-    const auto status = run_command(arguments, session.cancellation, destination, scripted_api(session));
-    return command_result{.status = status,
-                          .error = testing::internal::GetCapturedStderr(),
-                          .output = testing::internal::GetCapturedStdout()};
-}
 
 // Converts through the C runtime, independently of the standard library's time zone database.
 static auto local_time(std::chrono::seconds since_start, std::string_view fraction) -> std::string
@@ -207,26 +190,6 @@ TEST(monitor_command, reports_an_unrecoverable_engine_error)
                                     {.capture = [] -> collection_result { throw std::runtime_error{"out of luck"}; }});
     EXPECT_EQ(testing::internal::GetCapturedStderr(), "monitoring stopped: out of luck\n");
     EXPECT_NE(status, 0);
-}
-
-static void expect_rejected(std::span<const char* const> arguments)
-{
-    scripted_session session;
-    const auto [status, error, output] = capture_command(arguments, session, {});
-    EXPECT_NE(status, 0);
-    EXPECT_EQ(error, "Unrecognized arguments.\nUsage: ProcessScope.exe [--monitor]\n");
-    EXPECT_EQ(output, "");
-    EXPECT_TRUE(session.capture_starts.empty());
-}
-
-TEST(command, rejects_unrecognized_arguments_without_capturing)
-{
-    for (const auto* argument : {"", "--monitr", "--Monitor", "monitor"})
-    {
-        expect_rejected(std::array{argument});
-    }
-    expect_rejected(std::array{"--monitor", "extra"});
-    expect_rejected(std::array{"--monitor", "--monitor"});
 }
 
 TEST(command, prints_one_snapshot_without_arguments)

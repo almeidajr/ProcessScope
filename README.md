@@ -21,9 +21,20 @@ ProcessScope reads each PID, name and pair of counters from the same Windows rec
 
 If native collection fails, ProcessScope prints a fresh Tool Help list with `N/A` in both columns throughout and one warning on stderr. If both sources fail, it reports both causes on stderr and prints no table. Collection, print and flush failures return a nonzero exit status. Output failures can leave a partial table.
 
+### Options
+
+| Command | Behavior |
+| --- | --- |
+| `ProcessScope.exe` | Print one Process Snapshot |
+| `ProcessScope.exe --monitor` | Monitor every 1,000 ms |
+| `ProcessScope.exe --monitor --interval 500` | Monitor at the given whole number of milliseconds, at least 100 |
+| `ProcessScope.exe --help` | Print usage |
+
+ProcessScope rejects any other arguments, prints the problem and usage on stderr and exits with a nonzero status.
+
 ### Continuous monitoring
 
-Run `ProcessScope.exe --monitor` to capture immediately and then every second until Ctrl+C, which exits with status zero. Each capture appends a numbered Monitoring Observation, starting with a line such as:
+Run `ProcessScope.exe --monitor` to capture immediately and then at each [interval](#options) until Ctrl+C, which exits with status zero. Each capture appends a numbered Monitoring Observation, starting with a line such as:
 
 ```text
 Observation 12 | 14:32:05.123 | 1003 ms | Successful
@@ -37,7 +48,7 @@ The line shows the observation number, the local time when the capture completed
 
 Rows are sorted by numeric PID. After a degraded or failed capture, monitoring tries again at the next scheduled capture. Stderr receives one warning when a problem starts and another whenever the outcome or its cause changes, then one message when native collection recovers. The schedule is fixed from the start of monitoring. If a capture or slow output overruns, ProcessScope skips the missed captures and does not number them.
 
-Files and pipes receive each observation as soon as it is complete. A print failure, flush failure or unrecoverable error stops monitoring with a nonzero exit status. ProcessScope rejects any other arguments, prints usage on stderr and exits with a nonzero status.
+Files and pipes receive each observation as soon as it is complete. A print failure, flush failure or unrecoverable error stops monitoring with a nonzero exit status.
 
 ## Build and run
 

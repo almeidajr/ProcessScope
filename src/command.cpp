@@ -132,16 +132,20 @@ catch (const std::exception& failure)
 auto run_command(std::span<const char* const> arguments, std::stop_source cancellation, command_output output,
                  const monitoring_api& api) -> int
 {
-    const auto mode = parse_arguments(arguments);
-    if (!mode)
+    const auto options = parse_arguments(arguments);
+    if (!options)
     {
-        std::println(stderr, "Unrecognized arguments.\n{}", usage_text);
+        std::print(stderr, "{}\n{}", options.error(), usage_text);
         return EXIT_FAILURE;
     }
-    if (*mode == command_mode::snapshot)
+    switch (options->mode)
     {
+    case command_mode::snapshot:
         return run_command(api.capture(), output);
+    case command_mode::monitor:
+        return run_monitor(options->interval, cancellation, output, api);
+    case command_mode::help:
+        return write_output(usage_text, output) ? EXIT_SUCCESS : EXIT_FAILURE;
     }
-    constexpr std::chrono::milliseconds interval{1000};
-    return run_monitor(interval, cancellation, output, api);
+    std::unreachable();
 }
