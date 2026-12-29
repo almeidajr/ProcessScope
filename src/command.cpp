@@ -128,11 +128,6 @@ catch (const std::system_error& failure)
     std::println(stderr, "monitoring stopped: {}", failure.what());
     return EXIT_FAILURE;
 }
-catch (...)
-{
-    std::println(stderr, "monitoring stopped by an unexpected error");
-    return EXIT_FAILURE;
-}
 
 auto run_command(std::span<const char* const> arguments, std::stop_source cancellation, command_output output,
                  const monitoring_api& api) -> int
