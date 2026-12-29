@@ -8,7 +8,6 @@
 #include <cstring>
 #include <expected>
 #include <iterator>
-#include <libloaderapi.h>
 #include <memory>
 #include <span>
 #include <string>
@@ -16,6 +15,7 @@
 #include <utility>
 #include <vector>
 #include <wil/resource.h>
+#include <wil/win32_helpers.h>
 #include <winternl.h>
 
 static auto make_process_info(std::uint32_t pid, std::wstring_view name) -> std::expected<process_info, capture_failure>
@@ -72,8 +72,7 @@ static auto collect_fallback(tool_help api) -> std::expected<process_snapshot, c
 
 auto resolve_query(HMODULE ntdll) -> native_query
 {
-    // NOLINTNEXTLINE(bugprone-bitwise-pointer-cast): GetProcAddress returns a generic function pointer.
-    return std::bit_cast<native_query>(GetProcAddress(ntdll, "NtQuerySystemInformation"));
+    return GetProcAddressByFunctionDeclaration(ntdll, NtQuerySystemInformation);
 }
 
 static auto collect_native(const collection_api& api) -> std::expected<std::vector<measured_process>, capture_failure>

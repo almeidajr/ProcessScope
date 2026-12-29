@@ -35,7 +35,7 @@ Fork PRs run the build and tests without SonarQube authentication. A maintainer 
 
 CI requires clang-tidy to pass against the Windows x64 Debug configuration. Use the clang-tidy bundled with your Visual Studio C++ toolchain so it can read the MSVC standard library headers. The job log contains findings. CodeQL runs as an advisory check and publishes results to GitHub code scanning.
 
-`.clang-tidy` enables checks by default and treats findings in first-party code as errors. Document the reason for each repository-wide exclusion next to it in the config. For a local exception, use a check-specific `NOLINT` or `NOLINTNEXTLINE` with a reason. Apply the same policy to application code and tests.
+`.clang-tidy` enables checks by default and treats findings in first-party code as errors. Document the reason for each repository-wide exclusion next to it in the config. Before suppressing a finding, check whether the standard library or an existing dependency offers a clearer solution. For a local exception, use a check-specific `NOLINT` or `NOLINTNEXTLINE` with a reason. Apply the same policy to application code and tests.
 
 First-party C++ targets treat MSVC `/W4` compiler warnings as errors in both Debug and Release. Apply this policy to new first-party targets, including tests.
 
