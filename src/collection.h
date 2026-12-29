@@ -1,6 +1,7 @@
 #pragma once
 #include "capture_failure.h"
 #include "snapshot.h"
+#include <cstdint>
 #include <expected>
 #include <utility>
 #include <variant>
@@ -45,3 +46,6 @@ using collected_snapshot = std::variant<measured_snapshot, fallback_snapshot>;
 using collection_result = std::expected<collected_snapshot, collection_failure>;
 
 auto collect_processes() -> collection_result;
+
+// Counts logical processors in every processor group. Zero means that Windows reported a failure.
+auto active_processor_count() -> std::uint32_t;

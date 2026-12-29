@@ -29,6 +29,15 @@ struct known_process
 {
     process_info info;
     std::optional<std::int64_t> creation_time;
+    std::optional<std::int64_t> user_time = std::nullopt;
+    std::optional<std::int64_t> kernel_time = std::nullopt;
+};
+
+// The processor time available between two consecutive observations. Both values are positive.
+struct cpu_interval
+{
+    std::chrono::nanoseconds elapsed;
+    std::uint32_t processors;
 };
 } // namespace
 
@@ -45,7 +54,10 @@ static auto known_processes(const collected_snapshot& snapshot) -> std::vector<k
     {
         for (const auto& row : measured->rows)
         {
-            processes.push_back({.info = row.info, .creation_time = row.creation_time});
+            processes.push_back({.info = row.info,
+                                 .creation_time = row.creation_time,
+                                 .user_time = row.user_time,
+                                 .kernel_time = row.kernel_time});
         }
         return processes;
     }
@@ -76,15 +88,63 @@ static auto change_since(const std::vector<known_process>& snapshot, const known
     return same_pid.front().creation_time ? process_change::arrival : process_change::unknown_continuity;
 }
 
+static auto ticks_since(std::optional<std::int64_t> before, std::optional<std::int64_t> now)
+    -> std::optional<std::uint64_t>
+{
+    if (!before.has_value() || !now.has_value() || *now < *before)
+    {
+        return std::nullopt;
+    }
+    return static_cast<std::uint64_t>(*now - *before);
+}
+
+// Decides in exact integers whether the busy ticks of 100 ns exceed 101% of elapsed * processors.
+static auto exceeds_limit(std::uint64_t busy_ticks, const cpu_interval& interval) -> bool
+{
+    constexpr std::uint64_t limit_percent = 101;
+    constexpr std::uint64_t scale = 10'000;
+    const auto elapsed = static_cast<std::uint64_t>(interval.elapsed.count());
+    const auto rate = limit_percent * interval.processors;
+    const auto whole = elapsed / scale;
+    if (whole > UINT64_MAX / rate)
+    {
+        // The limit is beyond any number of ticks.
+        return false;
+    }
+    const auto limit = whole * rate;
+    return busy_ticks > limit && busy_ticks - limit > elapsed % scale * rate / scale;
+}
+
+static auto cpu_usage_since(const std::vector<known_process>& snapshot, const known_process& process,
+                            const cpu_interval& interval) -> std::optional<double>
+{
+    const auto before = std::ranges::lower_bound(snapshot, identity(process), {}, &identity);
+    const auto user = ticks_since(before->user_time, process.user_time);
+    const auto kernel = ticks_since(before->kernel_time, process.kernel_time);
+    // Counters are never negative, so the sum of two differences fits.
+    if (!user.has_value() || !kernel.has_value() || exceeds_limit(*user + *kernel, interval))
+    {
+        return std::nullopt;
+    }
+    constexpr auto full = 100.0;
+    constexpr auto nanoseconds_per_tick = 100;
+    return std::min(full, static_cast<double>(*user + *kernel) * nanoseconds_per_tick * full /
+                              (static_cast<double>(interval.elapsed.count()) * interval.processors));
+}
+
 // Compares the snapshot with the baseline, if there is one, and makes it the new baseline.
-static auto update_baseline(std::optional<std::vector<known_process>>& baseline, const collected_snapshot& snapshot)
-    -> process_changes
+static auto update_baseline(std::optional<std::vector<known_process>>& baseline, const collected_snapshot& snapshot,
+                            const std::optional<cpu_interval>& interval) -> process_changes
 {
     auto current = known_processes(snapshot);
     process_changes changes;
     for (const auto& process : current)
     {
-        changes.rows.push_back(baseline ? change_since(*baseline, process) : process_change::none);
+        const auto change = baseline ? change_since(*baseline, process) : process_change::none;
+        changes.rows.push_back(change);
+        // PID 0 is the idle time, not a process that uses the processor.
+        const bool can_measure = baseline && interval && change == process_change::none && process.info.pid != 0;
+        changes.cpu_usage.push_back(can_measure ? cpu_usage_since(*baseline, process, *interval) : std::nullopt);
     }
     std::ranges::sort(current, {}, &identity);
     if (baseline)
@@ -141,6 +201,7 @@ void run_monitoring(std::chrono::milliseconds interval, const std::stop_token& c
     interval = std::min(interval, longest);
     auto start = api.now();
     std::optional<std::chrono::steady_clock::time_point> previous;
+    std::uint32_t previous_processors = 0;
     std::optional<std::vector<known_process>> baseline;
     std::optional<collection_problem> last_problem;
     std::uint64_t number = 0;
@@ -149,6 +210,8 @@ void run_monitoring(std::chrono::milliseconds interval, const std::stop_token& c
         auto result = api.capture();
         const auto completed = api.now();
         const auto completed_at = api.wall_clock();
+        const auto processors = api.processor_count();
+        const auto elapsed = previous.transform([completed](auto time) { return completed - time; });
         if (cancellation.stop_requested())
         {
             return;
@@ -156,7 +219,12 @@ void run_monitoring(std::chrono::milliseconds interval, const std::stop_token& c
         process_changes changes;
         if (result)
         {
-            changes = update_baseline(baseline, *result);
+            const bool is_comparable = elapsed > std::chrono::steady_clock::duration::zero() && processors != 0 &&
+                                       processors == previous_processors;
+            changes = update_baseline(baseline, *result,
+                                      is_comparable
+                                          ? std::optional{cpu_interval{.elapsed = *elapsed, .processors = processors}}
+                                          : std::nullopt);
         }
         else
         {
@@ -168,11 +236,12 @@ void run_monitoring(std::chrono::milliseconds interval, const std::stop_token& c
         ++number;
         consumer({.number = number,
                   .completed_at = completed_at,
-                  .since_previous = previous.transform([completed](auto time) { return completed - time; }),
+                  .since_previous = elapsed,
                   .notice = notice,
                   .result = std::move(result),
                   .changes = std::move(changes)});
         previous = completed;
+        previous_processors = processors;
         start += interval;
         // Skip missed starts, but keep one that is due exactly now.
         if (const auto overrun = api.now() - start; overrun > std::chrono::steady_clock::duration::zero())

@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <initializer_list>
 #include <span>
@@ -16,6 +17,7 @@ struct attempt
     collection_result result = measured_snapshot{};
     std::chrono::steady_clock::duration capture{};
     std::chrono::steady_clock::duration delivery{};
+    std::uint32_t processors = 1;
 };
 
 inline constexpr std::chrono::steady_clock::time_point session_start{std::chrono::hours{5}};
@@ -56,6 +58,7 @@ inline auto scripted_api(scripted_session& session) -> monitoring_api
                     return session_wall_start +
                            std::chrono::floor<std::chrono::milliseconds>(session.now - session_start);
                 },
+            .processor_count = [&session] { return session.script.at(session.capture_starts.size() - 1).processors; },
             .wait =
                 [&session](const std::stop_token& /*cancellation*/, std::chrono::steady_clock::time_point start) {
                     session.now = std::max(session.now, start);

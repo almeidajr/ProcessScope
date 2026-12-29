@@ -42,8 +42,8 @@ Observation 12 | 14:32:05.123 | 1003 ms | Successful
 
 The line shows the observation number, the local time when the capture completed, the actual time since the previous observation (`N/A` for the first) and the outcome:
 
-- **Successful** has a fresh table with the memory measurements described above.
-- **Degraded** has a fresh Tool Help list with `N/A` in both memory columns because native collection failed.
+- **Successful** has a fresh table with CPU Usage and the memory measurements described above.
+- **Degraded** has a fresh Tool Help list with `N/A` in the CPU and memory columns because native collection failed.
 - **Failed** has no table because both sources failed.
 
 Rows are sorted by numeric PID. The Change column compares each table with the one before it:
@@ -52,12 +52,24 @@ Rows are sorted by numeric PID. The Change column compares each table with the o
 | --- | --- |
 | Blank | No earlier table to compare with, or the same process as before |
 | `+` | The process appeared |
-| `−` | The process went away. Shown once with its previous PID and name, and `N/A` in the memory columns |
+| `−` | The process went away. Shown once with its previous PID and name, and `N/A` in the CPU and memory columns |
 | `?` | The PID is in both tables, but ProcessScope cannot tell whether it is the same process |
 
 ProcessScope identifies a process by its PID and creation time. If Windows gave a PID to a new process between captures, the old one is marked `−` directly above the new one marked `+`, even if both have the same name. The `?` marker means that a creation time is missing, which is the case for every process in a degraded capture. The first table after a failed capture is a new starting point and marks no changes.
 
-A process that starts and exits between two captures never appears. Windows reserves the creation time field that ProcessScope reads from the native record, so a future Windows version could change it without notice.
+A process that starts and exits between two captures never appears.
+
+The CPU column shows CPU Usage: the time a process spent running in user and kernel mode since the previous observation, as a share of the time that actually elapsed on all active logical processors. A process that keeps one of 16 logical processors busy shows about 6.3%. Values are not smoothed.
+
+- `0.0%` means that the process used no processor time that Windows recorded.
+- `<0.1%` means a positive value below 0.1%. Other values are rounded to one decimal with ties up.
+- `N/A` means that there is no trustworthy value. CPU Usage needs the same process with valid times in two consecutive observations, so the first table and the rows marked `+`, `−` or `?` have none. The next observation can show a value again.
+
+CPU Usage is also `N/A` for PID 0, which stands for idle time, and when the processor count changed, a recorded time went backwards or the result is above 101%. Results from 100% to 101% show as `100.0%`, because the times and the clock are not read at exactly the same moment.
+
+The numbers can differ from Task Manager, whose exact formula is not documented and whose samples cover different moments.
+
+ProcessScope reads the creation, user and kernel times from the same native record as the other values. Windows reserves those three fields, so a future Windows version could change them without notice.
 
 After a degraded or failed capture, monitoring tries again at the next scheduled capture. Stderr receives one warning when a problem starts and another whenever the outcome or its cause changes, then one message when native collection recovers. The schedule is fixed from the start of monitoring. If a capture or slow output overruns, ProcessScope skips the missed captures and does not number them.
 

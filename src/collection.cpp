@@ -3,6 +3,7 @@
 #include "collection_detail.h"
 #include "snapshot.h"
 #include <TlHelp32.h>
+#include <WinBase.h>
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -166,6 +167,11 @@ struct reserved_fields
 static_assert(offsetof(SYSTEM_PROCESS_INFORMATION, Reserved1) + offsetof(reserved_fields, creation_time) ==
               4 * sizeof(std::int64_t));
 
+static auto at_least(std::int64_t minimum, std::int64_t value) -> std::optional<std::int64_t>
+{
+    return value >= minimum ? std::optional{value} : std::nullopt;
+}
+
 auto interpret_processes(std::span<const std::byte> buffer, std::size_t used)
     -> std::expected<measured_processes, capture_failure>
 {
@@ -211,10 +217,12 @@ auto interpret_processes(std::span<const std::byte> buffer, std::size_t used)
         {
             return std::unexpected(info.error());
         }
-        const auto created = std::bit_cast<reserved_fields>(record.Reserved1).creation_time;
+        const auto times = std::bit_cast<reserved_fields>(record.Reserved1);
         rows.push_back({.info = std::move(*info),
                         .memory = {.working_set = record.WorkingSetSize, .private_bytes = record.PrivatePageCount},
-                        .creation_time = created > 0 ? std::optional{created} : std::nullopt});
+                        .creation_time = at_least(1, times.creation_time),
+                        .user_time = at_least(0, times.user_time),
+                        .kernel_time = at_least(0, times.kernel_time)});
         if (record.NextEntryOffset == 0)
         {
             return rows;
@@ -227,4 +235,9 @@ auto interpret_processes(std::span<const std::byte> buffer, std::size_t used)
 auto collect_processes() -> collection_result
 {
     return collection_detail::collect_processes({});
+}
+
+auto active_processor_count() -> std::uint32_t
+{
+    return GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
 }

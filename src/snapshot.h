@@ -23,6 +23,9 @@ struct measured_process
     process_memory memory{};
     // Raw FILETIME ticks, or empty when Windows reports no valid time.
     std::optional<std::int64_t> creation_time = std::nullopt;
+    // Cumulative 100 ns ticks, or empty when Windows reports a negative time.
+    std::optional<std::int64_t> user_time = std::nullopt;
+    std::optional<std::int64_t> kernel_time = std::nullopt;
 };
 
 using measured_processes = std::vector<measured_process>;
@@ -41,6 +44,8 @@ struct process_changes
 {
     // One entry per snapshot row, in the same order.
     std::vector<process_change> rows;
+    // Unrounded percentages of the whole machine, one entry per snapshot row, or empty when unavailable.
+    std::vector<std::optional<double>> cpu_usage;
     // In PID order.
     std::vector<process_info> departures;
 };
