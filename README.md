@@ -46,7 +46,7 @@ The line shows the observation number, the local time when the capture completed
 - **Degraded** has a fresh Tool Help list with `N/A` in both memory columns because native collection failed.
 - **Failed** has no table because both sources failed.
 
-Rows are sorted by numeric PID. A degraded or failed capture prints a warning on stderr and monitoring tries again at the next scheduled capture. The schedule is fixed from the start of monitoring. If a capture or slow output overruns, ProcessScope skips the missed captures and does not number them.
+Rows are sorted by numeric PID. After a degraded or failed capture, monitoring tries again at the next scheduled capture. Stderr receives one warning when a problem starts and another whenever the outcome or its cause changes, then one message when native collection recovers. The schedule is fixed from the start of monitoring. If a capture or slow output overruns, ProcessScope skips the missed captures and does not number them.
 
 Files and pipes receive each observation as soon as it is complete. A print failure, flush failure or unrecoverable error stops monitoring with a nonzero exit status.
 

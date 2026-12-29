@@ -33,12 +33,16 @@ struct windows_failure
 {
     windows_operation operation;
     std::uint32_t error;
+    // NOLINTNEXTLINE(fuchsia-overloaded-operator): a defaulted comparison always covers every member.
+    friend auto operator==(const windows_failure&, const windows_failure&) -> bool = default;
 };
 
 struct native_failure
 {
     native_operation operation;
     std::int32_t status;
+    // NOLINTNEXTLINE(fuchsia-overloaded-operator): a defaulted comparison always covers every member.
+    friend auto operator==(const native_failure&, const native_failure&) -> bool = default;
 };
 
 using capture_failure = std::variant<windows_failure, native_failure, validation_error>;

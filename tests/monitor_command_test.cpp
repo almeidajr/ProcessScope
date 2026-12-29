@@ -18,6 +18,7 @@
 #include <fcntl.h>
 #include <format>
 #include <locale>
+#include <ranges>
 #include <span>
 #include <stdexcept>
 #include <stop_token>
@@ -83,6 +84,42 @@ TEST(monitor_command, prints_each_outcome_and_keeps_diagnostics_on_stderr)
                      "without memory measurements.\n"
                      "warning: NtQuerySystemInformation (NTSTATUS 0xffffffff). CreateToolhelp32Snapshot failed "
                      "(Windows error 5). No process list is available.\n");
+}
+
+// The outcomes named by the observation lines, in order.
+static auto printed_outcomes(std::string_view output) -> std::string
+{
+    std::string outcomes;
+    for (const auto range : std::views::split(output, '\n'))
+    {
+        const std::string_view line{range};
+        for (const std::string_view outcome : {" | Successful", " | Degraded", " | Failed"})
+        {
+            if (line.starts_with("Observation ") && line.ends_with(outcome))
+            {
+                outcomes += outcome;
+            }
+        }
+    }
+    return outcomes;
+}
+
+TEST(monitor_command, warns_once_per_problem_while_printing_every_observation)
+{
+    const attempt failed{.result = std::unexpected(collection_failure{.native = denied, .fallback = no_snapshot})};
+    const std::array script{failed, failed, attempt{.result = fallback_snapshot{listed_processes{}, denied}}, attempt{},
+                            attempt{}};
+    auto session = make_session(script);
+    const auto [status, error, output] = capture_command(monitor, session, {});
+    EXPECT_EQ(status, 0);
+    EXPECT_EQ(printed_outcomes(output), " | Failed | Failed | Degraded | Successful | Successful");
+    EXPECT_FALSE(output.contains("warning")) << output;
+    EXPECT_FALSE(output.contains("recovered")) << output;
+    EXPECT_EQ(error, "warning: NtQuerySystemInformation (NTSTATUS 0xffffffff). CreateToolhelp32Snapshot failed "
+                     "(Windows error 5). No process list is available.\n"
+                     "warning: NtQuerySystemInformation (NTSTATUS 0xffffffff). Tool Help supplied the process list "
+                     "without memory measurements.\n"
+                     "Native collection recovered.\n");
 }
 
 static auto open_pipe() -> std::pair<unique_descriptor, unique_descriptor>
