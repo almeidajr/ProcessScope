@@ -50,6 +50,8 @@ All 10 arrivals and 10 departures appeared in the expected observation. The engi
 
 This run measured the first limit, 101% at every interval. Its results led to the current one, which also [allows one clock step per processor](https://github.com/almeidajr/ProcessScope/issues/69).
 
+**With the current limit, a one-minute run (`saturate 60`) at 6c29c68 passed.** The limit rejected none of 599, 119 and 59 valid samples at 100, 500 and 1,000 ms. The highest values were 113.9096%, 101.2826% and 99.3280%, with mean usage of 98.0%. No sample of the 10-minute run below exceeded 100% by more than one clock step per processor either.
+
 **The 10-minute run (`saturate 600`) met the 99.9% requirement only at 1,000 ms.** It exited 1. Builds were paused during the run, and the child used 98.1% of the machine on average.
 
 | Uncapped CPU Usage | 100 ms | 500 ms | 1,000 ms |
