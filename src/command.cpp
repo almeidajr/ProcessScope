@@ -9,10 +9,10 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
-#include <exception>
 #include <format>
 #include <print>
 #include <span>
+#include <stdexcept>
 #include <stop_token>
 #include <string>
 #include <string_view>
@@ -113,7 +113,7 @@ try
 {
     const auto ctrl_c = cancel_on_ctrl_c(cancellation);
     int status = EXIT_SUCCESS;
-    const auto print = [&](monitoring_observation observation) -> void {
+    const auto print = [&status, &cancellation, output](monitoring_observation observation) {
         print_notice(observation);
         if (!write_output(render(std::move(observation)), output))
         {
@@ -124,7 +124,7 @@ try
     run_monitoring(interval, cancellation.get_token(), print, api);
     return status;
 }
-catch (const std::exception& failure)
+catch (const std::runtime_error& failure)
 {
     std::println(stderr, "monitoring stopped: {}", failure.what());
     return EXIT_FAILURE;

@@ -21,7 +21,6 @@
 #include <locale>
 #include <ranges>
 #include <span>
-#include <stdexcept>
 #include <stop_token>
 #include <string>
 #include <string_view>
@@ -62,7 +61,7 @@ static auto snapshot_of(std::string name) -> measured_snapshot
 TEST(monitor_command, prints_each_outcome_and_keeps_diagnostics_on_stderr)
 {
     const auto previous = std::locale::global(std::locale("de-DE", std::locale::all));
-    const auto restore = wil::scope_exit([&] -> void { std::locale::global(previous); });
+    const auto restore = wil::scope_exit([&previous] { std::locale::global(previous); });
     listed_processes listed;
     listed.push_back({.pid = 4, .executable = "System"});
     const std::array script{
@@ -178,11 +177,12 @@ TEST(monitor_command, pipes_plain_utf8_flushed_after_each_observation)
     auto api = scripted_api(session);
     std::vector<std::string> received;
     // The engine waits after each delivery, so reading here blocks if an observation was not flushed.
-    api.wait = [&, wait = api.wait](const std::stop_token& token, std::chrono::steady_clock::time_point start) -> void {
+    api.wait = [&received, &reader, wait = api.wait](const std::stop_token& token,
+                                                     std::chrono::steady_clock::time_point start) {
         received.push_back(read_available(reader.get()));
         wait(token, start);
     };
-    with_stdout(writer.get(), [&] -> void { EXPECT_EQ(run_command(monitor, session.cancellation, {}, api), 0); });
+    with_stdout(writer.get(), [&session, &api] { EXPECT_EQ(run_command(monitor, session.cancellation, {}, api), 0); });
     ASSERT_EQ(received.size(), 2U);
     EXPECT_TRUE(received.front().starts_with("Observation 1 | "));
     EXPECT_TRUE(received.front().contains("  é漢🌍.exe"));
@@ -219,9 +219,10 @@ TEST(monitor_command, stops_with_an_error_when_output_fails)
 TEST(monitor_command, reports_an_unrecoverable_engine_error)
 {
     testing::internal::CaptureStderr();
-    const auto status = run_command(monitor, std::stop_source{}, {},
-                                    {.capture = [] -> collection_result { throw std::runtime_error{"out of luck"}; }});
-    EXPECT_EQ(testing::internal::GetCapturedStderr(), "monitoring stopped: out of luck\n");
+    const auto status = run_command(monitor, std::stop_source{}, {}, {.capture = [] -> collection_result {
+                                        throw std::system_error{std::make_error_code(std::errc::io_error), "capture"};
+                                    }});
+    EXPECT_TRUE(testing::internal::GetCapturedStderr().starts_with("monitoring stopped: capture"));
     EXPECT_NE(status, 0);
 }
 

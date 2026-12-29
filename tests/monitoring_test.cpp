@@ -8,10 +8,10 @@
 #include <array>
 #include <chrono>
 #include <expected>
-#include <functional>
 #include <optional>
 #include <stdexcept>
 #include <stop_token>
+#include <system_error>
 #include <thread>
 
 using namespace std::chrono_literals;
@@ -96,17 +96,22 @@ TEST(monitoring, delivers_every_outcome_and_retries_at_the_next_start)
 
 // Runs with the production clocks and wait, counts deliveries and calls the action during each one.
 static auto count_deliveries(const std::stop_source& cancellation, milliseconds interval, const monitoring_api& api,
-                             const std::function<void()>& action) -> int
+                             const auto& action) -> int
 {
     int deliveries = 0;
     run_monitoring(
         interval, cancellation.get_token(),
-        [&](const monitoring_observation& /*observation*/) -> void {
+        [&deliveries, &action](const monitoring_observation& /*observation*/) {
             ++deliveries;
             action();
         },
         api);
     return deliveries;
+}
+
+static void idle()
+{
+    // These tests need no action during a delivery.
 }
 
 static auto empty_capture() -> collection_result
@@ -120,22 +125,22 @@ TEST(monitoring, captures_nothing_when_already_cancelled)
     std::stop_source request = cancellation;
     request.request_stop();
     request.request_stop();
-    const auto unexpected = [] -> collection_result {
+    const auto unexpected = [] {
         ADD_FAILURE() << "capture after cancellation";
         return empty_capture();
     };
-    EXPECT_EQ(count_deliveries(cancellation, second, {.capture = unexpected}, [] -> void {}), 0);
+    EXPECT_EQ(count_deliveries(cancellation, second, {.capture = unexpected}, idle), 0);
 }
 
 TEST(monitoring, captures_nothing_more_when_the_consumer_cancels)
 {
     std::stop_source cancellation;
     int captures = 0;
-    const auto capture = [&captures] -> collection_result {
+    const auto capture = [&captures] {
         ++captures;
         return empty_capture();
     };
-    const auto cancel = [&cancellation] -> void {
+    const auto cancel = [&cancellation] {
         cancellation.request_stop();
         cancellation.request_stop();
     };
@@ -146,12 +151,12 @@ TEST(monitoring, captures_nothing_more_when_the_consumer_cancels)
 TEST(monitoring, discards_a_capture_cancelled_while_it_runs)
 {
     std::stop_source cancellation;
-    const auto capture = [&cancellation] -> collection_result {
+    const auto capture = [&cancellation] {
         cancellation.request_stop();
         cancellation.request_stop();
         return empty_capture();
     };
-    EXPECT_EQ(count_deliveries(cancellation, second, {.capture = capture}, [] -> void {}), 0);
+    EXPECT_EQ(count_deliveries(cancellation, second, {.capture = capture}, idle), 0);
 }
 
 // A wait that missed the request would hang until the CTest timeout.
@@ -159,8 +164,8 @@ TEST(monitoring, wakes_an_idle_wait_when_another_thread_cancels)
 {
     std::stop_source cancellation;
     std::jthread other;
-    const auto cancel_elsewhere = [&] -> void {
-        other = std::jthread{[&cancellation] -> void {
+    const auto cancel_elsewhere = [&other, &cancellation] {
+        other = std::jthread{[&cancellation] {
             cancellation.request_stop();
             cancellation.request_stop();
         }};
@@ -179,29 +184,32 @@ TEST(monitoring, schedules_the_longest_interval_in_the_far_future)
 {
     std::stop_source cancellation;
     std::chrono::steady_clock::time_point next;
-    const auto wait = [&](const std::stop_token& /*token*/, std::chrono::steady_clock::time_point start) -> void {
+    const auto wait = [&next, &cancellation](const std::stop_token& /*token*/,
+                                             std::chrono::steady_clock::time_point start) {
         next = start;
         cancellation.request_stop();
     };
-    count_deliveries(cancellation, milliseconds::max(), {.capture = &empty_capture, .wait = wait}, [] -> void {});
+    count_deliveries(cancellation, milliseconds::max(), {.capture = &empty_capture, .wait = wait}, idle);
     EXPECT_GT(next, std::chrono::steady_clock::now() + std::chrono::years{100});
 }
 
 [[noreturn]] static void reject_observation(const monitoring_observation& /*observation*/)
 {
-    throw std::runtime_error{"consumer"};
+    throw std::system_error{std::make_error_code(std::errc::io_error), "consumer"};
 }
 
 TEST(monitoring, stops_when_the_consumer_throws)
 {
     const std::array script{attempt{}, attempt{}};
     auto session = make_session(script);
-    EXPECT_THROW(run_monitoring(second, {}, &reject_observation, scripted_api(session)), std::runtime_error);
+    EXPECT_THROW(run_monitoring(second, {}, &reject_observation, scripted_api(session)), std::system_error);
     EXPECT_EQ(session.capture_starts.size(), 1U);
 }
 
 TEST(monitoring, stops_when_a_capture_throws)
 {
-    const auto fail = [] -> collection_result { throw std::runtime_error{"capture"}; };
-    EXPECT_THROW(count_deliveries(std::stop_source{}, second, {.capture = fail}, [] -> void {}), std::runtime_error);
+    const auto fail = [] -> collection_result {
+        throw std::system_error{std::make_error_code(std::errc::io_error), "capture"};
+    };
+    EXPECT_THROW(count_deliveries(std::stop_source{}, second, {.capture = fail}, idle), std::system_error);
 }

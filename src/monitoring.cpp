@@ -4,11 +4,10 @@
 #include "snapshot.h"
 #include <algorithm>
 #include <chrono>
-#include <condition_variable>
 #include <cstdint>
 #include <functional>
-#include <mutex>
 #include <optional>
+#include <semaphore>
 #include <stdexcept>
 #include <stop_token>
 #include <tuple>
@@ -18,10 +17,9 @@
 
 void wait_for_start(const std::stop_token& cancellation, std::chrono::steady_clock::time_point start)
 {
-    std::mutex mutex;
-    std::condition_variable_any wake;
-    std::unique_lock lock{mutex};
-    wake.wait_until(lock, cancellation, start, [] -> bool { return false; });
+    std::binary_semaphore cancelled{0};
+    const std::stop_callback wake{cancellation, [&cancelled] { cancelled.release(1); }};
+    std::ignore = cancelled.try_acquire_until(start);
 }
 
 namespace
@@ -131,7 +129,7 @@ static auto notice_for(const std::optional<collection_problem>& previous,
 }
 
 void run_monitoring(std::chrono::milliseconds interval, const std::stop_token& cancellation,
-                    const std::function<void(monitoring_observation)>& consumer, const monitoring_api& api)
+                    std::move_only_function<void(monitoring_observation)> consumer, const monitoring_api& api)
 {
     if (interval < minimum_monitoring_interval)
     {
@@ -145,7 +143,8 @@ void run_monitoring(std::chrono::milliseconds interval, const std::stop_token& c
     std::optional<std::chrono::steady_clock::time_point> previous;
     std::optional<std::vector<known_process>> baseline;
     std::optional<collection_problem> last_problem;
-    for (std::uint64_t number = 1; !cancellation.stop_requested(); ++number)
+    std::uint64_t number = 0;
+    while (!cancellation.stop_requested())
     {
         auto result = api.capture();
         const auto completed = api.now();
@@ -166,9 +165,10 @@ void run_monitoring(std::chrono::milliseconds interval, const std::stop_token& c
         const auto problem = problem_in(result);
         const auto notice = notice_for(last_problem, problem);
         last_problem = problem;
+        ++number;
         consumer({.number = number,
                   .completed_at = completed_at,
-                  .since_previous = previous.transform([completed](auto time) -> auto { return completed - time; }),
+                  .since_previous = previous.transform([completed](auto time) { return completed - time; }),
                   .notice = notice,
                   .result = std::move(result),
                   .changes = std::move(changes)});

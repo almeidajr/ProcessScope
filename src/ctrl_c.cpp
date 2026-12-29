@@ -2,14 +2,24 @@
 #include <consoleapi.h>
 #include <mutex>
 #include <stop_token>
-#include <wil/result_macros.h>
+#include <system_error>
 
-// Windows calls the handler on its own thread and passes no context, so it has to find the source through globals.
+// Windows calls the handler on its own thread and passes no context, so it has to find the source through shared state.
 // The mutex keeps the source alive while a handler uses it.
-// NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
-static std::mutex guard;
-// NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
-static std::stop_source* active = nullptr;
+namespace
+{
+struct handler_state
+{
+    std::mutex guard;
+    std::stop_source* active = nullptr;
+};
+} // namespace
+
+static auto shared_state() -> handler_state&
+{
+    static handler_state state;
+    return state;
+}
 
 static auto WINAPI request_stop(DWORD event) -> BOOL
 {
@@ -17,18 +27,20 @@ static auto WINAPI request_stop(DWORD event) -> BOOL
     {
         return FALSE;
     }
-    const std::scoped_lock lock{guard};
-    if (active != nullptr)
+    auto& state = shared_state();
+    const std::scoped_lock lock{state.guard};
+    if (state.active != nullptr)
     {
-        active->request_stop();
+        state.active->request_stop();
     }
     return TRUE;
 }
 
 static void set_active(std::stop_source* source)
 {
-    const std::scoped_lock lock{guard};
-    active = source;
+    auto& state = shared_state();
+    const std::scoped_lock lock{state.guard};
+    state.active = source;
 }
 
 void restore_ctrl_c() noexcept
@@ -41,6 +53,9 @@ auto cancel_on_ctrl_c(std::stop_source& source) -> unique_ctrl_c_handler
 {
     set_active(&source);
     unique_ctrl_c_handler handler;
-    THROW_IF_WIN32_BOOL_FALSE(SetConsoleCtrlHandler(&request_stop, TRUE));
+    if (SetConsoleCtrlHandler(&request_stop, TRUE) == FALSE)
+    {
+        throw std::system_error{static_cast<int>(GetLastError()), std::system_category(), "SetConsoleCtrlHandler"};
+    }
     return handler;
 }

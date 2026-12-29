@@ -374,7 +374,7 @@ static auto unicode_snapshot(bool has_measurements) -> collection_result
 
 static void print_unicode(int destination, bool has_measurements)
 {
-    with_stdout(destination, [has_measurements] -> void {
+    with_stdout(destination, [has_measurements] {
         testing::internal::CaptureStderr();
         EXPECT_EQ(run_command(unicode_snapshot(has_measurements), {}), 0);
         EXPECT_EQ(testing::internal::GetCapturedStderr(), has_measurements ? "" : warning);

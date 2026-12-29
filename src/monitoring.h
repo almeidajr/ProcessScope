@@ -43,4 +43,4 @@ inline constexpr std::chrono::milliseconds minimum_monitoring_interval{100};
 // Runs on the calling thread until cancellation, calling the consumer once per completed attempt.
 // Throws std::invalid_argument for an interval below the minimum. Exceptions from the consumer end monitoring.
 void run_monitoring(std::chrono::milliseconds interval, const std::stop_token& cancellation,
-                    const std::function<void(monitoring_observation)>& consumer, const monitoring_api& api);
+                    std::move_only_function<void(monitoring_observation)> consumer, const monitoring_api& api);
