@@ -1,5 +1,6 @@
 #pragma once
 #include "capture_failure.h"
+#include "clock.h"
 #include "collection.h"
 #include "snapshot.h"
 #include <chrono>
@@ -38,17 +39,11 @@ struct monitoring_observation
     std::expected<observed_snapshot, collection_failure> outcome;
 };
 
-void wait_for_start(const std::stop_token& cancellation, std::chrono::steady_clock::time_point start);
-
 struct monitoring_api
 {
     std::function<collection_result()> capture = &collect_processes;
-    std::function<std::chrono::steady_clock::time_point()> now = &std::chrono::steady_clock::now;
-    std::function<std::chrono::system_clock::time_point()> wall_clock = &std::chrono::system_clock::now;
     std::function<std::optional<std::uint32_t>()> processor_count = &active_processor_count;
-    std::function<void(const std::stop_token&, std::chrono::steady_clock::time_point)> wait = &wait_for_start;
-    // A changed value means that the computer has resumed from sleep.
-    std::function<std::chrono::steady_clock::duration()> time_asleep = &::time_asleep;
+    monitoring_clock clock = {};
 };
 
 inline constexpr std::chrono::milliseconds minimum_monitoring_interval{100};

@@ -1,6 +1,6 @@
 # Measure monitoring overhead, latency and long runs on Windows x64
 
-Run these manual checks before the first monitoring release and after changes to collection, the engine or its schedule. Keep them outside CI. The [probe](overhead.cpp) runs the shipping [monitoring engine](../../src/monitoring.h) and collector. It needs a standard user, refuses to run elevated and exits nonzero when a requirement fails. [Investigate](https://github.com/almeidajr/ProcessScope/issues/69) every missed target before shipping.
+Run these manual checks before the first monitoring release and after changes to collection, the engine, its clock or its schedule. Keep them outside CI. The [probe](overhead.cpp) runs the shipping [monitoring engine](../../src/monitoring.h) and collector. It needs a standard user, refuses to run elevated and exits nonzero when a requirement fails. [Investigate](https://github.com/almeidajr/ProcessScope/issues/69) every missed target before shipping.
 
 ## Run
 

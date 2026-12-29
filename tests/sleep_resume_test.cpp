@@ -1,3 +1,4 @@
+#include "clock.h"
 #include "collection.h"
 #include "monitoring.h"
 #include "scripted_monitoring.h"
@@ -134,10 +135,11 @@ TEST(sleep_resume, captures_nothing_more_when_cancelled_together_with_a_resume)
 TEST(sleep_resume, reads_a_constant_time_asleep_while_the_computer_is_awake)
 {
     constexpr int readings = 100'000;
-    const auto first = time_asleep();
+    const monitoring_clock clock;
+    const auto first = clock.time_asleep();
     EXPECT_GE(first, 0s);
     for (int reading = 0; reading < readings; ++reading)
     {
-        ASSERT_EQ(time_asleep(), first);
+        ASSERT_EQ(clock.time_asleep(), first);
     }
 }
