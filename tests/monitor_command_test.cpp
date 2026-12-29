@@ -196,22 +196,49 @@ TEST(monitor_command, pipes_plain_utf8_flushed_after_each_observation)
     EXPECT_TRUE(received.back().starts_with("Observation 2 | "));
 }
 
-[[noreturn]] static void broken_pipe(std::string_view /*table*/)
+TEST(monitor_command, writes_a_warning_before_its_observation_and_flushes_each_one)
 {
-    throw std::system_error{std::make_error_code(std::errc::broken_pipe), "pipe closed"};
+    const std::array script{attempt{}, attempt{.result = collected_snapshot{.rows = {}, .cause = denied}}, attempt{}};
+    auto session = make_session(script);
+    std::vector<std::string> writes;
+    // The first word of each text is enough to tell what was written.
+    const auto record = [&writes](std::string_view text) { writes.emplace_back(text.substr(0, text.find(' ', 0))); };
+    const command_output output{.print = record,
+                                .flush =
+                                    [&writes] {
+                                        writes.emplace_back("flush");
+                                        return 0;
+                                    },
+                                .diagnose = record};
+    EXPECT_EQ(run_command(monitor, session.cancellation, output, scripted_api(session)), 0);
+    EXPECT_EQ(writes, vector_of<std::string>({"Observation", "flush", "warning:", "Observation", "flush", "Native",
+                                              "Observation", "flush"}));
 }
 
-static auto full_disk(std::FILE* /*stream*/) -> int
+TEST(monitor_command, stops_when_a_warning_cannot_be_written)
 {
-    errno = ENOSPC;
-    return EOF;
+    const std::array script{attempt{.result = collected_snapshot{.rows = {}, .cause = denied}}, attempt{}};
+    auto session = make_session(script);
+    command_result result;
+    auto output = captured_output(result, {});
+    output.diagnose = [&result](std::string_view text) {
+        if (text.starts_with("warning:"))
+        {
+            throw pipe_error();
+        }
+        result.error += text;
+    };
+    EXPECT_NE(run_command(monitor, session.cancellation, output, scripted_api(session)), 0);
+    EXPECT_TRUE(result.error.starts_with("monitoring stopped: pipe closed")) << result.error;
+    EXPECT_EQ(result.output, "");
+    EXPECT_EQ(session.capture_starts.size(), 1U);
 }
 
-static void expect_output_failure(command_output destination, const std::string& prefix)
+static void expect_output_failure(output_failure failure, const std::string& prefix)
 {
     const std::array script{attempt{}, attempt{}};
     auto session = make_session(script);
-    const auto [status, error, output] = capture_command(monitor, session, destination);
+    const auto [status, error, output] = capture_command(monitor, session, failure);
     EXPECT_NE(status, 0);
     EXPECT_TRUE(error.starts_with(prefix)) << error;
     EXPECT_EQ(session.capture_starts.size(), 1U);
@@ -219,17 +246,18 @@ static void expect_output_failure(command_output destination, const std::string&
 
 TEST(monitor_command, stops_with_an_error_when_output_fails)
 {
-    expect_output_failure({.print = &broken_pipe}, "print failed: pipe closed");
-    expect_output_failure({.flush = &full_disk}, std::format("flush failed (errno {})\n", ENOSPC));
+    expect_output_failure(output_failure::print, "print failed: pipe closed");
+    expect_output_failure(output_failure::flush, std::format("flush failed (errno {})\n", ENOSPC));
 }
 
 TEST(monitor_command, reports_an_unrecoverable_engine_error)
 {
-    testing::internal::CaptureStderr();
-    const auto status = run_command(monitor, std::stop_source{}, {}, {.capture = [] -> collection_result {
-                                        throw std::system_error{std::make_error_code(std::errc::io_error), "capture"};
-                                    }});
-    EXPECT_TRUE(testing::internal::GetCapturedStderr().starts_with("monitoring stopped: capture"));
+    command_result result;
+    const auto status =
+        run_command(monitor, std::stop_source{}, captured_output(result, {}), {.capture = [] -> collection_result {
+                        throw std::system_error{std::make_error_code(std::errc::io_error), "capture"};
+                    }});
+    EXPECT_TRUE(result.error.starts_with("monitoring stopped: capture"));
     EXPECT_NE(status, 0);
 }
 

@@ -1,9 +1,11 @@
 #include "capture_failure.h"
+#include "captured_command.h"
 #include "collection.h"
 #include "collection_detail.h"
 #include "command.h"
 #include "native_record.h"
 #include "redirected_stdout.h"
+#include "scripted_monitoring.h"
 #include "snapshot.h"
 #include "table.h"
 #include <gtest/gtest.h>
@@ -24,6 +26,7 @@
 #include <locale>
 #include <memory>
 #include <process.h>
+#include <stop_token>
 #include <string>
 #include <string_view>
 #include <sys/stat.h>
@@ -111,21 +114,11 @@ static constexpr auto cause = "GetProcAddress(NtQuerySystemInformation) failed (
 static constexpr auto warning = "warning: GetProcAddress(NtQuerySystemInformation) failed (Windows error 127). Tool "
                                 "Help supplied the process list without memory measurements.\n";
 
-static auto capture_command(collection_result result, command_output destination)
+static auto capture_snapshot(collection_result result, output_failure failure) -> command_result
 {
-    struct command_result
-    {
-        int status;
-        std::string error;
-        std::string output;
-    };
-
-    testing::internal::CaptureStdout();
-    testing::internal::CaptureStderr();
-    const auto status = run_command(std::move(result), destination);
-    return command_result{.status = status,
-                          .error = testing::internal::GetCapturedStderr(),
-                          .output = testing::internal::GetCapturedStdout()};
+    const std::array script{attempt{.result = std::move(result)}};
+    auto session = make_session(script);
+    return capture_command({}, session, failure);
 }
 
 static auto event_name() -> std::wstring
@@ -142,7 +135,7 @@ static void expect_closed_snapshot()
 static void expect_failure(windows_failure fallback, const std::string& diagnostic)
 {
     const auto [status, error, output] =
-        capture_command(std::unexpected(collection_failure{.native = missing_export, .fallback = fallback}), {});
+        capture_snapshot(std::unexpected(collection_failure{.native = missing_export, .fallback = fallback}), {});
     EXPECT_NE(status, 0);
     EXPECT_TRUE(output.empty());
     EXPECT_EQ(error, std::string(cause) + "\n" + diagnostic);
@@ -166,9 +159,8 @@ static auto fail_capture(DWORD /*flags*/, DWORD /*pid*/) -> HANDLE
 
 static void expect_native_failure(capture_failure native, const std::string& message)
 {
-    constexpr windows_failure denied{.operation = windows_operation::create_snapshot, .error = ERROR_ACCESS_DENIED};
     const auto [status, error, output] =
-        capture_command(std::unexpected(collection_failure{.native = native, .fallback = denied}), {});
+        capture_snapshot(std::unexpected(collection_failure{.native = native, .fallback = no_snapshot}), {});
     EXPECT_NE(status, 0);
     EXPECT_TRUE(output.empty());
     EXPECT_EQ(error, message + "\nCreateToolhelp32Snapshot failed (Windows error 5)\n");
@@ -305,7 +297,7 @@ TEST(command, prints_owned_fallback_rows)
     collected_snapshot snapshot{.rows = {}, .cause = missing_export};
     snapshot.rows.push_back({.info = {.pid = 2, .executable = "brief.exe"}});
     snapshot.rows.push_back({.info = {.pid = 1, .executable = "other.exe"}});
-    const auto [status, error, output] = capture_command(std::move(snapshot), {});
+    const auto [status, error, output] = capture_snapshot(std::move(snapshot), {});
     EXPECT_EQ(status, 0);
     EXPECT_EQ(error, warning);
     EXPECT_EQ(output, "       PID  Working Set (MiB)  Private Bytes (MiB)  Executable\n         1                N/A   "
@@ -380,7 +372,7 @@ TEST(collection, returns_a_cause_and_no_memory_for_any_fallback_row)
 TEST(composition, prints_measured_rows_without_warning)
 {
     const auto [status, error, output] =
-        capture_command(collection_detail::collect_processes({.resolve = unicode_query}), {});
+        capture_snapshot(collection_detail::collect_processes({.resolve = unicode_query}), {});
     EXPECT_EQ(status, 0);
     EXPECT_TRUE(error.empty());
     EXPECT_EQ(output,
@@ -407,7 +399,9 @@ static void print_unicode(int destination, bool has_measurements)
 {
     with_stdout(destination, [has_measurements] {
         testing::internal::CaptureStderr();
-        EXPECT_EQ(run_command(unicode_snapshot(has_measurements), {}), 0);
+        EXPECT_EQ(run_command({}, std::stop_source{}, {},
+                              {.capture = [has_measurements] { return unicode_snapshot(has_measurements); }}),
+                  0);
         EXPECT_EQ(testing::internal::GetCapturedStderr(), has_measurements ? "" : warning);
     });
 }
@@ -462,22 +456,6 @@ TEST(command, redirects_unicode_to_pipe)
     }
 }
 
-static auto pipe_error() -> std::system_error
-{
-    return {std::make_error_code(std::errc::broken_pipe), "pipe closed"};
-}
-
-[[noreturn]] static void broken_pipe(std::string_view /*table*/)
-{
-    throw pipe_error();
-}
-
-static auto unexpected_flush(std::FILE* /*stream*/) -> int
-{
-    ADD_FAILURE() << "flush after print failure";
-    return 0;
-}
-
 TEST(command, reports_print_failure_without_flushing)
 {
     for (const bool has_measurements : {false, true})
@@ -485,18 +463,11 @@ TEST(command, reports_print_failure_without_flushing)
         const std::string prefix = has_measurements ? "" : warning;
 
         const auto [status, error, output] =
-            capture_command(unicode_snapshot(has_measurements), {.print = &broken_pipe, .flush = &unexpected_flush});
+            capture_snapshot(unicode_snapshot(has_measurements), output_failure::print);
         EXPECT_TRUE(output.empty());
         EXPECT_NE(status, 0);
         EXPECT_EQ(error, prefix + "print failed: " + pipe_error().what() + "\n");
     }
-}
-
-static auto full_disk(std::FILE* stream) -> int
-{
-    EXPECT_EQ(stream, stdout);
-    errno = ENOSPC;
-    return EOF;
 }
 
 TEST(command, reports_failed_final_stdout_flush)
@@ -505,7 +476,8 @@ TEST(command, reports_failed_final_stdout_flush)
     {
         const std::string prefix = has_measurements ? "" : warning;
 
-        const auto [status, error, output] = capture_command(unicode_snapshot(has_measurements), {.flush = &full_disk});
+        const auto [status, error, output] =
+            capture_snapshot(unicode_snapshot(has_measurements), output_failure::flush);
         EXPECT_NE(status, 0);
         EXPECT_EQ(error, prefix + "flush failed (errno " + std::to_string(ENOSPC) + ")\n");
         EXPECT_TRUE(output.contains(has_measurements ? "<0.01" : "N/A"));
@@ -526,7 +498,7 @@ static auto corrupt_query(HMODULE /*ntdll*/) -> collection_detail::native_query
 
 TEST(composition, discards_all_native_rows_before_fresh_fallback)
 {
-    const auto [status, error, output] = capture_command(
+    const auto [status, error, output] = capture_snapshot(
         collection_detail::collect_processes(
             {.resolve = corrupt_query,
              .fallback = {.capture = test_handle, .first = unicode_row, .next = fail_entry<ERROR_NO_MORE_FILES>}}),
@@ -549,9 +521,9 @@ static auto denied_query(SYSTEM_INFORMATION_CLASS /*kind*/, auto* /*buffer*/, UL
 
 TEST(composition, reports_query_status_and_tool_help_error)
 {
-    const auto denied = [](HMODULE) -> collection_detail::native_query { return denied_query; };
-    const auto [status, error, output] = capture_command(
-        collection_detail::collect_processes({.resolve = denied, .fallback = {.capture = fail_capture}}), {});
+    const auto resolve_denied = [](HMODULE) -> collection_detail::native_query { return denied_query; };
+    const auto [status, error, output] = capture_snapshot(
+        collection_detail::collect_processes({.resolve = resolve_denied, .fallback = {.capture = fail_capture}}), {});
     EXPECT_NE(status, 0);
     EXPECT_TRUE(output.empty());
     EXPECT_EQ(error,
