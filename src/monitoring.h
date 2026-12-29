@@ -1,5 +1,6 @@
 #pragma once
 #include "collection.h"
+#include "sleep_time.h"
 #include "snapshot.h"
 #include <chrono>
 #include <cstdint>
@@ -37,6 +38,8 @@ struct monitoring_api
     std::function<std::chrono::system_clock::time_point()> wall_clock = &std::chrono::system_clock::now;
     std::function<std::uint32_t()> processor_count = &active_processor_count;
     std::function<void(const std::stop_token&, std::chrono::steady_clock::time_point)> wait = &wait_for_start;
+    // A changed value means that the computer has resumed from sleep.
+    std::function<std::chrono::steady_clock::duration()> time_asleep = &::time_asleep;
 };
 
 inline constexpr std::chrono::milliseconds minimum_monitoring_interval{100};

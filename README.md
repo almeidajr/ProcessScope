@@ -63,7 +63,7 @@ The CPU column shows CPU Usage: the time a process spent running in user and ker
 
 - `0.0%` means that the process used no processor time that Windows recorded.
 - `<0.1%` means a positive value below 0.1%. Other values are rounded to one decimal with ties up.
-- `N/A` means that there is no trustworthy value. CPU Usage needs the same process with valid times in two consecutive observations, so the first table and the rows marked `+`, `−` or `?` have none. The next observation can show a value again.
+- `N/A` means that there is no trustworthy value. CPU Usage needs the same process with valid times in two consecutive observations without a sleep between them, so the first table, the first table after the computer resumes from sleep and the rows marked `+`, `−` or `?` have none. The next observation can show a value again.
 
 CPU Usage is also `N/A` for PID 0, which stands for idle time, and when the processor count changed, a recorded time went backwards or the result is above 101%. Results from 100% to 101% show as `100.0%`, because the times and the clock are not read at exactly the same moment.
 
@@ -72,6 +72,8 @@ The numbers can differ from Task Manager, whose exact formula is not documented 
 ProcessScope reads the creation, user and kernel times from the same native record as the other values. Windows reserves those three fields, so a future Windows version could change them without notice.
 
 After a degraded or failed capture, monitoring tries again at the next scheduled capture. Stderr receives one warning when a problem starts and another whenever the outcome or its cause changes, then one message when native collection recovers. The schedule is fixed from the start of monitoring. If a capture or slow output overruns, ProcessScope skips the missed captures and does not number them.
+
+When the computer wakes from sleep, ProcessScope captures within about a second, restarts the schedule from that capture, and reports no changes or CPU Usage for it. A capture that the sleep interrupted has none either. The elapsed time still includes the sleep.
 
 Files and pipes receive each observation as soon as it is complete. A print failure, flush failure or unrecoverable error stops monitoring with a nonzero exit status.
 
