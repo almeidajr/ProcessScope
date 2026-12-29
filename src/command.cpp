@@ -84,11 +84,12 @@ static auto render_and_warn(monitoring_observation observation) -> std::string
     }
     if (auto* measured = std::get_if<measured_snapshot>(&*observation.result))
     {
-        return header_line(observation, "Successful") + monitoring_table(std::move(measured->rows));
+        return header_line(observation, "Successful") +
+               monitoring_table(std::move(measured->rows), observation.changes);
     }
     auto& fallback = std::get<fallback_snapshot>(*observation.result);
     std::println(stderr, "{}", fallback_warning(fallback.native()));
-    return header_line(observation, "Degraded") + monitoring_table(std::move(fallback).rows());
+    return header_line(observation, "Degraded") + monitoring_table(std::move(fallback).rows(), observation.changes);
 }
 
 static auto run_monitor(std::chrono::milliseconds interval, std::stop_source& cancellation, command_output output,

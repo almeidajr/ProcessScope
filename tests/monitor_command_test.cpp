@@ -11,6 +11,7 @@
 #include <chrono>
 #include <corecrt_io.h>
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <ctime>
 #include <expected>
@@ -88,18 +89,50 @@ TEST(monitor_command, prints_each_outcome_and_keeps_diagnostics_on_stderr)
     const auto [status, error, output] = capture_command(monitor, session, {});
     EXPECT_EQ(status, 0);
     EXPECT_EQ(output, std::format("Observation 1 | {} | N/A | Successful\n"
-                                  "       PID  Working Set (MiB)  Private Bytes (MiB)  Name\n"
-                                  "         9               0.00                 0.00  b\\u0009.exe\n"
-                                  "        10               1.00                <0.01  a.exe\n"
+                                  "Change         PID  Working Set (MiB)  Private Bytes (MiB)  Name\n"
+                                  "                 9               0.00                 0.00  b\\u0009.exe\n"
+                                  "                10               1.00                <0.01  a.exe\n"
                                   "Observation 2 | {} | 1003 ms | Degraded\n"
-                                  "       PID  Working Set (MiB)  Private Bytes (MiB)  Name\n"
-                                  "         4                N/A                  N/A  System\n"
+                                  "Change         PID  Working Set (MiB)  Private Bytes (MiB)  Name\n"
+                                  "+                4                N/A                  N/A  System\n"
+                                  "−                9                N/A                  N/A  b\\u0009.exe\n"
+                                  "−               10                N/A                  N/A  a.exe\n"
                                   "Observation 3 | {} | 997 ms | Failed\n",
                                   local_time(0s, "007"), local_time(1s, "009"), local_time(2s, "007")));
     EXPECT_EQ(error, "warning: NtQuerySystemInformation (NTSTATUS 0xffffffff). Tool Help supplied the process list "
                      "without memory measurements.\n"
                      "warning: NtQuerySystemInformation (NTSTATUS 0xffffffff). CreateToolhelp32Snapshot failed "
                      "(Windows error 5). No process list is available.\n");
+}
+
+TEST(monitor_command, marks_each_change_and_prints_a_departure_before_the_arrival_that_reused_its_pid)
+{
+    constexpr auto reused_pid = 8U;
+    constexpr auto last_pid = 12U;
+    measured_snapshot before;
+    before.rows.push_back({.info = {.pid = last_pid, .executable = "last.exe"}});
+    before.rows.push_back({.info = {.pid = reused_pid, .executable = "old\n.exe"}, .creation_time = 1});
+    before.rows.push_back({.info = {.pid = 4, .executable = "System"}, .creation_time = 1});
+    before.rows.push_back({.info = {.pid = 0, .executable = "Idle"}});
+    measured_snapshot after;
+    after.rows.push_back({.info = {.pid = UINT32_MAX, .executable = "new.exe"}, .creation_time = 2});
+    after.rows.push_back({.info = {.pid = reused_pid, .executable = "old\n.exe"}, .creation_time = 2});
+    after.rows.push_back({.info = {.pid = 0, .executable = "Idle"}});
+    after.rows.push_back({.info = {.pid = 4, .executable = "System"}, .creation_time = 1});
+    const std::array script{attempt{.result = before}, attempt{.result = after}};
+    auto session = make_session(script);
+    const auto [status, error, output] = capture_command(monitor, session, {});
+    EXPECT_EQ(status, 0);
+    EXPECT_EQ(error, "");
+    EXPECT_TRUE(output.ends_with(" | 1000 ms | Successful\n"
+                                 "Change         PID  Working Set (MiB)  Private Bytes (MiB)  Name\n"
+                                 "?                0               0.00                 0.00  Idle\n"
+                                 "                 4               0.00                 0.00  System\n"
+                                 "−                8                N/A                  N/A  old\\u000a.exe\n"
+                                 "+                8               0.00                 0.00  old\\u000a.exe\n"
+                                 "−               12                N/A                  N/A  last.exe\n"
+                                 "+       4294967295               0.00                 0.00  new.exe\n"))
+        << output;
 }
 
 static auto open_pipe() -> std::pair<unique_descriptor, unique_descriptor>

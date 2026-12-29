@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <format>
-#include <functional>
+#include <ranges>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -51,44 +51,90 @@ static auto mib(std::uint64_t bytes) -> std::string
     return std::format("{}.{:02}", (bytes / unit) + (fraction / scale), fraction % scale);
 }
 
-static auto render_rows(auto& rows, auto get_info, std::string_view name_heading) -> std::string
+// Even UINT64_MAX rounds to 17 characters, so these headings cover every value.
+static constexpr std::string_view headings = "       PID  Working Set (MiB)  Private Bytes (MiB)  ";
+
+static void append_row(std::string& table, const process_info& info, const process_memory* memory)
 {
-    // Even UINT64_MAX rounds to 17 characters, so both headers cover every value.
-    auto table = std::format("       PID  Working Set (MiB)  Private Bytes (MiB)  {}\n", name_heading);
-    static constexpr auto row_format = "{:10}  {:>17}  {:>19}  ";
-    std::ranges::sort(rows, {}, [get_info](const auto& row) -> std::uint32_t { return get_info(row).pid; });
-    for (const auto& row : rows)
-    {
-        const auto& info = get_info(row);
-        if constexpr (requires { row.memory; })
-        {
-            table += std::format(row_format, info.pid, mib(row.memory.working_set), mib(row.memory.private_bytes));
-        }
-        else
-        {
-            table += std::format(row_format, info.pid, "N/A", "N/A");
-        }
-        append_name(table, info.executable);
-        table += '\n';
-    }
-    return table;
+    table += std::format("{:10}  {:>17}  {:>19}  ", info.pid, memory != nullptr ? mib(memory->working_set) : "N/A",
+                         memory != nullptr ? mib(memory->private_bytes) : "N/A");
+    append_name(table, info.executable);
+    table += '\n';
 }
 
-static auto render_table(process_snapshot snapshot, std::string_view name_heading) -> std::string
+static void append_row(std::string& table, const measured_process& row)
 {
-    if (auto* rows = std::get_if<std::vector<measured_process>>(&snapshot))
-    {
-        return render_rows(*rows, std::mem_fn(&measured_process::info), name_heading);
-    }
-    return render_rows(std::get<std::vector<process_info>>(snapshot), std::identity{}, name_heading);
+    append_row(table, row.info, &row.memory);
+}
+
+static void append_row(std::string& table, const process_info& row)
+{
+    append_row(table, row, nullptr);
+}
+
+static auto pid_of(const measured_process& row) -> std::uint32_t
+{
+    return row.info.pid;
+}
+
+static auto pid_of(const process_info& row) -> std::uint32_t
+{
+    return row.pid;
 }
 
 auto process_table(process_snapshot snapshot) -> std::string
 {
-    return render_table(std::move(snapshot), "Executable");
+    auto table = std::format("{}Executable\n", headings);
+    const auto append_rows = [&table](auto& rows) {
+        std::ranges::sort(rows, {}, [](const auto& row) { return pid_of(row); });
+        for (const auto& row : rows)
+        {
+            append_row(table, row);
+        }
+    };
+    std::visit(append_rows, snapshot);
+    return table;
 }
 
-auto monitoring_table(process_snapshot snapshot) -> std::string
+static auto marker(process_change change) -> std::string_view
 {
-    return render_table(std::move(snapshot), "Name");
+    switch (change)
+    {
+    case process_change::none:
+        return "";
+    case process_change::arrival:
+        return "+";
+    case process_change::unknown_continuity:
+        return "?";
+    }
+    std::unreachable();
+}
+
+auto monitoring_table(const process_snapshot& snapshot, const process_changes& changes) -> std::string
+{
+    std::vector<std::pair<std::uint32_t, std::string>> lines;
+    const auto add_line = [&lines](std::string_view change, const auto& row) {
+        auto line = std::format("{:<6}  ", change);
+        append_row(line, row);
+        lines.emplace_back(pid_of(row), std::move(line));
+    };
+    for (const auto& departure : changes.departures)
+    {
+        add_line("\u{2212}", departure);
+    }
+    const auto add_rows = [&add_line, &changes](const auto& rows) {
+        for (const auto& [row, change] : std::views::zip(rows, changes.rows))
+        {
+            add_line(marker(change), row);
+        }
+    };
+    std::visit(add_rows, snapshot);
+    // Stable, so that a departure stays before the arrival that reused its PID.
+    std::ranges::stable_sort(lines, {}, [](const auto& line) { return line.first; });
+    auto table = std::format("Change  {}Name\n", headings);
+    for (const auto& [pid, line] : lines)
+    {
+        table += line;
+    }
+    return table;
 }

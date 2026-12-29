@@ -4,6 +4,7 @@
 #include "snapshot.h"
 #include <TlHelp32.h>
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
@@ -11,6 +12,7 @@
 #include <expected>
 #include <iterator>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -150,6 +152,20 @@ static auto is_valid_name(UNICODE_STRING name, std::span<const std::byte> storag
            name.MaximumLength <= storage.size() && address - first <= storage.size() - name.MaximumLength;
 }
 
+namespace
+{
+// The layout behind SYSTEM_PROCESS_INFORMATION::Reserved1, which Windows does not document.
+struct reserved_fields
+{
+    std::array<std::int64_t, 3> unused;
+    std::int64_t creation_time;
+    std::int64_t user_time;
+    std::int64_t kernel_time;
+};
+} // namespace
+static_assert(offsetof(SYSTEM_PROCESS_INFORMATION, Reserved1) + offsetof(reserved_fields, creation_time) ==
+              4 * sizeof(std::int64_t));
+
 auto interpret_processes(std::span<const std::byte> buffer, std::size_t used)
     -> std::expected<measured_processes, capture_failure>
 {
@@ -195,8 +211,10 @@ auto interpret_processes(std::span<const std::byte> buffer, std::size_t used)
         {
             return std::unexpected(info.error());
         }
+        const auto created = std::bit_cast<reserved_fields>(record.Reserved1).creation_time;
         rows.push_back({.info = std::move(*info),
-                        .memory = {.working_set = record.WorkingSetSize, .private_bytes = record.PrivatePageCount}});
+                        .memory = {.working_set = record.WorkingSetSize, .private_bytes = record.PrivatePageCount},
+                        .creation_time = created > 0 ? std::optional{created} : std::nullopt});
         if (record.NextEntryOffset == 0)
         {
             return rows;

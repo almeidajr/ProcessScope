@@ -35,7 +35,20 @@ The line shows the observation number, the local time when the capture completed
 - **Degraded** has a fresh Tool Help list with `N/A` in both memory columns because native collection failed.
 - **Failed** has no table because both sources failed.
 
-Rows are sorted by numeric PID. A degraded or failed capture prints a warning on stderr and monitoring tries again at the next scheduled capture. The schedule is fixed from the start of monitoring. If a capture or slow output overruns, ProcessScope skips the missed captures and does not number them.
+Rows are sorted by numeric PID. The Change column compares each table with the one before it:
+
+| Change | Meaning |
+| --- | --- |
+| Blank | No earlier table to compare with, or the same process as before |
+| `+` | The process appeared |
+| `−` | The process went away. Shown once with its previous PID and name, and `N/A` in the memory columns |
+| `?` | The PID is in both tables, but ProcessScope cannot tell whether it is the same process |
+
+ProcessScope identifies a process by its PID and creation time. If Windows gave a PID to a new process between captures, the old one is marked `−` directly above the new one marked `+`, even if both have the same name. The `?` marker means that a creation time is missing, which is the case for every process in a degraded capture. The first table after a failed capture is a new starting point and marks no changes.
+
+A process that starts and exits between two captures never appears. Windows reserves the creation time field that ProcessScope reads from the native record, so a future Windows version could change it without notice.
+
+A degraded or failed capture prints a warning on stderr and monitoring tries again at the next scheduled capture. The schedule is fixed from the start of monitoring. If a capture or slow output overruns, ProcessScope skips the missed captures and does not number them.
 
 Files and pipes receive each observation as soon as it is complete. A print failure, flush failure or unrecoverable error stops monitoring with a nonzero exit status. ProcessScope rejects any other arguments, prints usage on stderr and exits with a nonzero status.
 

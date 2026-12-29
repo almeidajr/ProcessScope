@@ -1,5 +1,6 @@
 #pragma once
 #include "collection.h"
+#include "snapshot.h"
 #include <chrono>
 #include <cstdint>
 #include <functional>
@@ -13,6 +14,8 @@ struct monitoring_observation
     std::chrono::system_clock::time_point completed_at;
     std::optional<std::chrono::steady_clock::duration> since_previous;
     collection_result result;
+    // Empty when the attempt failed.
+    process_changes changes;
 };
 
 // Returns at the given time, or immediately once cancellation is requested.
