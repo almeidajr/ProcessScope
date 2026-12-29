@@ -5,11 +5,23 @@ capture or over time.
 
 ## Language
 
+**Monitoring Session**
+
+A continuous run of monitoring at one interval, from its start until it is
+paused, stopped or given a new interval. Comparisons and observation numbers
+start again with each session.
+
 **Monitoring Observation**
 
 The outcome of one completed sampling attempt, including its timing and any
 diagnostics. A successful or degraded attempt includes a **Process Snapshot**
 and any measured changes. A failed attempt has no snapshot.
+
+**Monitoring Problem**
+
+The reason a **Monitoring Observation** is degraded or failed. A degraded
+observation lists processes without **CPU Usage** or memory. A failed one has
+no **Process Snapshot**.
 
 **Process Snapshot**
 
