@@ -1,5 +1,6 @@
 #include "command.h"
 #include "arguments.h"
+#include "capture_failure.h"
 #include "collection.h"
 #include "ctrl_c.h"
 #include "diagnostics.h"
@@ -17,6 +18,7 @@
 #include <string_view>
 #include <system_error>
 #include <utility>
+#include <variant>
 
 static auto write_output(std::string_view text, command_output output) -> bool
 {
@@ -65,37 +67,36 @@ static auto header_line(const monitoring_observation& observation, std::string_v
     return std::format("Observation {} | {:%T} | {} | {}\n", observation.number, local, elapsed, outcome);
 }
 
-static void print_notice(const monitoring_observation& observation)
+static auto describe(const capture_failure& native) -> std::string
 {
-    using enum monitoring_notice;
-    switch (observation.notice)
+    return fallback_warning(native);
+}
+
+static auto describe(const collection_failure& failure) -> std::string
+{
+    return collection_warning(failure);
+}
+
+static void print_notice(const monitoring_notice& notice)
+{
+    if (const auto* problem = std::get_if<monitoring_problem>(&notice))
     {
-    case none:
-        return;
-    case warning:
-        if (!observation.result)
-        {
-            std::println(stderr, "{}", collection_warning(observation.result.error()));
-        }
-        else if (observation.result->cause)
-        {
-            std::println(stderr, "{}", fallback_warning(*observation.result->cause));
-        }
-        return;
-    case recovery:
+        std::println(stderr, "{}", std::visit([](const auto& failure) { return describe(failure); }, *problem));
+    }
+    else if (std::holds_alternative<monitoring_recovery>(notice))
+    {
         std::println(stderr, "Native collection recovered.");
-        return;
     }
 }
 
 static auto render(const monitoring_observation& observation) -> std::string
 {
-    if (!observation.result)
+    if (!observation.outcome)
     {
         return header_line(observation, "Failed");
     }
-    return header_line(observation, observation.result->cause ? "Degraded" : "Successful") +
-           monitoring_table(observation.result->rows, observation.changes);
+    const auto& [processes, departures, cause] = *observation.outcome;
+    return header_line(observation, cause ? "Degraded" : "Successful") + monitoring_table(processes, departures);
 }
 
 static auto run_monitor(std::chrono::milliseconds interval, std::stop_source& cancellation, command_output output,
@@ -105,7 +106,7 @@ try
     const auto ctrl_c = cancel_on_ctrl_c(cancellation);
     int status = EXIT_SUCCESS;
     const auto print = [&status, &cancellation, output](const monitoring_observation& observation) {
-        print_notice(observation);
+        print_notice(observation.notice);
         if (!write_output(render(observation), output))
         {
             status = EXIT_FAILURE;

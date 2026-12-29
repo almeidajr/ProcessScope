@@ -5,7 +5,7 @@
 #include <cstdint>
 #include <format>
 #include <optional>
-#include <ranges>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -106,7 +106,8 @@ static auto marker(process_change change) -> std::string_view
     std::unreachable();
 }
 
-auto monitoring_table(const process_rows& rows, const process_changes& changes) -> std::string
+auto monitoring_table(std::span<const observed_process> processes, std::span<const process_info> departures)
+    -> std::string
 {
     std::vector<std::pair<std::uint32_t, std::string>> lines;
     const auto add_line = [&lines](std::string_view change, const process_info& info,
@@ -115,11 +116,11 @@ auto monitoring_table(const process_rows& rows, const process_changes& changes) 
         append_row(line, info, memory, std::format("{:>6}  ", percentage(cpu_usage)));
         lines.emplace_back(info.pid, std::move(line));
     };
-    for (const auto& departure : changes.departures)
+    for (const auto& departure : departures)
     {
         add_line("\u{2212}", departure, std::nullopt, std::nullopt);
     }
-    for (const auto& [row, change, cpu_usage] : std::views::zip(rows, changes.rows, changes.cpu_usage))
+    for (const auto& [row, change, cpu_usage] : processes)
     {
         add_line(marker(change), row.info, row.memory, cpu_usage);
     }

@@ -60,20 +60,15 @@ static auto describe(process_change change) -> std::string
 static auto describe(const monitoring_observation& observation) -> std::string
 {
     std::string text;
-    if (observation.result)
+    if (!observation.outcome)
     {
-        const auto& rows = observation.result->rows;
-        EXPECT_EQ(rows.size(), observation.changes.rows.size());
-        for (const auto& [row, change] : std::views::zip(rows, observation.changes.rows))
-        {
-            text += std::format("{}{} ", describe(change), row.info.pid);
-        }
+        return text;
     }
-    else
+    for (const auto& process : observation.outcome->processes)
     {
-        EXPECT_TRUE(observation.changes.rows.empty());
+        text += std::format("{}{} ", describe(process.change), process.row.info.pid);
     }
-    for (const auto& departure : observation.changes.departures)
+    for (const auto& departure : observation.outcome->departures)
     {
         text += std::format("-{} {} ", departure.pid, departure.executable);
     }

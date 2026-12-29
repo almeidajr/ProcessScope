@@ -10,6 +10,8 @@ struct collection_failure
 {
     capture_failure native;
     capture_failure fallback;
+    // NOLINTNEXTLINE(fuchsia-overloaded-operator): a defaulted comparison always covers every member.
+    friend auto operator==(const collection_failure&, const collection_failure&) -> bool = default;
 };
 
 struct collected_snapshot

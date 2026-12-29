@@ -169,29 +169,16 @@ auto read_reference(HANDLE process) -> reference_reading
             .private_bytes = memory.PrivateUsage};
 }
 
-struct observed_process
+// Null when there is no such process.
+auto find_process(const monitoring_observation& observation, std::uint32_t pid) -> const observed_process*
 {
-    const process_row& row;
-    process_change change;
-    std::optional<double> cpu_usage;
-};
-
-auto find_process(const monitoring_observation& observation, std::uint32_t pid) -> std::optional<observed_process>
-{
-    if (!observation.result)
+    if (!observation.outcome)
     {
-        return std::nullopt;
+        return nullptr;
     }
-    const auto& rows = observation.result->rows;
-    const auto row = std::ranges::find(rows, pid, [](const auto& other) { return other.info.pid; });
-    if (row == rows.end())
-    {
-        return std::nullopt;
-    }
-    const auto index = static_cast<std::size_t>(row - rows.begin());
-    return observed_process{.row = *row,
-                            .change = observation.changes.rows.at(index),
-                            .cpu_usage = observation.changes.cpu_usage.at(index)};
+    const auto& processes = observation.outcome->processes;
+    const auto process = std::ranges::find(processes, pid, [](const auto& other) { return other.row.info.pid; });
+    return process == processes.end() ? nullptr : &*process;
 }
 
 struct usage_sample
@@ -208,7 +195,7 @@ class usage_recorder
   public:
     void add(const monitoring_observation& observation, std::uint32_t pid, std::optional<std::uint32_t> processors)
     {
-        const auto process = find_process(observation, pid);
+        const auto* process = find_process(observation, pid);
         const auto before = std::exchange(previous, std::nullopt);
         const auto processors_before = std::exchange(previous_processors, processors);
         if (process && process->row.user_time.has_value() && process->row.kernel_time.has_value())
@@ -250,9 +237,8 @@ class usage_recorder
   private:
     using counters = std::pair<std::int64_t, std::int64_t>;
 
-    [[nodiscard]] auto invalid_reason(const std::optional<observed_process>& process,
-                                      const std::optional<counters>& before, std::int64_t elapsed,
-                                      bool has_same_processors) const -> std::string_view
+    [[nodiscard]] auto invalid_reason(const observed_process* process, const std::optional<counters>& before,
+                                      std::int64_t elapsed, bool has_same_processors) const -> std::string_view
     {
         if (!process)
         {
@@ -340,7 +326,7 @@ struct child_check
 
 void compare(child_check& check, const monitoring_observation& observation, std::string_view executable)
 {
-    const auto process = find_process(observation, check.child.pid);
+    const auto* process = find_process(observation, check.child.pid);
     const auto& [role, handle, pid] = check.child;
     ++check.captures;
     if (!process || process->row.info.executable != executable || process->change != process_change::none)
@@ -452,11 +438,12 @@ class change_check
   private:
     void compare_changes(const monitoring_observation& observation, std::uint64_t phase)
     {
-        const auto process = find_process(observation, visitor.pid);
+        const auto* process = find_process(observation, visitor.pid);
         const bool is_arrival = process && process->change == process_change::arrival;
-        const bool is_departure = std::ranges::any_of(observation.changes.departures, [this](const auto& departed) {
-            return departed.pid == visitor.pid && departed.executable == executable;
-        });
+        const bool is_departure =
+            observation.outcome && std::ranges::any_of(observation.outcome->departures, [this](const auto& departed) {
+                return departed.pid == visitor.pid && departed.executable == executable;
+            });
         arrivals += is_arrival ? 1 : 0;
         departures += is_departure ? 1 : 0;
         const bool is_same_process =

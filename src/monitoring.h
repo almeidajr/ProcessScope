@@ -1,18 +1,33 @@
 #pragma once
+#include "capture_failure.h"
 #include "collection.h"
 #include "snapshot.h"
 #include <chrono>
 #include <cstdint>
+#include <expected>
 #include <functional>
 #include <optional>
 #include <stop_token>
+#include <variant>
+#include <vector>
 
-enum class monitoring_notice : std::uint8_t
+struct observed_snapshot
 {
-    none,
-    warning,
-    recovery
+    std::vector<observed_process> processes;
+    std::vector<process_info> departures;
+    // Why native collection failed. A snapshot is degraded exactly when this is present.
+    std::optional<capture_failure> cause;
 };
+
+// Why a snapshot is degraded, or why an attempt has none.
+using monitoring_problem = std::variant<capture_failure, collection_failure>;
+
+struct monitoring_recovery
+{
+};
+
+// Empty, a warning about a new problem, or a recovery.
+using monitoring_notice = std::variant<std::monostate, monitoring_problem, monitoring_recovery>;
 
 struct monitoring_observation
 {
@@ -20,9 +35,7 @@ struct monitoring_observation
     std::chrono::system_clock::time_point completed_at;
     std::optional<std::chrono::steady_clock::duration> since_previous;
     monitoring_notice notice;
-    collection_result result;
-    // Empty when the attempt failed.
-    process_changes changes;
+    std::expected<observed_snapshot, collection_failure> outcome;
 };
 
 void wait_for_start(const std::stop_token& cancellation, std::chrono::steady_clock::time_point start);

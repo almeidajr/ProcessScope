@@ -1,5 +1,4 @@
 #include "monitoring.h"
-#include "capture_failure.h"
 #include "collection.h"
 #include "snapshot.h"
 #include <algorithm>
@@ -12,6 +11,7 @@
 #include <stop_token>
 #include <tuple>
 #include <utility>
+#include <variant>
 
 void wait_for_start(const std::stop_token& cancellation, std::chrono::steady_clock::time_point start)
 {
@@ -109,20 +109,22 @@ static auto cpu_usage_since(const process_rows& snapshot, const process_row& pro
                               (static_cast<double>(interval.elapsed.count()) * interval.processors));
 }
 
-static auto update_baseline(std::optional<process_rows>& baseline, process_rows current,
-                            const std::optional<cpu_interval>& interval) -> process_changes
+static auto update_baseline(std::optional<process_rows>& baseline, collected_snapshot snapshot,
+                            const std::optional<cpu_interval>& interval) -> observed_snapshot
 {
     using enum process_change;
-    process_changes changes;
-    for (const auto& process : current)
+    auto current = snapshot.rows;
+    std::ranges::sort(current, {}, &identity);
+    observed_snapshot observed{.processes = {}, .departures = {}, .cause = snapshot.cause};
+    observed.processes.reserve(snapshot.rows.size());
+    for (auto& process : snapshot.rows)
     {
         const auto change = baseline ? change_since(*baseline, process) : none;
-        changes.rows.push_back(change);
         // PID 0 is the idle time, not a process that uses the processor.
         const bool can_measure = baseline && interval && change == none && process.info.pid != 0;
-        changes.cpu_usage.push_back(can_measure ? cpu_usage_since(*baseline, process, *interval) : std::nullopt);
+        const auto cpu_usage = can_measure ? cpu_usage_since(*baseline, process, *interval) : std::nullopt;
+        observed.processes.push_back({.row = std::move(process), .change = change, .cpu_usage = cpu_usage});
     }
-    std::ranges::sort(current, {}, &identity);
     if (baseline)
     {
         for (auto& process : *baseline)
@@ -130,34 +132,35 @@ static auto update_baseline(std::optional<process_rows>& baseline, process_rows 
             // With the snapshots swapped, a departure looks like an arrival.
             if (change_since(current, process) == arrival)
             {
-                changes.departures.push_back(std::move(process.info));
+                observed.departures.push_back(std::move(process.info));
             }
         }
     }
     baseline = std::move(current);
-    return changes;
+    return observed;
 }
 
-using collection_problem = std::pair<capture_failure, std::optional<capture_failure>>;
-
-static auto problem_in(const collection_result& result) -> std::optional<collection_problem>
+static auto problem_in(const collection_result& result) -> std::optional<monitoring_problem>
 {
     if (!result)
     {
-        return collection_problem{result.error().native, result.error().fallback};
+        return result.error();
     }
-    return result->cause.transform([](const auto& cause) { return collection_problem{cause, std::nullopt}; });
+    return result->cause;
 }
 
-static auto notice_for(const std::optional<collection_problem>& previous,
-                       const std::optional<collection_problem>& current) -> monitoring_notice
+static auto notice_for(const std::optional<monitoring_problem>& previous,
+                       const std::optional<monitoring_problem>& current) -> monitoring_notice
 {
-    using enum monitoring_notice;
     if (current == previous)
     {
-        return none;
+        return std::monostate{};
     }
-    return current ? warning : recovery;
+    if (current)
+    {
+        return *current;
+    }
+    return monitoring_recovery{};
 }
 
 // Windows does not count sleep towards the timeout of a wait, so a long wait has to stop regularly to notice a resume.
@@ -191,7 +194,7 @@ void run_monitoring(const monitoring_session& session, const monitoring_api& api
     std::optional<std::chrono::steady_clock::time_point> previous;
     std::optional<std::uint32_t> previous_processors;
     std::optional<process_rows> baseline;
-    std::optional<collection_problem> last_problem;
+    std::optional<monitoring_problem> last_problem;
     std::uint64_t number = 0;
     while (!session.cancellation.stop_requested())
     {
@@ -216,17 +219,14 @@ void run_monitoring(const monitoring_session& session, const monitoring_api& api
         {
             baseline.reset();
         }
-        process_changes changes;
-        if (result)
-        {
-            const bool is_comparable = elapsed > std::chrono::steady_clock::duration::zero() && processors > 0U &&
-                                       processors == previous_processors;
-            changes = update_baseline(baseline, result->rows,
-                                      is_comparable
-                                          ? std::optional{cpu_interval{.elapsed = *elapsed, .processors = *processors}}
-                                          : std::nullopt);
-        }
         const auto problem = problem_in(result);
+        const bool is_comparable = elapsed > std::chrono::steady_clock::duration::zero() && processors > 0U &&
+                                   processors == previous_processors;
+        const auto comparison =
+            is_comparable ? std::optional{cpu_interval{.elapsed = *elapsed, .processors = *processors}} : std::nullopt;
+        auto outcome = std::move(result).transform([&baseline, &comparison](collected_snapshot snapshot) {
+            return update_baseline(baseline, std::move(snapshot), comparison);
+        });
         const auto notice = notice_for(last_problem, problem);
         last_problem = problem;
         ++number;
@@ -234,8 +234,7 @@ void run_monitoring(const monitoring_session& session, const monitoring_api& api
                           .completed_at = completed_at,
                           .since_previous = elapsed,
                           .notice = notice,
-                          .result = std::move(result),
-                          .changes = std::move(changes)});
+                          .outcome = std::move(outcome)});
         previous = completed;
         previous_processors = processors;
         start += interval;

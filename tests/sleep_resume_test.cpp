@@ -30,10 +30,11 @@ static auto departures(const scripted_session& session) -> std::vector<std::size
     std::vector<std::size_t> counts;
     for (const auto& observation : session.observations)
     {
-        const auto count = observation.changes.departures.size();
+        const auto& snapshot = observation.outcome.value();
+        const auto count = snapshot.departures.size();
         counts.push_back(count);
         EXPECT_EQ(observation.number, counts.size());
-        EXPECT_EQ(observation.changes.rows.at(0), count == 0 ? process_change::none : process_change::arrival);
+        EXPECT_EQ(snapshot.processes.at(0).change, count == 0 ? process_change::none : process_change::arrival);
     }
     return counts;
 }
@@ -80,8 +81,9 @@ static void expect_usage(const scripted_session& session, std::initializer_list<
     ASSERT_EQ(session.observations.size(), expected.size());
     for (const auto& [observation, usage] : std::views::zip(session.observations, expected))
     {
-        EXPECT_EQ(observation.changes.rows.at(0), process_change::none) << "observation " << observation.number;
-        EXPECT_EQ(observation.changes.cpu_usage.at(0), usage) << "observation " << observation.number;
+        const auto& observed = observation.outcome.value().processes.at(0);
+        EXPECT_EQ(observed.change, process_change::none) << "observation " << observation.number;
+        EXPECT_EQ(observed.cpu_usage, usage) << "observation " << observation.number;
     }
 }
 

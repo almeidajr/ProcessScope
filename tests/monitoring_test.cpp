@@ -76,18 +76,18 @@ TEST(monitoring, delivers_every_outcome_and_retries_at_the_next_start)
     const auto session = run_script(script, second);
     EXPECT_EQ(session.capture_starts, vector_of({0ms, 1000ms, 2000ms, 3000ms}));
     ASSERT_EQ(session.observations.size(), 4U);
-    const auto& first = session.observations.at(0).result;
+    const auto& first = session.observations.at(0).outcome;
     ASSERT_FALSE(first);
     EXPECT_EQ(std::get<native_failure>(first.error().native).status, denied.status);
     EXPECT_EQ(std::get<windows_failure>(first.error().fallback).error, no_snapshot.error);
-    const auto& degraded = session.observations.at(1).result.value();
-    EXPECT_EQ(degraded.rows.at(0).info.executable, "System");
+    const auto& degraded = session.observations.at(1).outcome.value();
+    EXPECT_EQ(degraded.processes.at(0).row.info.executable, "System");
     EXPECT_EQ(degraded.cause, capture_failure{denied});
-    const auto& successful = session.observations.at(2).result.value();
+    const auto& successful = session.observations.at(2).outcome.value();
     const auto private_bytes =
-        successful.rows.at(0).memory.transform([](const auto& memory) { return memory.private_bytes; });
+        successful.processes.at(0).row.memory.transform([](const auto& memory) { return memory.private_bytes; });
     EXPECT_EQ(private_bytes, 2U);
-    EXPECT_FALSE(session.observations.at(3).result);
+    EXPECT_FALSE(session.observations.at(3).outcome);
     EXPECT_EQ(session.observations.at(3).number, 4U);
     EXPECT_EQ(session.observations.at(3).since_previous, 1000ms);
 }

@@ -40,6 +40,7 @@
 #include <tlhelp32.h>
 #include <type_traits>
 #include <utility>
+#include <variant>
 #include <vector>
 #include <wil/resource.h>
 #include <wil/stl.h>
@@ -78,14 +79,25 @@ struct population
 
     void add(const collection_result& result)
     {
-        if (!result || result->cause)
+        add(result && !result->cause, result ? result->rows.size() : 0);
+    }
+
+    void add(const monitoring_observation& observation)
+    {
+        const auto& outcome = observation.outcome;
+        add(outcome && !outcome->cause, outcome ? outcome->processes.size() : 0);
+    }
+
+    void add(bool is_native, std::size_t processes)
+    {
+        if (!is_native)
         {
             ++unsuccessful;
             return;
         }
         ++captures;
-        fewest = std::min(fewest, result->rows.size());
-        most = std::max(most, result->rows.size());
+        fewest = std::min(fewest, processes);
+        most = std::max(most, processes);
     }
 
     [[nodiscard]] auto report() const -> bool
@@ -302,8 +314,8 @@ auto check_overhead(std::chrono::seconds duration) -> bool
                 run_monitoring(
                     {.interval = interval,
                      .cancellation = stop,
-                     .consumer = [&processes](
-                                     const monitoring_observation& observation) { processes.add(observation.result); }},
+                     .consumer =
+                         [&processes](const monitoring_observation& observation) { processes.add(observation); }},
                     {});
             }};
             std::this_thread::sleep_for(settling_time);
@@ -341,17 +353,17 @@ struct interruption_summary
     void add(const monitoring_observation& observation)
     {
         ++observations;
-        warnings += observation.notice == monitoring_notice::warning ? 1 : 0;
-        recoveries += observation.notice == monitoring_notice::recovery ? 1 : 0;
-        if (!observation.result)
+        warnings += std::holds_alternative<monitoring_problem>(observation.notice) ? 1 : 0;
+        recoveries += std::holds_alternative<monitoring_recovery>(observation.notice) ? 1 : 0;
+        if (!observation.outcome)
         {
             ++failed;
-            last_cause = observation.result.error().native;
+            last_cause = observation.outcome.error().native;
         }
-        else if (observation.result->cause)
+        else if (observation.outcome->cause)
         {
             ++degraded;
-            last_cause = observation.result->cause;
+            last_cause = observation.outcome->cause;
         }
     }
 };
@@ -442,7 +454,7 @@ auto check_latency(std::chrono::seconds duration) -> bool
                                         .cancellation = stop,
                                         .consumer =
                                             [&callbacks, &processes, &display](monitoring_observation observation) {
-                                                processes.add(observation.result);
+                                                processes.add(observation);
                                                 const auto start = steady::now();
                                                 display.hand_off(std::move(observation));
                                                 callbacks.emplace_back(steady::now() - start);
@@ -699,20 +711,20 @@ auto marker_step(std::uint64_t capture) -> std::int64_t
 
 auto is_compared_with_preceding_capture(const monitoring_observation& observation) -> bool
 {
-    if (!observation.result || !observation.since_previous)
+    if (!observation.outcome || !observation.since_previous)
     {
         return false;
     }
-    const auto& rows = observation.result->rows;
-    const auto marker = std::ranges::find(rows, marker_pid, [](const auto& row) { return row.info.pid; });
-    if (marker == rows.end())
+    const auto& processes = observation.outcome->processes;
+    const auto marker =
+        std::ranges::find(processes, marker_pid, [](const auto& process) { return process.row.info.pid; });
+    if (marker == processes.end())
     {
         return false;
     }
-    const auto usage = observation.changes.cpu_usage.at(static_cast<std::size_t>(marker - rows.begin()));
     const auto available = seconds{*observation.since_previous}.count() * active_processor_count().value();
     const auto expected = 100 * static_cast<double>(marker_step(observation.number)) / 1e7 / available;
-    return usage.has_value() && std::abs(*usage - expected) < 1e-9;
+    return marker->cpu_usage.has_value() && std::abs(*marker->cpu_usage - expected) < 1e-9;
 }
 
 class interrupted_capture
@@ -902,19 +914,23 @@ struct logged_observation
 
 auto log_entry(const monitoring_observation& observation, steady::duration asleep) -> logged_observation
 {
-    const auto& changes = observation.changes;
-    const auto changed_rows =
-        std::ranges::count_if(changes.rows, [](auto change) { return change != process_change::none; });
-    const auto measured_rows =
-        std::ranges::count_if(changes.cpu_usage, [](const auto& usage) { return usage.has_value(); });
-    return {.number = observation.number,
-            .awake = time_awake(),
-            .asleep = asleep,
-            .since_previous = observation.since_previous,
-            .is_successful = observation.result && !observation.result->cause,
-            .processes = changes.rows.size(),
-            .with_cpu_usage = static_cast<std::size_t>(measured_rows),
-            .changes = static_cast<std::size_t>(changed_rows) + changes.departures.size()};
+    logged_observation entry{.number = observation.number,
+                             .awake = time_awake(),
+                             .asleep = asleep,
+                             .since_previous = observation.since_previous};
+    if (observation.outcome)
+    {
+        const auto& [processes, departures, cause] = *observation.outcome;
+        const auto changed = std::ranges::count_if(
+            processes, [](const auto& process) { return process.change != process_change::none; });
+        const auto measured =
+            std::ranges::count_if(processes, [](const auto& process) { return process.cpu_usage.has_value(); });
+        entry.is_successful = !cause;
+        entry.processes = processes.size();
+        entry.with_cpu_usage = static_cast<std::size_t>(measured);
+        entry.changes = static_cast<std::size_t>(changed) + departures.size();
+    }
+    return entry;
 }
 
 struct resume
