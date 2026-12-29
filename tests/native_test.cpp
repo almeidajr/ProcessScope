@@ -14,7 +14,6 @@
 #include <memory>
 #include <span>
 #include <string_view>
-#include <vector>
 #include <winternl.h>
 
 TEST(native_capture, owns_exact_counters_and_names_after_source_is_cleared)
@@ -162,10 +161,10 @@ TEST(collection, keeps_original_counters_after_exit_and_same_name_pid_reuse)
     EXPECT_EQ(script().attempts, 1U);
     const auto replacement = collect_processes(api);
     ASSERT_TRUE(original && replacement);
-    EXPECT_TRUE(process_table(replacement->snapshot)
+    EXPECT_TRUE(process_table(std::get<measured_snapshot>(*replacement).rows)
                     .ends_with("         2               0.00                <0.01  brief.exe\n"));
-    EXPECT_TRUE(
-        process_table(original->snapshot).ends_with("         2              <0.01                 0.00  brief.exe\n"));
+    EXPECT_TRUE(process_table(std::get<measured_snapshot>(*original).rows)
+                    .ends_with("         2              <0.01                 0.00  brief.exe\n"));
     EXPECT_EQ(script().attempts, 2U);
     EXPECT_EQ(script().fallbacks, 0U);
 }
@@ -175,10 +174,9 @@ TEST(collection, accepts_only_last_membership_at_attempt_and_buffer_limits)
     script() = {};
     const auto result = collect_processes(controlled_api());
     ASSERT_TRUE(result);
-    EXPECT_FALSE(result->warning);
     EXPECT_EQ(script().attempts, max_attempts);
     EXPECT_EQ(script().fallbacks, 0U);
-    const auto& rows = std::get<std::vector<measured_process>>(result->snapshot);
+    const auto& rows = std::get<measured_snapshot>(*result).rows;
     ASSERT_EQ(rows.size(), 1U);
     EXPECT_EQ(rows.front().info.pid, max_attempts);
     EXPECT_TRUE(rows.front().info.executable.empty());

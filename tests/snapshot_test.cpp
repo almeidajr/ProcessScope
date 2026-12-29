@@ -25,6 +25,7 @@
 #include <string_view>
 #include <sys/stat.h>
 #include <system_error>
+#include <type_traits>
 #include <utility>
 #include <vector>
 #include <wil/resource.h>
@@ -210,13 +211,16 @@ static auto idle_entry(HANDLE /*snapshot*/, PROCESSENTRY32W* /*entry*/) -> BOOL
     return TRUE;
 }
 
+static_assert(!std::is_constructible_v<fallback_snapshot, listed_processes>);
+
 TEST(collection, names_an_unnamed_idle_process)
 {
     const auto result = collect_processes(
         {.resolve = missing_query,
          .fallback = {.capture = test_handle, .first = &idle_entry, .next = fail_entry<ERROR_NO_MORE_FILES>}});
     ASSERT_TRUE(result);
-    const auto& rows = std::get<std::vector<process_info>>(result->snapshot);
+    const auto& rows = std::get<fallback_snapshot>(*result).rows();
+    EXPECT_EQ(std::get<fallback_snapshot>(*result).native().error, ERROR_PROC_NOT_FOUND);
     ASSERT_EQ(rows.size(), 1U);
     EXPECT_EQ(rows.front().executable, "[System Process]");
 }
@@ -227,7 +231,7 @@ TEST(collection, owns_names_after_entry_reuse_and_closes_the_snapshot)
         {.resolve = missing_query, .fallback = {.capture = test_handle, .first = first_row, .next = &next_row}});
     ASSERT_TRUE(result);
     expect_closed_snapshot();
-    const auto& rows = std::get<std::vector<process_info>>(result->snapshot);
+    const auto& rows = std::get<fallback_snapshot>(*result).rows();
     ASSERT_EQ(rows.size(), 2U);
     EXPECT_TRUE(std::ranges::any_of(
         rows, [](const auto& row) -> bool { return row.pid == 2 && row.executable == "brief.exe"; }, std::identity{}));
@@ -420,6 +424,8 @@ TEST(command, discards_all_native_rows_before_fresh_fallback)
     EXPECT_EQ(output, "       PID  Working Set (MiB)  Private Bytes (MiB)  Executable\n"
                       "         2                N/A                  N/A  brief.exe\n");
     expect_closed_snapshot();
+
+    redirect_to_file(true);
 }
 
 static auto denied_query(SYSTEM_INFORMATION_CLASS /*kind*/, auto* /*buffer*/, ULONG /*capacity*/, ULONG* /*used*/)

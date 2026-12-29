@@ -13,7 +13,6 @@
 #include <string>
 #include <string_view>
 #include <utility>
-#include <vector>
 #include <wil/resource.h>
 #include <wil/win32_helpers.h>
 #include <winternl.h>
@@ -36,7 +35,7 @@ static auto make_process_info(std::uint32_t pid, std::wstring_view name) -> std:
     return process_info{.pid = pid, .executable = std::move(text)};
 }
 
-static auto collect_fallback(tool_help api) -> std::expected<process_snapshot, capture_failure>
+static auto collect_fallback(tool_help api) -> std::expected<listed_processes, capture_failure>
 {
     const wil::unique_tool_help_snapshot snapshot{api.capture(TH32CS_SNAPPROCESS, 0)};
     if (!snapshot)
@@ -49,7 +48,7 @@ static auto collect_fallback(tool_help api) -> std::expected<process_snapshot, c
     {
         return std::unexpected(capture_failure{.operation = "Process32FirstW", .error = GetLastError()});
     }
-    std::vector<process_info> rows;
+    listed_processes rows;
     for (;;)
     {
         auto row = make_process_info(entry.th32ProcessID, std::data(entry.szExeFile));
@@ -75,7 +74,7 @@ auto resolve_query(HMODULE ntdll) -> native_query
     return GetProcAddressByFunctionDeclaration(ntdll, NtQuerySystemInformation);
 }
 
-static auto collect_native(const collection_api& api) -> std::expected<std::vector<measured_process>, capture_failure>
+static auto collect_native(const collection_api& api) -> std::expected<measured_processes, capture_failure>
 {
     auto* const ntdll = api.get_module(L"ntdll.dll");
     if (ntdll == nullptr)
@@ -119,12 +118,12 @@ static auto collect_native(const collection_api& api) -> std::expected<std::vect
         capture_failure{.operation = "NtQuerySystemInformation exhausted eight attempts", .status = mismatch});
 }
 
-auto collect_processes(const collection_api& api) -> std::expected<collection_result, collection_failure>
+auto collect_processes(const collection_api& api) -> collection_result
 {
     auto native = collect_native(api);
     if (native)
     {
-        return collection_result{.snapshot = std::move(*native)};
+        return measured_snapshot{.rows = std::move(*native)};
     }
     const auto& failure = native.error();
     auto fallback = collect_fallback(api.fallback);
@@ -132,7 +131,7 @@ auto collect_processes(const collection_api& api) -> std::expected<collection_re
     {
         return std::unexpected(collection_failure{.native = failure, .fallback = fallback.error()});
     }
-    return collection_result{.snapshot = std::move(*fallback), .warning = failure};
+    return fallback_snapshot{std::move(*fallback), failure};
 }
 
 static auto is_valid_name(UNICODE_STRING name, std::span<const std::byte> storage) -> bool
@@ -149,13 +148,13 @@ static auto is_valid_name(UNICODE_STRING name, std::span<const std::byte> storag
 }
 
 auto interpret_processes(std::span<const std::byte> buffer, std::size_t used)
-    -> std::expected<std::vector<measured_process>, capture_failure>
+    -> std::expected<measured_processes, capture_failure>
 {
     if (used == 0 || used > buffer.size())
     {
         return std::unexpected(capture_failure{.operation = "invalid native result length"});
     }
-    std::vector<measured_process> rows;
+    measured_processes rows;
     auto remaining = buffer.first(used);
     for (;;)
     {

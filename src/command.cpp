@@ -9,6 +9,7 @@
 #include <string>
 #include <system_error>
 #include <utility>
+#include <variant>
 
 static auto describe(capture_failure failure) -> std::string
 {
@@ -23,6 +24,18 @@ static auto describe(capture_failure failure) -> std::string
     return std::format("{} failed (Windows error {})", failure.operation, *failure.error);
 }
 
+static auto render(collected_snapshot snapshot) -> std::string
+{
+    if (auto* measured = std::get_if<measured_snapshot>(&snapshot))
+    {
+        return process_table(std::move(measured->rows));
+    }
+    auto& fallback = std::get<fallback_snapshot>(snapshot);
+    std::println(stderr, "warning: {}. Tool Help supplied the process list without memory measurements.",
+                 describe(fallback.native()));
+    return process_table(std::move(fallback).rows());
+}
+
 auto run_command(const collection_api& api, command_output output) -> int
 {
     auto result = collect_processes(api);
@@ -31,12 +44,7 @@ auto run_command(const collection_api& api, command_output output) -> int
         std::println(stderr, "{}\n{}", describe(result.error().native), describe(result.error().fallback));
         return EXIT_FAILURE;
     }
-    if (result->warning)
-    {
-        std::println(stderr, "warning: {}. Tool Help supplied the process list without memory measurements.",
-                     describe(*result->warning));
-    }
-    const auto table = process_table(std::move(result->snapshot));
+    const auto table = render(std::move(*result));
     try
     {
         output.print(table);

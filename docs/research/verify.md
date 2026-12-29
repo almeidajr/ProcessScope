@@ -21,7 +21,7 @@ Get-Content out/results.txt
 
 Stop on any failed command. Two consecutive children pause at events in three stages. Stage 0 waits at baseline. Stage 1 reserves and commits 32 MiB without touching it. Stage 2 writes one byte per page to bring that memory into the Working Set. Confirm that commitment and residency changed independently.
 
-For each of ten captures per stage the probe reads [PSAPI WorkingSetSize and PrivateUsage](https://learn.microsoft.com/en-us/windows/win32/api/psapi/ns-psapi-process_memory_counters_ex) on the original child handle before and after collection. Compare both captured byte counts before display rounding. Record unequal endpoints separately as unstable and repeat if necessary. Equal endpoints cannot exclude changes in between. Require exit 0, at least one stable pair per child and stage, and exact agreement for every stable pair. Investigate any missing or renamed child, fallback, timeout or mismatch. Retain failing samples.
+For each of ten captures per stage the probe reads [PSAPI WorkingSetSize and PrivateUsage](https://learn.microsoft.com/en-us/windows/win32/api/psapi/ns-psapi-process_memory_counters_ex) on the original child handle before and after collection. Compare both byte counts from `measured_snapshot` before display rounding. Record unequal endpoints separately as unstable and repeat if necessary. Equal endpoints cannot exclude changes in between. Require exit 0, at least one stable pair per child and stage, and exact agreement for every stable pair. Investigate any missing or renamed child, fallback, timeout or mismatch. Retain failing samples.
 
 ## Console and fresh capture
 

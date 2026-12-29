@@ -44,14 +44,15 @@ int main(int argc, char** argv)
         const auto start = clock::now();
         auto result = collect_processes({});
         const auto collected = clock::now();
-        if (!result || result->warning)
+        auto* measured = result ? std::get_if<measured_snapshot>(&*result) : nullptr;
+        if (!measured)
         {
             std::println(stderr, "Native capture failed");
             return 1;
         }
-        const auto count = std::get<std::vector<measured_process>>(result->snapshot).size();
+        const auto count = measured->rows.size();
         const auto render = clock::now();
-        const auto table = process_table(std::move(result->snapshot));
+        const auto table = process_table(std::move(measured->rows));
         const auto rendered = clock::now();
         assert(std::ranges::count(table, '\n') == static_cast<std::ptrdiff_t>(count + 1));
         if (i >= 0)
@@ -104,7 +105,8 @@ int main(int argc, char** argv)
                 return status;
             };
         }});
-        if (!result || result->warning)
+        auto* measured = result ? std::get_if<measured_snapshot>(&*result) : nullptr;
+        if (!measured)
         {
             std::println(stderr, "Diagnostic capture failed");
             return 1;
@@ -123,8 +125,7 @@ int main(int argc, char** argv)
             }
             offset += record.NextEntryOffset;
         }
-        std::println("processes {} threads {} capacity {} used {} retries {}",
-                     std::get<std::vector<measured_process>>(result->snapshot).size(), threads, capacity,
+        std::println("processes {} threads {} capacity {} used {} retries {}", measured->rows.size(), threads, capacity,
                      records.size(), attempts - 1);
     }
 }

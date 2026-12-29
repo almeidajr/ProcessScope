@@ -22,4 +22,6 @@ struct measured_process
     process_memory memory{};
 };
 
-using process_snapshot = std::variant<std::vector<measured_process>, std::vector<process_info>>;
+using measured_processes = std::vector<measured_process>;
+using listed_processes = std::vector<process_info>;
+using process_snapshot = std::variant<measured_processes, listed_processes>;
