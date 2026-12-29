@@ -128,8 +128,8 @@ class snapshot_comparison
         baseline.reset();
     }
 
-    auto compare(collection_result result, std::chrono::steady_clock::time_point completed,
-                 std::optional<std::uint32_t> processors) -> compared_capture
+    auto compare_and_advance(collection_result result, std::chrono::steady_clock::time_point completed,
+                             std::optional<std::uint32_t> processors) -> compared_capture
     {
         const auto elapsed = previous_completed.transform([completed](auto time) { return completed - time; });
         const bool is_comparable = elapsed > std::chrono::steady_clock::duration::zero() && processors > 0U &&
@@ -263,7 +263,7 @@ void run_monitoring(const monitoring_session& session, const monitoring_api& api
             comparison.discard_baseline();
         }
         const auto problem = problem_in(result);
-        auto [since_previous, outcome] = comparison.compare(std::move(result), completed, processors);
+        auto [since_previous, outcome] = comparison.compare_and_advance(std::move(result), completed, processors);
         const auto notice = notice_for(last_problem, problem);
         last_problem = problem;
         ++number;

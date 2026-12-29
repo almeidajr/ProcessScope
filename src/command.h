@@ -13,7 +13,7 @@ struct command_output
     {
         std::print("{}", table);
     }
-    static auto flush_table() -> int
+    static auto flush_stdout() -> int
     {
         return std::fflush(stdout);
     }
@@ -24,7 +24,7 @@ struct command_output
 
     std::function<void(std::string_view)> print = &print_table;
     // Returns nonzero and sets errno on failure.
-    std::function<int()> flush = &flush_table;
+    std::function<int()> flush = &flush_stdout;
     std::function<void(std::string_view)> diagnose = &print_diagnostic;
 };
 

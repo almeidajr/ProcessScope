@@ -162,9 +162,9 @@ TEST(cpu_usage, is_unavailable_for_arrivals_and_pid_0_but_not_pid_4)
 
 TEST(cpu_usage, never_spans_a_fallback_or_failed_attempt)
 {
-    collected_snapshot degraded{.rows = {}, .cause = denied};
-    degraded.rows.push_back({.info = {.pid = ordinary_pid, .executable = "a"}});
-    const attempt fallback{.result = degraded};
+    auto listed = degraded(denied);
+    listed.rows.push_back({.info = {.pid = ordinary_pid, .executable = "a"}});
+    const attempt fallback{.result = listed};
     const attempt failed{.result = std::unexpected(collection_failure{.native = denied, .fallback = no_snapshot})};
     const auto used = [](std::int64_t user) { return native({.user = user}); };
     const std::array script{used(0), fallback,          used(percent),    used(2 * percent),

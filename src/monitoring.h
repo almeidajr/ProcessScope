@@ -16,7 +16,6 @@ struct observed_snapshot
 {
     std::vector<observed_process> processes;
     std::vector<process_info> departures;
-    // Why native collection failed. A snapshot is degraded exactly when this is present.
     std::optional<capture_failure> cause;
 };
 
@@ -27,7 +26,7 @@ struct monitoring_recovery
 {
 };
 
-// Empty, a warning about a new problem, or a recovery.
+// Reports only changes: a problem that persists is not repeated.
 using monitoring_notice = std::variant<std::monostate, monitoring_problem, monitoring_recovery>;
 
 struct monitoring_observation

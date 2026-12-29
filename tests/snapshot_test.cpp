@@ -333,7 +333,7 @@ static auto unicode_query(HMODULE /*ntdll*/) -> collection_detail::native_query
     };
 }
 
-static auto zero_memory_query(HMODULE /*ntdll*/) -> collection_detail::native_query
+static auto zero_and_nonzero_memory_query(HMODULE /*ntdll*/) -> collection_detail::native_query
 {
     return [](SYSTEM_INFORMATION_CLASS, auto* buffer, ULONG, ULONG* used) -> NTSTATUS {
         using records = std::array<SYSTEM_PROCESS_INFORMATION, 2>;
@@ -352,7 +352,7 @@ static auto has_memory(const process_row& row) -> bool
 
 TEST(collection, returns_memory_for_every_native_row_and_no_cause)
 {
-    const auto native = collection_detail::collect_processes({.resolve = zero_memory_query});
+    const auto native = collection_detail::collect_processes({.resolve = zero_and_nonzero_memory_query});
     ASSERT_TRUE(native);
     EXPECT_FALSE(native->cause);
     EXPECT_EQ(native->rows.size(), 2U);

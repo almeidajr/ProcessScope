@@ -67,7 +67,7 @@ TEST(monitoring, accepts_the_minimum_interval)
 
 TEST(monitoring, delivers_every_outcome_and_retries_at_the_next_start)
 {
-    collected_snapshot listed{.rows = {}, .cause = denied};
+    auto listed = degraded(denied);
     listed.rows.push_back({.info = {.pid = 4, .executable = "System"}});
     collected_snapshot measured;
     measured.rows.push_back(
@@ -81,9 +81,9 @@ TEST(monitoring, delivers_every_outcome_and_retries_at_the_next_start)
     ASSERT_FALSE(first);
     EXPECT_EQ(std::get<native_failure>(first.error().native).status, denied.status);
     EXPECT_EQ(std::get<windows_failure>(first.error().fallback).error, no_snapshot.error);
-    const auto& degraded = session.observations.at(1).outcome.value();
-    EXPECT_EQ(degraded.processes.at(0).row.info.executable, "System");
-    EXPECT_EQ(degraded.cause, capture_failure{denied});
+    const auto& fallback = session.observations.at(1).outcome.value();
+    EXPECT_EQ(fallback.processes.at(0).row.info.executable, "System");
+    EXPECT_EQ(fallback.cause, capture_failure{denied});
     EXPECT_EQ(session.observations.at(1).since_previous, 1000ms);
     const auto& successful = session.observations.at(2).outcome.value();
     const auto private_bytes =

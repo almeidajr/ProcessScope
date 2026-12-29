@@ -59,7 +59,7 @@ TEST(monitor_command, prints_each_outcome_and_keeps_diagnostics_on_stderr)
 {
     const auto previous = std::locale::global(std::locale("de-DE", std::locale::all));
     const auto restore = wil::scope_exit([&previous] { std::locale::global(previous); });
-    collected_snapshot listed{.rows = {}, .cause = denied};
+    auto listed = degraded(denied);
     listed.rows.push_back({.info = {.pid = 4, .executable = "System"}});
     const std::array script{
         attempt{.result = snapshot_of("a.exe")}, attempt{.result = listed, .capture = 2600us},
@@ -146,8 +146,7 @@ static auto printed_outcomes(std::string_view output) -> std::string
 TEST(monitor_command, warns_once_per_problem_while_printing_every_observation)
 {
     const attempt failed{.result = std::unexpected(collection_failure{.native = denied, .fallback = no_snapshot})};
-    const std::array script{failed, failed, attempt{.result = collected_snapshot{.rows = {}, .cause = denied}},
-                            attempt{}, attempt{}};
+    const std::array script{failed, failed, attempt{.result = degraded(denied)}, attempt{}, attempt{}};
     auto session = make_session(script);
     const auto [status, error, output] = capture_command(monitor, session, {});
     EXPECT_EQ(status, 0);
@@ -198,7 +197,7 @@ TEST(monitor_command, pipes_plain_utf8_flushed_after_each_observation)
 
 TEST(monitor_command, writes_a_warning_before_its_observation_and_flushes_each_one)
 {
-    const std::array script{attempt{}, attempt{.result = collected_snapshot{.rows = {}, .cause = denied}}, attempt{}};
+    const std::array script{attempt{}, attempt{.result = degraded(denied)}, attempt{}};
     auto session = make_session(script);
     std::vector<std::string> writes;
     // The first word of each text is enough to tell what was written.
@@ -217,7 +216,7 @@ TEST(monitor_command, writes_a_warning_before_its_observation_and_flushes_each_o
 
 TEST(monitor_command, stops_when_a_warning_cannot_be_written)
 {
-    const std::array script{attempt{.result = collected_snapshot{.rows = {}, .cause = denied}}, attempt{}};
+    const std::array script{attempt{.result = degraded(denied)}, attempt{}};
     auto session = make_session(script);
     command_result result;
     auto output = captured_output(result, {});

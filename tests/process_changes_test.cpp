@@ -29,7 +29,7 @@ static auto native(std::initializer_list<process_row> rows) -> attempt
 
 static auto fallback(std::initializer_list<std::uint32_t> pids) -> attempt
 {
-    collected_snapshot snapshot{.rows = {}, .cause = denied};
+    auto snapshot = degraded(denied);
     for (const auto pid : pids)
     {
         snapshot.rows.push_back({.info = {.pid = pid, .executable = "listed"}});

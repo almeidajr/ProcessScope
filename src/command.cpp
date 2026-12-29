@@ -49,7 +49,7 @@ static auto run_snapshot(collection_result result, const command_output& output)
     }
     if (result->cause)
     {
-        output.diagnose(fallback_warning(*result->cause) + "\n");
+        output.diagnose(warning_for(*result->cause) + "\n");
     }
     return write_output(process_table(std::move(result->rows)), output) ? EXIT_SUCCESS : EXIT_FAILURE;
 }
@@ -66,21 +66,11 @@ static auto header_line(const monitoring_observation& observation, std::string_v
     return std::format("Observation {} | {:%T} | {} | {}\n", observation.number, local, elapsed, outcome);
 }
 
-static auto describe(const capture_failure& native) -> std::string
-{
-    return fallback_warning(native);
-}
-
-static auto describe(const collection_failure& failure) -> std::string
-{
-    return collection_warning(failure);
-}
-
 static auto notice_text(const monitoring_notice& notice) -> std::optional<std::string>
 {
     if (const auto* problem = std::get_if<monitoring_problem>(&notice))
     {
-        return std::visit([](const auto& failure) { return describe(failure); }, *problem) + "\n";
+        return std::visit([](const auto& failure) { return warning_for(failure); }, *problem) + "\n";
     }
     if (std::holds_alternative<monitoring_recovery>(notice))
     {

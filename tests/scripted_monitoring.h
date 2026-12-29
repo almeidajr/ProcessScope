@@ -18,6 +18,11 @@
 inline constexpr native_failure denied{.operation = native_operation::query, .status = -1};
 inline constexpr windows_failure no_snapshot{.operation = windows_operation::create_snapshot, .error = 5};
 
+inline auto degraded(capture_failure native) -> collected_snapshot
+{
+    return collected_snapshot{.rows = {}, .cause = native};
+}
+
 struct attempt
 {
     collection_result result = collected_snapshot{};

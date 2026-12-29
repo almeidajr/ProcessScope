@@ -18,11 +18,6 @@ static auto failed(capture_failure native, capture_failure fallback) -> collecti
     return std::unexpected(collection_failure{.native = native, .fallback = fallback});
 }
 
-static auto degraded(capture_failure native) -> collection_result
-{
-    return collected_snapshot{.rows = {}, .cause = native};
-}
-
 namespace
 {
 enum class notice_kind : std::uint8_t
