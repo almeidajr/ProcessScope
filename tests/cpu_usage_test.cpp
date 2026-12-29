@@ -50,7 +50,8 @@ static auto native(const sample& values) -> attempt
 {
     measured_snapshot snapshot;
     snapshot.rows.push_back(process(ordinary_pid, values));
-    return {.result = std::move(snapshot), .capture = values.capture, .processors = values.processors};
+    // The delivery keeps the last attempt from ending when the next start is due. The script only stops during a wait.
+    return {.result = std::move(snapshot), .capture = values.capture, .delivery = 1ns, .processors = values.processors};
 }
 
 static void expect_usage(std::span<const sample> samples)

@@ -20,9 +20,12 @@ add_library(snapshot STATIC
     src/diagnostics.cpp
     src/arguments.cpp
     src/ctrl_c.cpp
+    src/sleep_time.cpp
 )
 add_executable(ProcessScope src/main.cpp)
 target_link_libraries(ProcessScope PRIVATE snapshot)
+# QueryInterruptTime is not in kernel32.lib.
+target_link_libraries(snapshot PRIVATE mincore)
 enable_testing()
 add_subdirectory(tests)
 

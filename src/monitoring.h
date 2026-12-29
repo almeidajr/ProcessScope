@@ -1,5 +1,6 @@
 #pragma once
 #include "collection.h"
+#include "sleep_time.h"
 #include "snapshot.h"
 #include <chrono>
 #include <cstdint>
@@ -37,11 +38,19 @@ struct monitoring_api
     std::function<std::chrono::system_clock::time_point()> wall_clock = &std::chrono::system_clock::now;
     std::function<std::uint32_t()> processor_count = &active_processor_count;
     std::function<void(const std::stop_token&, std::chrono::steady_clock::time_point)> wait = &wait_for_start;
+    // A changed value means that the computer has resumed from sleep.
+    std::function<std::chrono::steady_clock::duration()> time_asleep = &::time_asleep;
 };
 
 inline constexpr std::chrono::milliseconds minimum_monitoring_interval{100};
 
+struct monitoring_session
+{
+    std::chrono::milliseconds interval;
+    std::stop_token cancellation;
+    std::function<void(monitoring_observation)> consumer;
+};
+
 // Runs on the calling thread until cancellation, calling the consumer once per completed attempt.
 // Throws std::invalid_argument for an interval below the minimum. Exceptions from the consumer end monitoring.
-void run_monitoring(std::chrono::milliseconds interval, const std::stop_token& cancellation,
-                    std::move_only_function<void(monitoring_observation)> consumer, const monitoring_api& api);
+void run_monitoring(const monitoring_session& session, const monitoring_api& api);

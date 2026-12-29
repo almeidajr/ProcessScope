@@ -119,13 +119,14 @@ auto process_table(process_snapshot snapshot) -> std::string
 
 static auto marker(process_change change) -> std::string_view
 {
+    using enum process_change;
     switch (change)
     {
-    case process_change::none:
+    case none:
         return "";
-    case process_change::arrival:
+    case arrival:
         return "+";
-    case process_change::unknown_continuity:
+    case unknown_continuity:
         return "?";
     }
     std::unreachable();

@@ -49,13 +49,14 @@ static auto failed() -> attempt
 
 static auto describe(process_change change) -> std::string
 {
+    using enum process_change;
     switch (change)
     {
-    case process_change::none:
+    case none:
         return "";
-    case process_change::arrival:
+    case arrival:
         return "+";
-    case process_change::unknown_continuity:
+    case unknown_continuity:
         return "?";
     }
     return "invalid";

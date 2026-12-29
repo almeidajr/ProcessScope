@@ -99,13 +99,11 @@ static auto count_deliveries(const std::stop_source& cancellation, milliseconds 
                              const auto& action) -> int
 {
     int deliveries = 0;
-    run_monitoring(
-        interval, cancellation.get_token(),
-        [&deliveries, &action](const monitoring_observation& /*observation*/) {
-            ++deliveries;
-            action();
-        },
-        api);
+    const auto count = [&deliveries, &action](const monitoring_observation& /*observation*/) {
+        ++deliveries;
+        action();
+    };
+    run_monitoring({.interval = interval, .cancellation = cancellation.get_token(), .consumer = count}, api);
     return deliveries;
 }
 
@@ -183,14 +181,19 @@ TEST(monitoring, waits_until_the_scheduled_time)
 TEST(monitoring, schedules_the_longest_interval_in_the_far_future)
 {
     std::stop_source cancellation;
-    std::chrono::steady_clock::time_point next;
-    const auto wait = [&next, &cancellation](const std::stop_token& /*token*/,
-                                             std::chrono::steady_clock::time_point start) {
-        next = start;
-        cancellation.request_stop();
+    auto now = session_start;
+    static constexpr auto century = 876'600h;
+    // The first wait lasts 100 years. The second shows that the next start is still ahead.
+    const auto wait = [&now, &cancellation](const std::stop_token& /*token*/,
+                                            std::chrono::steady_clock::time_point /*start*/) {
+        if (now != session_start)
+        {
+            cancellation.request_stop();
+        }
+        now = session_start + century;
     };
-    count_deliveries(cancellation, milliseconds::max(), {.capture = &empty_capture, .wait = wait}, idle);
-    EXPECT_GT(next, std::chrono::steady_clock::now() + std::chrono::years{100});
+    const monitoring_api api{.capture = &empty_capture, .now = [&now] { return now; }, .wait = wait};
+    EXPECT_EQ(count_deliveries(cancellation, milliseconds::max(), api, idle), 1);
 }
 
 [[noreturn]] static void reject_observation(const monitoring_observation& /*observation*/)
@@ -202,7 +205,8 @@ TEST(monitoring, stops_when_the_consumer_throws)
 {
     const std::array script{attempt{}, attempt{}};
     auto session = make_session(script);
-    EXPECT_THROW(run_monitoring(second, {}, &reject_observation, scripted_api(session)), std::system_error);
+    const monitoring_session rejecting{.interval = second, .cancellation = {}, .consumer = &reject_observation};
+    EXPECT_THROW(run_monitoring(rejecting, scripted_api(session)), std::system_error);
     EXPECT_EQ(session.capture_starts.size(), 1U);
 }
 

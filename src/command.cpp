@@ -12,7 +12,6 @@
 #include <format>
 #include <print>
 #include <span>
-#include <stdexcept>
 #include <stop_token>
 #include <string>
 #include <string_view>
@@ -67,26 +66,26 @@ static auto header_line(const monitoring_observation& observation, std::string_v
     using std::chrono::milliseconds;
     const std::chrono::zoned_time local{std::chrono::current_zone(),
                                         std::chrono::floor<milliseconds>(observation.completed_at)};
-    const auto elapsed = observation.since_previous
-                             .transform([](auto time) -> std::string {
-                                 return std::format("{} ms", std::chrono::round<milliseconds>(time).count());
-                             })
-                             .value_or("N/A");
+    const auto elapsed =
+        observation.since_previous
+            .transform([](auto time) { return std::format("{} ms", std::chrono::round<milliseconds>(time).count()); })
+            .value_or("N/A");
     return std::format("Observation {} | {:%T} | {} | {}\n", observation.number, local, elapsed, outcome);
 }
 
 static void print_notice(const monitoring_observation& observation)
 {
+    using enum monitoring_notice;
     switch (observation.notice)
     {
-    case monitoring_notice::none:
+    case none:
         return;
-    case monitoring_notice::warning:
+    case warning:
         std::println(stderr, "{}",
                      observation.result ? fallback_warning(std::get<fallback_snapshot>(*observation.result).native())
                                         : collection_warning(observation.result.error()));
         return;
-    case monitoring_notice::recovery:
+    case recovery:
         std::println(stderr, "Native collection recovered.");
         return;
     }
@@ -121,12 +120,17 @@ try
             cancellation.request_stop();
         }
     };
-    run_monitoring(interval, cancellation.get_token(), print, api);
+    run_monitoring({.interval = interval, .cancellation = cancellation.get_token(), .consumer = print}, api);
     return status;
 }
-catch (const std::runtime_error& failure)
+catch (const std::system_error& failure)
 {
     std::println(stderr, "monitoring stopped: {}", failure.what());
+    return EXIT_FAILURE;
+}
+catch (...)
+{
+    std::println(stderr, "monitoring stopped by an unexpected error");
     return EXIT_FAILURE;
 }
 
@@ -139,13 +143,14 @@ auto run_command(std::span<const char* const> arguments, std::stop_source cancel
         std::print(stderr, "{}\n{}", options.error(), usage_text);
         return EXIT_FAILURE;
     }
+    using enum command_mode;
     switch (options->mode)
     {
-    case command_mode::snapshot:
+    case snapshot:
         return run_command(api.capture(), output);
-    case command_mode::monitor:
+    case monitor:
         return run_monitor(options->interval, cancellation, output, api);
-    case command_mode::help:
+    case help:
         return write_output(usage_text, output) ? EXIT_SUCCESS : EXIT_FAILURE;
     }
     std::unreachable();
