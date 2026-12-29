@@ -1,4 +1,5 @@
 #include "capture_failure.h"
+#include "clock.h"
 #include "collection.h"
 #include "monitoring.h"
 #include "scripted_monitoring.h"
@@ -171,7 +172,7 @@ TEST(monitoring, wakes_an_idle_wait_when_another_thread_cancels)
 TEST(monitoring, waits_until_the_scheduled_time)
 {
     const auto start = std::chrono::steady_clock::now() + 1ms;
-    wait_for_start({}, start);
+    monitoring_clock{}.wait({}, start);
     EXPECT_GE(std::chrono::steady_clock::now(), start);
 }
 
@@ -189,7 +190,7 @@ TEST(monitoring, schedules_the_longest_interval_in_the_far_future)
         }
         now = session_start + century;
     };
-    const monitoring_api api{.capture = &empty_capture, .now = [&now] { return now; }, .wait = wait};
+    const monitoring_api api{.capture = &empty_capture, .clock = {.now = [&now] { return now; }, .wait = wait}};
     EXPECT_EQ(count_deliveries(cancellation, milliseconds::max(), api, idle), 1);
 }
 

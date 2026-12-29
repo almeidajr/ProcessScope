@@ -1,4 +1,5 @@
 // Measures the cost, latency and long-run behavior of monitoring. See overhead.md.
+#include "clock.h"
 #include "collection.h"
 #include "command.h"
 #include "monitoring.h"
@@ -986,7 +987,7 @@ auto watch_sleep(std::chrono::seconds patience, const asleep_clock& probe_clock,
             engines.at(i) = std::jthread{[interval = intervals.at(i), &log = logs.at(i), &probe_clock,
                                           &engine_clock](const std::stop_token& stop) {
                 monitoring_api api;
-                api.time_asleep = engine_clock;
+                api.clock.time_asleep = engine_clock;
                 run_monitoring({.interval = interval,
                                 .cancellation = stop,
                                 .consumer =

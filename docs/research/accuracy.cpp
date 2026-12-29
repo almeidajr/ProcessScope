@@ -286,9 +286,9 @@ auto check_recorder() -> bool
             .rows = {{.info = {.pid = 4}, .creation_time = 1, .user_time = user_time, .kernel_time = 0}}};
     };
     std::chrono::steady_clock::time_point now;
-    api.now = [&now] { return now; };
+    api.clock.now = [&now] { return now; };
     api.processor_count = [] { return 1U; };
-    api.wait = [&now](const auto&, auto start) { now = start; };
+    api.clock.wait = [&now](const auto&, auto start) { now = start; };
     usage_recorder recorder;
     run_monitoring({.interval = 1000ms,
                     .cancellation = stop.get_token(),

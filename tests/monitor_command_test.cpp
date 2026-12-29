@@ -184,8 +184,8 @@ TEST(monitor_command, pipes_plain_utf8_flushed_after_each_observation)
     auto api = scripted_api(session);
     std::vector<std::string> received;
     // The engine waits after each delivery, so reading here blocks if an observation was not flushed.
-    api.wait = [&received, &reader, wait = api.wait](const std::stop_token& token,
-                                                     std::chrono::steady_clock::time_point start) {
+    api.clock.wait = [&received, &reader, wait = api.clock.wait](const std::stop_token& token,
+                                                                 std::chrono::steady_clock::time_point start) {
         received.push_back(read_available(reader.get()));
         wait(token, start);
     };

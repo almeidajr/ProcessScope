@@ -1,4 +1,5 @@
 #include "monitoring.h"
+#include "clock.h"
 #include "collection.h"
 #include "snapshot.h"
 #include <algorithm>
@@ -6,19 +7,11 @@
 #include <cstdint>
 #include <functional>
 #include <optional>
-#include <semaphore>
 #include <stdexcept>
 #include <stop_token>
 #include <tuple>
 #include <utility>
 #include <variant>
-
-void wait_for_start(const std::stop_token& cancellation, std::chrono::steady_clock::time_point start)
-{
-    std::binary_semaphore cancelled{0};
-    const std::stop_callback wake{cancellation, [&cancelled] { cancelled.release(1); }};
-    std::ignore = cancelled.try_acquire_until(start);
-}
 
 namespace
 {
@@ -165,17 +158,17 @@ static auto notice_for(const std::optional<monitoring_problem>& previous,
 
 // Windows does not count sleep towards the timeout of a wait, so a long wait has to stop regularly to notice a resume.
 static void wait_for_start_or_resume(const std::stop_token& cancellation, std::chrono::steady_clock::time_point start,
-                                     std::chrono::steady_clock::duration asleep, const monitoring_api& api)
+                                     std::chrono::steady_clock::duration asleep, const monitoring_clock& clock)
 {
     constexpr std::chrono::seconds resume_check_interval{1};
-    while (!cancellation.stop_requested() && api.time_asleep() == asleep)
+    while (!cancellation.stop_requested() && clock.time_asleep() == asleep)
     {
-        const auto now = api.now();
+        const auto now = clock.now();
         if (now >= start)
         {
             return;
         }
-        api.wait(cancellation, std::min(start, now + resume_check_interval));
+        clock.wait(cancellation, std::min(start, now + resume_check_interval));
     }
 }
 
@@ -189,8 +182,8 @@ void run_monitoring(const monitoring_session& session, const monitoring_api& api
     constexpr auto longest =
         std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::duration::max()) / 2;
     const auto interval = std::min(session.interval, longest);
-    auto start = api.now();
-    auto asleep = api.time_asleep();
+    auto start = api.clock.now();
+    auto asleep = api.clock.time_asleep();
     std::optional<std::chrono::steady_clock::time_point> previous;
     std::optional<std::uint32_t> previous_processors;
     std::optional<process_rows> baseline;
@@ -199,15 +192,15 @@ void run_monitoring(const monitoring_session& session, const monitoring_api& api
     while (!session.cancellation.stop_requested())
     {
         // This also catches a sleep during the previous capture or delivery, whose data must not remain the baseline.
-        if (const auto current = api.time_asleep(); current != asleep)
+        if (const auto current = api.clock.time_asleep(); current != asleep)
         {
             asleep = current;
             baseline.reset();
-            start = api.now();
+            start = api.clock.now();
         }
         auto result = api.capture();
-        const auto completed = api.now();
-        const auto completed_at = api.wall_clock();
+        const auto completed = api.clock.now();
+        const auto completed_at = api.clock.wall_time();
         const auto processors = api.processor_count();
         const auto elapsed = previous.transform([completed](auto time) { return completed - time; });
         if (session.cancellation.stop_requested())
@@ -215,7 +208,7 @@ void run_monitoring(const monitoring_session& session, const monitoring_api& api
             return;
         }
         // A sleep that interrupted the capture leaves unclear which side of it the data comes from.
-        if (!result || api.time_asleep() != asleep)
+        if (!result || api.clock.time_asleep() != asleep)
         {
             baseline.reset();
         }
@@ -239,10 +232,10 @@ void run_monitoring(const monitoring_session& session, const monitoring_api& api
         previous_processors = processors;
         start += interval;
         // A start that is due exactly now is not missed.
-        if (const auto overrun = api.now() - start; overrun > std::chrono::steady_clock::duration::zero())
+        if (const auto overrun = api.clock.now() - start; overrun > std::chrono::steady_clock::duration::zero())
         {
             start += interval * (((overrun - std::chrono::steady_clock::duration{1}) / interval) + 1);
         }
-        wait_for_start_or_resume(session.cancellation, start, asleep, api);
+        wait_for_start_or_resume(session.cancellation, start, asleep, api.clock);
     }
 }
