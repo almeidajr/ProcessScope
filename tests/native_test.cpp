@@ -47,51 +47,52 @@ static void expect_invalid(std::span<const std::byte> buffer, std::size_t used, 
 
 TEST(native_capture, rejects_a_bad_record_even_after_a_valid_one)
 {
+    using enum validation_error;
     std::array<test_record, 2> data{};
     const auto buffer = std::as_bytes(std::span(data));
     data.front().header.NextEntryOffset = sizeof(test_record);
     auto& record = data.back().header;
     populate(data.back(), UINT64_MAX, L"over.exe");
-    expect_invalid(buffer, buffer.size(), validation_error::pid_out_of_range);
+    expect_invalid(buffer, buffer.size(), pid_out_of_range);
     populate(data.back(), 2, L"bad.exe");
     ASSERT_TRUE(collection_detail::interpret_processes(buffer, buffer.size()));
-    expect_invalid(buffer, 0, validation_error::invalid_result_length);
-    expect_invalid(buffer, buffer.size() + 1, validation_error::invalid_result_length);
-    expect_invalid(buffer, sizeof(test_record) + sizeof(record) - 1, validation_error::truncated_record);
-    expect_invalid(buffer, sizeof(test_record), validation_error::truncated_record);
+    expect_invalid(buffer, 0, invalid_result_length);
+    expect_invalid(buffer, buffer.size() + 1, invalid_result_length);
+    expect_invalid(buffer, sizeof(test_record) + sizeof(record) - 1, truncated_record);
+    expect_invalid(buffer, sizeof(test_record), truncated_record);
     for (const ULONG offset :
          std::array<ULONG, 4>{1UL, sizeof(record) - 8UL, sizeof(record) + 1UL, sizeof(test_record) + 8UL})
     {
         record.NextEntryOffset = offset;
-        expect_invalid(buffer, buffer.size(), validation_error::invalid_offset);
+        expect_invalid(buffer, buffer.size(), invalid_offset);
     }
     record.NextEntryOffset = sizeof(test_record);
-    expect_invalid(buffer, buffer.size(), validation_error::truncated_record);
+    expect_invalid(buffer, buffer.size(), truncated_record);
     record.NextEntryOffset = 0;
     record.NumberOfThreads = UINT32_MAX;
-    expect_invalid(buffer, buffer.size(), validation_error::invalid_thread_count);
+    expect_invalid(buffer, buffer.size(), invalid_thread_count);
     record.NumberOfThreads = 1;
-    expect_invalid(buffer, buffer.size(), validation_error::invalid_name_range);
+    expect_invalid(buffer, buffer.size(), invalid_name_range);
     record.NumberOfThreads = 0;
     auto& name = record.ImageName;
     const auto valid = name;
     name.Length--;
-    expect_invalid(buffer, buffer.size(), validation_error::invalid_name_range);
+    expect_invalid(buffer, buffer.size(), invalid_name_range);
     name = valid;
     name.MaximumLength = 2;
-    expect_invalid(buffer, buffer.size(), validation_error::invalid_name_range);
+    expect_invalid(buffer, buffer.size(), invalid_name_range);
     name = valid;
     ++name.MaximumLength;
-    expect_invalid(buffer, buffer.size(), validation_error::invalid_name_range);
+    expect_invalid(buffer, buffer.size(), invalid_name_range);
     name = valid;
     name.Buffer = nullptr;
-    expect_invalid(buffer, buffer.size(), validation_error::invalid_name_range);
+    expect_invalid(buffer, buffer.size(), invalid_name_range);
     name.Buffer = data.front().name.data();
-    expect_invalid(buffer, buffer.size(), validation_error::invalid_name_range);
+    expect_invalid(buffer, buffer.size(), invalid_name_range);
     name.Buffer = std::bit_cast<wchar_t*>(std::bit_cast<std::uintptr_t>(valid.Buffer) + 1);
-    expect_invalid(buffer, buffer.size(), validation_error::invalid_name_range);
+    expect_invalid(buffer, buffer.size(), invalid_name_range);
     name.Buffer = &data.back().name.back();
-    expect_invalid(buffer, buffer.size(), validation_error::invalid_name_range);
+    expect_invalid(buffer, buffer.size(), invalid_name_range);
 }
 
 static constexpr unsigned max_attempts = 8;

@@ -165,37 +165,45 @@ static auto fail_capture(DWORD /*flags*/, DWORD /*pid*/) -> HANDLE
     return INVALID_HANDLE_VALUE;
 }
 
-TEST(command, distinguishes_missing_module_from_missing_export)
+static void expect_native_failure(capture_failure native, const std::string& message)
 {
-    const auto [status, error, output] = capture_command(
-        std::unexpected(collection_failure{
-            .native = windows_failure{.operation = windows_operation::lookup_module, .error = ERROR_MOD_NOT_FOUND},
-            .fallback =
-                windows_failure{.operation = windows_operation::create_snapshot, .error = ERROR_ACCESS_DENIED}}),
-        {});
+    constexpr windows_failure denied{.operation = windows_operation::create_snapshot, .error = ERROR_ACCESS_DENIED};
+    const auto [status, error, output] =
+        capture_command(std::unexpected(collection_failure{.native = native, .fallback = denied}), {});
     EXPECT_NE(status, 0);
     EXPECT_TRUE(output.empty());
-    EXPECT_EQ(error, "GetModuleHandleW(ntdll.dll) failed (Windows error 126)\n"
-                     "CreateToolhelp32Snapshot failed (Windows error 5)\n");
+    EXPECT_EQ(error, message + "\nCreateToolhelp32Snapshot failed (Windows error 5)\n");
+}
+
+TEST(command, distinguishes_missing_module_from_missing_export)
+{
+    expect_native_failure(windows_failure{.operation = windows_operation::lookup_module, .error = ERROR_MOD_NOT_FOUND},
+                          "GetModuleHandleW(ntdll.dll) failed (Windows error 126)");
 }
 
 TEST(command, reports_native_limits)
 {
-    const auto check = [](native_operation operation, const std::string& message) -> void {
-        constexpr auto mismatch = static_cast<std::int32_t>(0xc0000004UL);
-        const auto [status, error, output] =
-            capture_command(std::unexpected(collection_failure{
-                                .native = native_failure{.operation = operation, .status = mismatch},
-                                .fallback = windows_failure{.operation = windows_operation::create_snapshot,
-                                                            .error = ERROR_ACCESS_DENIED}}),
-                            {});
-        EXPECT_NE(status, 0);
-        EXPECT_TRUE(output.empty());
-        EXPECT_EQ(error, message + "\nCreateToolhelp32Snapshot failed (Windows error 5)\n");
-    };
-    check(native_operation::capacity_limit, "NtQuerySystemInformation exceeded 64 MiB (NTSTATUS 0xc0000004)");
-    check(native_operation::retry_exhaustion,
-          "NtQuerySystemInformation exhausted eight attempts (NTSTATUS 0xc0000004)");
+    constexpr auto mismatch = static_cast<std::int32_t>(0xc0000004UL);
+    expect_native_failure(native_failure{.operation = native_operation::capacity_limit, .status = mismatch},
+                          "NtQuerySystemInformation exceeded 64 MiB (NTSTATUS 0xc0000004)");
+    expect_native_failure(native_failure{.operation = native_operation::retry_exhaustion, .status = mismatch},
+                          "NtQuerySystemInformation exhausted eight attempts (NTSTATUS 0xc0000004)");
+}
+
+TEST(command, reports_invalid_native_records)
+{
+    using enum validation_error;
+    expect_native_failure(invalid_result_length, "invalid native result length");
+    expect_native_failure(truncated_record, "truncated native process record");
+    expect_native_failure(invalid_offset, "invalid native record offset");
+    expect_native_failure(invalid_thread_count, "invalid native thread count");
+    expect_native_failure(invalid_name_range, "invalid native executable name range");
+}
+
+TEST(command, reports_name_conversion_failure)
+{
+    expect_failure({.operation = windows_operation::convert_name, .error = ERROR_NO_UNICODE_TRANSLATION},
+                   "WideCharToMultiByte failed (Windows error 1113)\n");
 }
 
 TEST(command, reports_failed_capture)
@@ -232,12 +240,13 @@ static auto first_row(HANDLE /*snapshot*/, PROCESSENTRY32W* entry) -> BOOL
 
 TEST(collection, rejects_failed_first_entry_and_discards_partial_lists)
 {
-    expect_rejected_entry({.capture = test_handle, .first = fail_entry<ERROR_NO_MORE_FILES>},
-                          windows_operation::first_entry, ERROR_NO_MORE_FILES);
-    expect_rejected_entry({.capture = test_handle, .first = fail_entry<ERROR_INVALID_HANDLE>},
-                          windows_operation::first_entry, ERROR_INVALID_HANDLE);
+    using enum windows_operation;
+    expect_rejected_entry({.capture = test_handle, .first = fail_entry<ERROR_NO_MORE_FILES>}, first_entry,
+                          ERROR_NO_MORE_FILES);
+    expect_rejected_entry({.capture = test_handle, .first = fail_entry<ERROR_INVALID_HANDLE>}, first_entry,
+                          ERROR_INVALID_HANDLE);
     expect_rejected_entry({.capture = test_handle, .first = first_row, .next = fail_entry<ERROR_INVALID_HANDLE>},
-                          windows_operation::next_entry, ERROR_INVALID_HANDLE);
+                          next_entry, ERROR_INVALID_HANDLE);
 }
 
 TEST(command, reports_failed_next_entry)
