@@ -87,12 +87,12 @@ static auto describe(validation_error failure) -> std::string
     return std::format("{}", diagnostic(failure));
 }
 
-static auto describe(capture_failure failure) -> std::string
+static auto describe_capture_failure(capture_failure failure) -> std::string
 {
     return std::visit([](auto reason) -> std::string { return describe(reason); }, failure);
 }
 
-static auto render(collected_snapshot snapshot) -> std::string
+static auto render_and_warn_on_fallback(collected_snapshot snapshot) -> std::string
 {
     if (auto* measured = std::get_if<measured_snapshot>(&snapshot))
     {
@@ -100,7 +100,7 @@ static auto render(collected_snapshot snapshot) -> std::string
     }
     auto& fallback = std::get<fallback_snapshot>(snapshot);
     std::println(stderr, "warning: {}. Tool Help supplied the process list without memory measurements.",
-                 describe(fallback.native()));
+                 describe_capture_failure(fallback.native()));
     return process_table(std::move(fallback).rows());
 }
 
@@ -108,10 +108,11 @@ auto run_command(collection_result result, command_output output) -> int
 {
     if (!result)
     {
-        std::println(stderr, "{}\n{}", describe(result.error().native), describe(result.error().fallback));
+        std::println(stderr, "{}\n{}", describe_capture_failure(result.error().native),
+                     describe_capture_failure(result.error().fallback));
         return EXIT_FAILURE;
     }
-    const auto table = render(std::move(*result));
+    const auto table = render_and_warn_on_fallback(std::move(*result));
     try
     {
         output.print(table);

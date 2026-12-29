@@ -179,6 +179,25 @@ TEST(command, distinguishes_missing_module_from_missing_export)
                      "CreateToolhelp32Snapshot failed (Windows error 5)\n");
 }
 
+TEST(command, reports_native_limits)
+{
+    const auto check = [](native_operation operation, const std::string& message) -> void {
+        constexpr auto mismatch = static_cast<std::int32_t>(0xc0000004UL);
+        const auto [status, error, output] =
+            capture_command(std::unexpected(collection_failure{
+                                .native = native_failure{.operation = operation, .status = mismatch},
+                                .fallback = windows_failure{.operation = windows_operation::create_snapshot,
+                                                            .error = ERROR_ACCESS_DENIED}}),
+                            {});
+        EXPECT_NE(status, 0);
+        EXPECT_TRUE(output.empty());
+        EXPECT_EQ(error, message + "\nCreateToolhelp32Snapshot failed (Windows error 5)\n");
+    };
+    check(native_operation::capacity_limit, "NtQuerySystemInformation exceeded 64 MiB (NTSTATUS 0xc0000004)");
+    check(native_operation::retry_exhaustion,
+          "NtQuerySystemInformation exhausted eight attempts (NTSTATUS 0xc0000004)");
+}
+
 TEST(command, reports_failed_capture)
 {
     expect_failure({.operation = windows_operation::create_snapshot, .error = ERROR_ACCESS_DENIED},
@@ -415,9 +434,14 @@ TEST(command, redirects_unicode_to_pipe)
     }
 }
 
+static auto pipe_error() -> std::system_error
+{
+    return {std::make_error_code(std::errc::broken_pipe), "pipe closed"};
+}
+
 [[noreturn]] static void broken_pipe(std::string_view /*table*/)
 {
-    throw std::system_error(std::make_error_code(std::errc::broken_pipe), "pipe closed");
+    throw pipe_error();
 }
 
 static auto unexpected_flush(std::FILE* /*stream*/) -> int
@@ -436,7 +460,7 @@ TEST(command, reports_print_failure_without_flushing)
             capture_command(unicode_snapshot(has_measurements), {.print = &broken_pipe, .flush = &unexpected_flush});
         EXPECT_TRUE(output.empty());
         EXPECT_NE(status, 0);
-        EXPECT_TRUE(error.starts_with(prefix + "print failed: pipe closed"));
+        EXPECT_EQ(error, prefix + "print failed: " + pipe_error().what() + "\n");
     }
 }
 
