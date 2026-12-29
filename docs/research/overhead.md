@@ -56,7 +56,7 @@ The larger value of the two has to meet the target. At 180 seconds and 16 logica
 
 ## Results at 6b8202c
 
-**Every measured target passed. The sleep and resume check is still pending** and needs a person. Only its simulated trial has run.
+**Every measured target passed.** The [sleep and resume check](#sleep-and-resume) ran later, at 10138fc.
 
 Windows x64 26H2 build 26300.10253, Ryzen 7 7800X3D, 16 logical processors, Release, standard user, 339 to 354 processes. Every capture was native. Three things limit these results:
 
@@ -127,3 +127,14 @@ One sample per second for 60 minutes, after a 5-minute warmup, in ten parts of 6
 - **Growth:** the last sample was 92.0 KiB above the first, against a target of at most 5 MiB. The last median was 324 KiB below the first.
 - **Slope:** 112.3 KiB per hour, or 3.19 bytes per capture with a standard error of 1.14. This is below the limit of 16 bytes but positive, at 2.8 standard errors. The error assumes independent samples, so it may be too small. The medians did not rise steadily. One hour cannot rule out slow growth of this size.
 - **Handles:** 66 in every sample.
+
+### Sleep and resume
+
+The check passed at 10138fc on the same machine. A script put it into S3 sleep for 65.9 seconds and woke it with a timer, instead of a person using the Start menu.
+
+| Interval | First observation after the resume | Its CPU Usage and changes | Next observation |
+| --- | ---: | --- | --- |
+| 1 s | 230 ms | None for all 349 processes | 1,018 ms later, with CPU Usage for 348 of 350 |
+| 60 s | 404 ms | None for all 349 processes | Not due during the check |
+
+Modern Standby was not tested, because this machine does not support it.
