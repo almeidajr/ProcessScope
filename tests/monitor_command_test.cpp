@@ -19,6 +19,7 @@
 #include <fcntl.h>
 #include <format>
 #include <locale>
+#include <new>
 #include <ranges>
 #include <span>
 #include <stop_token>
@@ -221,14 +222,23 @@ TEST(monitor_command, stops_with_an_error_when_output_fails)
     expect_output_failure({.flush = &full_disk}, std::format("flush failed (errno {})\n", ENOSPC));
 }
 
-TEST(monitor_command, reports_an_unrecoverable_engine_error)
+static void expect_engine_error(const monitoring_api& api, const std::string& prefix)
 {
     testing::internal::CaptureStderr();
-    const auto status = run_command(monitor, std::stop_source{}, {}, {.capture = [] -> collection_result {
-                                        throw std::system_error{std::make_error_code(std::errc::io_error), "capture"};
-                                    }});
-    EXPECT_TRUE(testing::internal::GetCapturedStderr().starts_with("monitoring stopped: capture"));
+    const auto status = run_command(monitor, std::stop_source{}, {}, api);
+    const auto error = testing::internal::GetCapturedStderr();
+    EXPECT_TRUE(error.starts_with(prefix)) << error;
     EXPECT_NE(status, 0);
+}
+
+TEST(monitor_command, reports_an_unrecoverable_engine_error)
+{
+    expect_engine_error({.capture = [] -> collection_result {
+                            throw std::system_error{std::make_error_code(std::errc::io_error), "capture"};
+                        }},
+                        "monitoring stopped: capture");
+    expect_engine_error({.capture = [] -> collection_result { throw std::bad_alloc{}; }},
+                        "monitoring stopped by an unexpected error\n");
 }
 
 // Joins the CPU cells, six characters each, for processes that used these ticks in one second of one processor.

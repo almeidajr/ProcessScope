@@ -71,21 +71,22 @@ static auto known_processes(const collected_snapshot& snapshot) -> std::vector<k
 // Compares the process with a snapshot sorted by identity, which can repeat a PID that Windows reused while listing.
 static auto change_since(const std::vector<known_process>& snapshot, const known_process& process) -> process_change
 {
+    using enum process_change;
     const auto same_pid =
         std::ranges::equal_range(snapshot, process.info.pid, {}, [](const auto& other) { return other.info.pid; });
     if (same_pid.empty())
     {
-        return process_change::arrival;
+        return arrival;
     }
-    if (!process.creation_time)
+    if (!process.creation_time.has_value())
     {
-        return process_change::unknown_continuity;
+        return unknown_continuity;
     }
     if (std::ranges::binary_search(same_pid, process.creation_time, {}, &known_process::creation_time))
     {
-        return process_change::none;
+        return none;
     }
-    return same_pid.front().creation_time ? process_change::arrival : process_change::unknown_continuity;
+    return same_pid.front().creation_time.has_value() ? arrival : unknown_continuity;
 }
 
 static auto ticks_since(std::optional<std::int64_t> before, std::optional<std::int64_t> now)
@@ -136,14 +137,15 @@ static auto cpu_usage_since(const std::vector<known_process>& snapshot, const kn
 static auto update_baseline(std::optional<std::vector<known_process>>& baseline, const collected_snapshot& snapshot,
                             const std::optional<cpu_interval>& interval) -> process_changes
 {
+    using enum process_change;
     auto current = known_processes(snapshot);
     process_changes changes;
     for (const auto& process : current)
     {
-        const auto change = baseline ? change_since(*baseline, process) : process_change::none;
+        const auto change = baseline ? change_since(*baseline, process) : none;
         changes.rows.push_back(change);
         // PID 0 is the idle time, not a process that uses the processor.
-        const bool can_measure = baseline && interval && change == process_change::none && process.info.pid != 0;
+        const bool can_measure = baseline && interval && change == none && process.info.pid != 0;
         changes.cpu_usage.push_back(can_measure ? cpu_usage_since(*baseline, process, *interval) : std::nullopt);
     }
     std::ranges::sort(current, {}, &identity);
@@ -152,7 +154,7 @@ static auto update_baseline(std::optional<std::vector<known_process>>& baseline,
         for (auto& process : *baseline)
         {
             // With the snapshots swapped, a departure looks like an arrival.
-            if (change_since(current, process) == process_change::arrival)
+            if (change_since(current, process) == arrival)
             {
                 changes.departures.push_back(std::move(process.info));
             }
@@ -181,11 +183,12 @@ static auto problem_in(const collection_result& result) -> std::optional<collect
 static auto notice_for(const std::optional<collection_problem>& previous,
                        const std::optional<collection_problem>& current) -> monitoring_notice
 {
+    using enum monitoring_notice;
     if (current == previous)
     {
-        return monitoring_notice::none;
+        return none;
     }
-    return current ? monitoring_notice::warning : monitoring_notice::recovery;
+    return current ? warning : recovery;
 }
 
 // Windows does not count sleep towards the timeout of a wait, so a long wait has to stop regularly to notice a resume.
@@ -204,17 +207,16 @@ static void wait_for_start_or_resume(const std::stop_token& cancellation, std::c
     }
 }
 
-void run_monitoring(std::chrono::milliseconds interval, const std::stop_token& cancellation,
-                    std::move_only_function<void(monitoring_observation)> consumer, const monitoring_api& api)
+void run_monitoring(const monitoring_session& session, const monitoring_api& api)
 {
-    if (interval < minimum_monitoring_interval)
+    if (session.interval < minimum_monitoring_interval)
     {
         throw std::invalid_argument{"monitoring interval is below the minimum"};
     }
     // Half the clock's range, about 146 years, keeps the schedule from overflowing.
     constexpr auto longest =
         std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::duration::max()) / 2;
-    interval = std::min(interval, longest);
+    const auto interval = std::min(session.interval, longest);
     auto start = api.now();
     auto asleep = api.time_asleep();
     std::optional<std::chrono::steady_clock::time_point> previous;
@@ -222,7 +224,7 @@ void run_monitoring(std::chrono::milliseconds interval, const std::stop_token& c
     std::optional<std::vector<known_process>> baseline;
     std::optional<collection_problem> last_problem;
     std::uint64_t number = 0;
-    while (!cancellation.stop_requested())
+    while (!session.cancellation.stop_requested())
     {
         // This also catches a sleep during the previous capture or delivery, whose data must not remain the baseline.
         if (const auto current = api.time_asleep(); current != asleep)
@@ -236,7 +238,7 @@ void run_monitoring(std::chrono::milliseconds interval, const std::stop_token& c
         const auto completed_at = api.wall_clock();
         const auto processors = api.processor_count();
         const auto elapsed = previous.transform([completed](auto time) { return completed - time; });
-        if (cancellation.stop_requested())
+        if (session.cancellation.stop_requested())
         {
             return;
         }
@@ -259,12 +261,12 @@ void run_monitoring(std::chrono::milliseconds interval, const std::stop_token& c
         const auto notice = notice_for(last_problem, problem);
         last_problem = problem;
         ++number;
-        consumer({.number = number,
-                  .completed_at = completed_at,
-                  .since_previous = elapsed,
-                  .notice = notice,
-                  .result = std::move(result),
-                  .changes = std::move(changes)});
+        session.consumer({.number = number,
+                          .completed_at = completed_at,
+                          .since_previous = elapsed,
+                          .notice = notice,
+                          .result = std::move(result),
+                          .changes = std::move(changes)});
         previous = completed;
         previous_processors = processors;
         start += interval;
@@ -273,6 +275,6 @@ void run_monitoring(std::chrono::milliseconds interval, const std::stop_token& c
         {
             start += interval * (((overrun - std::chrono::steady_clock::duration{1}) / interval) + 1);
         }
-        wait_for_start_or_resume(cancellation, start, asleep, api);
+        wait_for_start_or_resume(session.cancellation, start, asleep, api);
     }
 }

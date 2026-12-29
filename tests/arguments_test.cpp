@@ -37,7 +37,7 @@ TEST(arguments, prints_help_without_capturing)
 TEST(arguments, fails_when_help_cannot_be_flushed)
 {
     scripted_session session;
-    const auto flush = [](std::FILE* /*stream*/) -> int { return EOF; };
+    const auto flush = [](std::FILE* /*stream*/) { return EOF; };
     const auto [status, error, output] = capture_command(help, session, {.flush = flush});
     EXPECT_NE(status, 0);
     EXPECT_TRUE(error.starts_with("flush failed (errno ")) << error;
@@ -77,7 +77,7 @@ TEST(arguments, rejects_unknown_arguments)
     expect_rejected(std::array{"--Monitor"}, R"(Unknown argument "--Monitor".)");
     expect_rejected(std::array{"--monitor", "500"}, R"(Unknown argument "500".)");
     expect_rejected(std::array{"--monitor", "--interval=500"}, R"(Unknown argument "--interval=500".)");
-    expect_rejected(std::array{"\x1b[2J"}, R"(Unknown argument "\u{1b}[2J".)");
+    expect_rejected(std::array{"\x{1b}[2J"}, R"(Unknown argument "\u{1b}[2J".)");
 }
 
 TEST(arguments, rejects_duplicate_options)

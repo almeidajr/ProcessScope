@@ -98,13 +98,12 @@ inline auto run_script(std::span<const attempt> script, std::chrono::millisecond
 {
     auto session = make_session(script);
     session.sleep = sleep;
-    run_monitoring(
-        interval, session.cancellation.get_token(),
-        [&session](monitoring_observation observation) {
-            advance(session, session.script.at(session.observations.size()).delivery);
-            session.observations.push_back(std::move(observation));
-        },
-        scripted_api(session));
+    const auto record = [&session](monitoring_observation observation) {
+        advance(session, session.script.at(session.observations.size()).delivery);
+        session.observations.push_back(std::move(observation));
+    };
+    run_monitoring({.interval = interval, .cancellation = session.cancellation.get_token(), .consumer = record},
+                   scripted_api(session));
     return session;
 }
 
