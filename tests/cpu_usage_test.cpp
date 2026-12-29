@@ -1,4 +1,3 @@
-#include "capture_failure.h"
 #include "collection.h"
 #include "monitoring.h"
 #include "scripted_monitoring.h"
@@ -37,7 +36,7 @@ struct sample
 };
 } // namespace
 
-static auto process(std::uint32_t pid, const sample& values) -> measured_process
+static auto process(std::uint32_t pid, const sample& values) -> process_row
 {
     return {.info = {.pid = pid, .executable = "a"},
             .creation_time = values.creation_time,
@@ -47,7 +46,7 @@ static auto process(std::uint32_t pid, const sample& values) -> measured_process
 
 static auto native(const sample& values) -> attempt
 {
-    measured_snapshot snapshot;
+    collected_snapshot snapshot;
     snapshot.rows.push_back(process(ordinary_pid, values));
     // The delivery keeps the last attempt from ending when the next start is due. The script only stops during a wait.
     return {.result = std::move(snapshot), .capture = values.capture, .delivery = 1ns, .processors = values.processors};
@@ -145,11 +144,11 @@ TEST(cpu_usage, is_unavailable_for_arrivals_and_pid_0_but_not_pid_4)
 {
     const auto idle = [](const sample& values) { return process(0, values); };
     const auto system = [](const sample& values) { return process(4, values); };
-    measured_snapshot before;
+    collected_snapshot before;
     before.rows.push_back(system({}));
     before.rows.push_back(idle({}));
     before.rows.push_back(process(ordinary_pid, {}));
-    measured_snapshot after;
+    collected_snapshot after;
     after.rows.push_back(process(ordinary_pid, {.user = percent, .creation_time = 2}));
     after.rows.push_back(process(1, {.user = percent}));
     after.rows.push_back(idle({.user = percent}));
@@ -163,9 +162,9 @@ TEST(cpu_usage, is_unavailable_for_arrivals_and_pid_0_but_not_pid_4)
 
 TEST(cpu_usage, never_spans_a_fallback_or_failed_attempt)
 {
-    listed_processes listed;
-    listed.push_back({.pid = ordinary_pid, .executable = "a"});
-    const attempt fallback{.result = fallback_snapshot{listed, denied}};
+    collected_snapshot degraded{.rows = {}, .cause = denied};
+    degraded.rows.push_back({.info = {.pid = ordinary_pid, .executable = "a"}});
+    const attempt fallback{.result = degraded};
     const attempt failed{.result = std::unexpected(collection_failure{.native = denied, .fallback = no_snapshot})};
     const auto used = [](std::int64_t user) { return native({.user = user}); };
     const std::array script{used(0), fallback,          used(percent),    used(2 * percent),

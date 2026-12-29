@@ -1,4 +1,3 @@
-#include "capture_failure.h"
 #include "collection.h"
 #include "monitoring.h"
 #include "scripted_monitoring.h"
@@ -15,28 +14,27 @@
 #include <string>
 #include <string_view>
 #include <utility>
-#include <variant>
 
-static auto row(std::uint32_t pid, std::optional<std::int64_t> creation_time, std::string name) -> measured_process
+static auto row(std::uint32_t pid, std::optional<std::int64_t> creation_time, std::string name) -> process_row
 {
     return {.info = {.pid = pid, .executable = std::move(name)}, .creation_time = creation_time};
 }
 
-static auto native(std::initializer_list<measured_process> rows) -> attempt
+static auto native(std::initializer_list<process_row> rows) -> attempt
 {
-    measured_snapshot snapshot;
+    collected_snapshot snapshot;
     snapshot.rows.assign(rows);
     return {.result = std::move(snapshot)};
 }
 
 static auto fallback(std::initializer_list<std::uint32_t> pids) -> attempt
 {
-    listed_processes rows;
+    collected_snapshot snapshot{.rows = {}, .cause = denied};
     for (const auto pid : pids)
     {
-        rows.push_back({.pid = pid, .executable = "listed"});
+        snapshot.rows.push_back({.info = {.pid = pid, .executable = "listed"}});
     }
-    return {.result = fallback_snapshot{std::move(rows), denied}};
+    return {.result = std::move(snapshot)};
 }
 
 static auto failed() -> attempt
@@ -64,20 +62,11 @@ static auto describe(const monitoring_observation& observation) -> std::string
     std::string text;
     if (observation.result)
     {
-        const auto append = [&observation, &text](const auto& rows, auto get_pid) {
-            EXPECT_EQ(rows.size(), observation.changes.rows.size());
-            for (const auto& [row, change] : std::views::zip(rows, observation.changes.rows))
-            {
-                text += std::format("{}{} ", describe(change), get_pid(row));
-            }
-        };
-        if (const auto* measured = std::get_if<measured_snapshot>(&*observation.result))
+        const auto& rows = observation.result->rows;
+        EXPECT_EQ(rows.size(), observation.changes.rows.size());
+        for (const auto& [row, change] : std::views::zip(rows, observation.changes.rows))
         {
-            append(measured->rows, [](const auto& row) { return row.info.pid; });
-        }
-        else
-        {
-            append(std::get<fallback_snapshot>(*observation.result).rows(), [](const auto& row) { return row.pid; });
+            text += std::format("{}{} ", describe(change), row.info.pid);
         }
     }
     else

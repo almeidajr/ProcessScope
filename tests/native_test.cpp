@@ -22,6 +22,16 @@
 #include <span>
 #include <winternl.h>
 
+static auto working_set_of(const process_row& row) -> std::optional<std::uint64_t>
+{
+    return row.memory.transform([](const auto& memory) { return memory.working_set; });
+}
+
+static auto private_bytes_of(const process_row& row) -> std::optional<std::uint64_t>
+{
+    return row.memory.transform([](const auto& memory) { return memory.private_bytes; });
+}
+
 TEST(native_capture, owns_exact_counters_and_names_after_source_is_cleared)
 {
     std::array<test_record, 2> source{};
@@ -34,8 +44,8 @@ TEST(native_capture, owns_exact_counters_and_names_after_source_is_cleared)
     ASSERT_TRUE(result);
     source = {};
     ASSERT_EQ(result->size(), 2U);
-    EXPECT_EQ(result->front().memory.working_set, UINT64_MAX);
-    EXPECT_EQ(result->front().memory.private_bytes, 1U);
+    EXPECT_EQ(working_set_of(result->front()), UINT64_MAX);
+    EXPECT_EQ(private_bytes_of(result->front()), 1U);
     EXPECT_EQ(process_table(*result),
               "       PID  Working Set (MiB)  Private Bytes (MiB)  Executable\n"
               "         0               0.00                 0.00  [System Process]\n"
@@ -60,11 +70,11 @@ TEST(native_capture, reads_each_creation_time_and_withholds_only_invalid_ones)
     source = {};
     constexpr std::array<std::optional<std::int64_t>, raw.size()> expected{INT64_MAX, std::nullopt, 1, std::nullopt,
                                                                            std::nullopt};
-    EXPECT_TRUE(std::ranges::equal(*result, expected, {}, &measured_process::creation_time, std::identity{}));
+    EXPECT_TRUE(std::ranges::equal(*result, expected, {}, &process_row::creation_time, std::identity{}));
     for (const auto& row : *result)
     {
         EXPECT_EQ(row.info.executable, "same.exe");
-        EXPECT_EQ(row.memory.working_set, 1U);
+        EXPECT_EQ(working_set_of(row), 1U);
     }
 }
 
@@ -94,11 +104,10 @@ TEST(native_capture, reads_cpu_times_and_withholds_only_negative_ones)
     using times = std::array<std::optional<std::int64_t>, 3>;
     constexpr times user{INT64_MAX, std::nullopt, 3};
     constexpr times kernel{0, 2, std::nullopt};
-    EXPECT_TRUE(std::ranges::equal(*result, user, {}, &measured_process::user_time, std::identity{}));
-    EXPECT_TRUE(std::ranges::equal(*result, kernel, {}, &measured_process::kernel_time, std::identity{}));
+    EXPECT_TRUE(std::ranges::equal(*result, user, {}, &process_row::user_time, std::identity{}));
+    EXPECT_TRUE(std::ranges::equal(*result, kernel, {}, &process_row::kernel_time, std::identity{}));
     EXPECT_TRUE(std::ranges::all_of(
-        *result, [](const auto& row) { return row.creation_time == 1 && row.memory.working_set == 1; },
-        std::identity{}));
+        *result, [](const auto& row) { return row.creation_time == 1 && working_set_of(row) == 1; }, std::identity{}));
 }
 
 static void expect_invalid(std::span<const std::byte> buffer, std::size_t used, validation_error reason)
@@ -241,10 +250,10 @@ TEST(collection, keeps_original_counters_after_exit_and_same_name_pid_reuse)
     EXPECT_EQ(script().attempts, 1U);
     const auto replacement = collection_detail::collect_processes(api);
     ASSERT_TRUE(original && replacement);
-    EXPECT_TRUE(process_table(std::get<measured_snapshot>(*replacement).rows)
-                    .ends_with("         2               0.00                <0.01  brief.exe\n"));
-    EXPECT_TRUE(process_table(std::get<measured_snapshot>(*original).rows)
-                    .ends_with("         2              <0.01                 0.00  brief.exe\n"));
+    EXPECT_TRUE(
+        process_table(replacement->rows).ends_with("         2               0.00                <0.01  brief.exe\n"));
+    EXPECT_TRUE(
+        process_table(original->rows).ends_with("         2              <0.01                 0.00  brief.exe\n"));
     EXPECT_EQ(script().attempts, 2U);
     EXPECT_EQ(script().fallbacks, 0U);
 }
@@ -256,12 +265,12 @@ TEST(collection, accepts_only_last_membership_at_attempt_and_buffer_limits)
     ASSERT_TRUE(result);
     EXPECT_EQ(script().attempts, max_attempts);
     EXPECT_EQ(script().fallbacks, 0U);
-    const auto& rows = std::get<measured_snapshot>(*result).rows;
+    const auto& rows = result->rows;
     ASSERT_EQ(rows.size(), 1U);
     EXPECT_EQ(rows.front().info.pid, max_attempts);
     EXPECT_TRUE(rows.front().info.executable.empty());
-    EXPECT_EQ(rows.front().memory.working_set, UINT64_MAX);
-    EXPECT_EQ(rows.front().memory.private_bytes, 1U);
+    EXPECT_EQ(working_set_of(rows.front()), UINT64_MAX);
+    EXPECT_EQ(private_bytes_of(rows.front()), 1U);
 }
 
 static void expect_snapshot_denied(const capture_failure& failure)

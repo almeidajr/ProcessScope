@@ -2,7 +2,6 @@
 #include "collection.h"
 #include "monitoring.h"
 #include "scripted_monitoring.h"
-#include "snapshot.h"
 #include <gtest/gtest.h>
 
 #include <chrono>
@@ -18,7 +17,7 @@ static auto failed(capture_failure native, capture_failure fallback) -> collecti
 
 static auto degraded(capture_failure native) -> collection_result
 {
-    return fallback_snapshot{listed_processes{}, native};
+    return collected_snapshot{.rows = {}, .cause = native};
 }
 
 using step = std::pair<collection_result, monitoring_notice>;
@@ -48,17 +47,17 @@ TEST(monitoring_notice, warns_once_per_problem_and_announces_recovery_once)
     expect_notices({{failed(denied, no_snapshot), warning},
                     {failed(denied, no_snapshot), none},
                     {degraded(denied), warning},
-                    {measured_snapshot{}, recovery},
-                    {measured_snapshot{}, none}});
+                    {collected_snapshot{}, recovery},
+                    {collected_snapshot{}, none}});
 }
 
 TEST(monitoring_notice, warns_again_when_a_problem_returns_after_recovery)
 {
     using enum monitoring_notice;
-    expect_notices({{measured_snapshot{}, none},
+    expect_notices({{collected_snapshot{}, none},
                     {degraded(denied), warning},
                     {degraded(denied), none},
-                    {measured_snapshot{}, recovery},
+                    {collected_snapshot{}, recovery},
                     {degraded(denied), warning}});
 }
 

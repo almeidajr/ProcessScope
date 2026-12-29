@@ -28,7 +28,6 @@
 #include <system_error>
 #include <thread>
 #include <utility>
-#include <variant>
 #include <vector>
 #include <wil/resource.h>
 #include <wil/stl.h>
@@ -172,24 +171,24 @@ auto read_reference(HANDLE process) -> reference_reading
 
 struct observed_process
 {
-    const measured_process& row;
+    const process_row& row;
     process_change change;
     std::optional<double> cpu_usage;
 };
 
 auto find_process(const monitoring_observation& observation, std::uint32_t pid) -> std::optional<observed_process>
 {
-    const auto* measured = observation.result ? std::get_if<measured_snapshot>(&*observation.result) : nullptr;
-    if (measured == nullptr)
+    if (!observation.result)
     {
         return std::nullopt;
     }
-    const auto row = std::ranges::find(measured->rows, pid, [](const auto& other) { return other.info.pid; });
-    if (row == measured->rows.end())
+    const auto& rows = observation.result->rows;
+    const auto row = std::ranges::find(rows, pid, [](const auto& other) { return other.info.pid; });
+    if (row == rows.end())
     {
         return std::nullopt;
     }
-    const auto index = static_cast<std::size_t>(row - measured->rows.begin());
+    const auto index = static_cast<std::size_t>(row - rows.begin());
     return observed_process{.row = *row,
                             .change = observation.changes.rows.at(index),
                             .cpu_usage = observation.changes.cpu_usage.at(index)};
@@ -257,7 +256,7 @@ class usage_recorder
     {
         if (!process)
         {
-            return "no measured row";
+            return "no row";
         }
         if (!previous)
         {
@@ -297,7 +296,7 @@ auto check_recorder() -> bool
     api.capture = [&captures, &user_times]() -> collection_result {
         const auto user_time = user_times.at(captures);
         ++captures;
-        return measured_snapshot{
+        return collected_snapshot{
             .rows = {{.info = {.pid = 4}, .creation_time = 1, .user_time = user_time, .kernel_time = 0}}};
     };
     std::chrono::steady_clock::time_point now;
@@ -367,12 +366,17 @@ void compare(child_check& check, const monitoring_observation& observation, std:
     if (before.working_set == after.working_set && before.private_bytes == after.private_bytes)
     {
         ++check.stable_pairs;
-        if (row.memory.working_set != before.working_set || row.memory.private_bytes != before.private_bytes)
+        if (!row.memory)
+        {
+            ++check.memory_mismatches;
+            std::println("DISCREPANCY observation {} {}: no memory measurements", observation.number, role);
+        }
+        else if (row.memory->working_set != before.working_set || row.memory->private_bytes != before.private_bytes)
         {
             ++check.memory_mismatches;
             std::println("DISCREPANCY observation {} {}: Working Set {} not {}, Private Bytes {} not {}",
-                         observation.number, role, row.memory.working_set, before.working_set, row.memory.private_bytes,
-                         before.private_bytes);
+                         observation.number, role, row.memory->working_set, before.working_set,
+                         row.memory->private_bytes, before.private_bytes);
         }
     }
 }

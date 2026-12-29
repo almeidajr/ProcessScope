@@ -40,7 +40,6 @@
 #include <tlhelp32.h>
 #include <type_traits>
 #include <utility>
-#include <variant>
 #include <vector>
 #include <wil/resource.h>
 #include <wil/stl.h>
@@ -79,15 +78,14 @@ struct population
 
     void add(const collection_result& result)
     {
-        const auto* measured = result ? std::get_if<measured_snapshot>(&*result) : nullptr;
-        if (measured == nullptr)
+        if (!result || result->cause)
         {
             ++unsuccessful;
             return;
         }
         ++captures;
-        fewest = std::min(fewest, measured->rows.size());
-        most = std::max(most, measured->rows.size());
+        fewest = std::min(fewest, result->rows.size());
+        most = std::max(most, result->rows.size());
     }
 
     [[nodiscard]] auto report() const -> bool
@@ -350,10 +348,10 @@ struct interruption_summary
             ++failed;
             last_cause = observation.result.error().native;
         }
-        else if (const auto* fallback = std::get_if<fallback_snapshot>(&*observation.result))
+        else if (observation.result->cause)
         {
             ++degraded;
-            last_cause = fallback->native();
+            last_cause = observation.result->cause;
         }
     }
 };
@@ -674,8 +672,7 @@ auto check_sustained(std::chrono::seconds warmup, std::chrono::seconds duration)
         }
         auto result = collect_processes();
         processes.add(result);
-        const auto* measured = result ? std::get_if<measured_snapshot>(&*result) : nullptr;
-        process_count = measured != nullptr ? measured->rows.size() : 0;
+        process_count = result ? result->rows.size() : 0;
         return result;
     };
     constexpr std::array arguments{"--monitor", "--interval", "100"};
@@ -702,17 +699,17 @@ auto marker_step(std::uint64_t capture) -> std::int64_t
 
 auto is_compared_with_preceding_capture(const monitoring_observation& observation) -> bool
 {
-    const auto* measured = observation.result ? std::get_if<measured_snapshot>(&*observation.result) : nullptr;
-    if (measured == nullptr || !observation.since_previous)
+    if (!observation.result || !observation.since_previous)
     {
         return false;
     }
-    const auto marker = std::ranges::find(measured->rows, marker_pid, [](const auto& row) { return row.info.pid; });
-    if (marker == measured->rows.end())
+    const auto& rows = observation.result->rows;
+    const auto marker = std::ranges::find(rows, marker_pid, [](const auto& row) { return row.info.pid; });
+    if (marker == rows.end())
     {
         return false;
     }
-    const auto usage = observation.changes.cpu_usage.at(static_cast<std::size_t>(marker - measured->rows.begin()));
+    const auto usage = observation.changes.cpu_usage.at(static_cast<std::size_t>(marker - rows.begin()));
     const auto available = seconds{*observation.since_previous}.count() * active_processor_count().value();
     const auto expected = 100 * static_cast<double>(marker_step(observation.number)) / 1e7 / available;
     return usage.has_value() && std::abs(*usage - expected) < 1e-9;
@@ -736,8 +733,7 @@ class interrupted_capture
         ++captures;
         busy += marker_step(captures);
         auto result = collect_processes();
-        auto* measured = result ? std::get_if<measured_snapshot>(&*result) : nullptr;
-        if (measured == nullptr)
+        if (!result || result->cause)
         {
             return result;
         }
@@ -753,17 +749,17 @@ class interrupted_capture
         if (is_interrupting && elapsed >= stall / 2 && elapsed < stall * 2 / 3)
         {
             ++degraded;
-            listed_processes rows;
-            for (auto& row : measured->rows)
+            for (auto& row : result->rows)
             {
-                rows.push_back(std::move(row.info));
+                row = {.info = std::move(row.info)};
             }
-            return fallback_snapshot{std::move(rows), cause};
+            result->cause = cause;
+            return result;
         }
-        measured->rows.push_back({.info = {.pid = marker_pid, .executable = "marker"},
-                                  .creation_time = 1,
-                                  .user_time = busy,
-                                  .kernel_time = 0});
+        result->rows.push_back({.info = {.pid = marker_pid, .executable = "marker"},
+                                .creation_time = 1,
+                                .user_time = busy,
+                                .kernel_time = 0});
         return result;
     }
 
@@ -906,7 +902,6 @@ struct logged_observation
 
 auto log_entry(const monitoring_observation& observation, steady::duration asleep) -> logged_observation
 {
-    const auto* measured = observation.result ? std::get_if<measured_snapshot>(&*observation.result) : nullptr;
     const auto& changes = observation.changes;
     const auto changed_rows =
         std::ranges::count_if(changes.rows, [](auto change) { return change != process_change::none; });
@@ -916,7 +911,7 @@ auto log_entry(const monitoring_observation& observation, steady::duration aslee
             .awake = time_awake(),
             .asleep = asleep,
             .since_previous = observation.since_previous,
-            .is_successful = measured != nullptr,
+            .is_successful = observation.result && !observation.result->cause,
             .processes = changes.rows.size(),
             .with_cpu_usage = static_cast<std::size_t>(measured_rows),
             .changes = static_cast<std::size_t>(changed_rows) + changes.departures.size()};

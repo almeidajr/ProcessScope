@@ -20,7 +20,7 @@ static constexpr auto second = 1000ms;
 // A different PID makes any comparison with another snapshot report a departure.
 static auto process(std::uint32_t pid) -> collection_result
 {
-    measured_snapshot snapshot;
+    collected_snapshot snapshot;
     snapshot.rows.push_back({.info = {.pid = pid, .executable = "process"}, .creation_time = 1});
     return snapshot;
 }
@@ -69,7 +69,7 @@ TEST(sleep_resume, starts_a_new_baseline_and_schedule_after_a_sleep_during_deliv
 
 static auto process_after(std::int64_t user_time) -> collection_result
 {
-    measured_snapshot snapshot;
+    collected_snapshot snapshot;
     snapshot.rows.push_back(
         {.info = {.pid = 1, .executable = "process"}, .creation_time = 1, .user_time = user_time, .kernel_time = 0});
     return snapshot;

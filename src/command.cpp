@@ -17,18 +17,6 @@
 #include <string_view>
 #include <system_error>
 #include <utility>
-#include <variant>
-
-static auto render_and_warn_on_fallback(collected_snapshot snapshot) -> std::string
-{
-    if (auto* measured = std::get_if<measured_snapshot>(&snapshot))
-    {
-        return process_table(std::move(measured->rows));
-    }
-    auto& fallback = std::get<fallback_snapshot>(snapshot);
-    std::println(stderr, "{}", fallback_warning(fallback.native()));
-    return process_table(std::move(fallback).rows());
-}
 
 static auto write_output(std::string_view text, command_output output) -> bool
 {
@@ -58,7 +46,11 @@ auto run_command(collection_result result, command_output output) -> int
                      describe_capture_failure(result.error().fallback));
         return EXIT_FAILURE;
     }
-    return write_output(render_and_warn_on_fallback(std::move(*result)), output) ? EXIT_SUCCESS : EXIT_FAILURE;
+    if (result->cause)
+    {
+        std::println(stderr, "{}", fallback_warning(*result->cause));
+    }
+    return write_output(process_table(std::move(result->rows)), output) ? EXIT_SUCCESS : EXIT_FAILURE;
 }
 
 static auto header_line(const monitoring_observation& observation, std::string_view outcome) -> std::string
@@ -81,9 +73,14 @@ static void print_notice(const monitoring_observation& observation)
     case none:
         return;
     case warning:
-        std::println(stderr, "{}",
-                     observation.result ? fallback_warning(std::get<fallback_snapshot>(*observation.result).native())
-                                        : collection_warning(observation.result.error()));
+        if (!observation.result)
+        {
+            std::println(stderr, "{}", collection_warning(observation.result.error()));
+        }
+        else if (observation.result->cause)
+        {
+            std::println(stderr, "{}", fallback_warning(*observation.result->cause));
+        }
         return;
     case recovery:
         std::println(stderr, "Native collection recovered.");
@@ -91,19 +88,14 @@ static void print_notice(const monitoring_observation& observation)
     }
 }
 
-static auto render(monitoring_observation observation) -> std::string
+static auto render(const monitoring_observation& observation) -> std::string
 {
     if (!observation.result)
     {
         return header_line(observation, "Failed");
     }
-    if (auto* measured = std::get_if<measured_snapshot>(&*observation.result))
-    {
-        return header_line(observation, "Successful") +
-               monitoring_table(std::move(measured->rows), observation.changes);
-    }
-    auto& fallback = std::get<fallback_snapshot>(*observation.result);
-    return header_line(observation, "Degraded") + monitoring_table(std::move(fallback).rows(), observation.changes);
+    return header_line(observation, observation.result->cause ? "Degraded" : "Successful") +
+           monitoring_table(observation.result->rows, observation.changes);
 }
 
 static auto run_monitor(std::chrono::milliseconds interval, std::stop_source& cancellation, command_output output,
@@ -112,9 +104,9 @@ try
 {
     const auto ctrl_c = cancel_on_ctrl_c(cancellation);
     int status = EXIT_SUCCESS;
-    const auto print = [&status, &cancellation, output](monitoring_observation observation) {
+    const auto print = [&status, &cancellation, output](const monitoring_observation& observation) {
         print_notice(observation);
-        if (!write_output(render(std::move(observation)), output))
+        if (!write_output(render(observation), output))
         {
             status = EXIT_FAILURE;
             cancellation.request_stop();

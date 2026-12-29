@@ -66,14 +66,13 @@ TEST(monitoring, accepts_the_minimum_interval)
 
 TEST(monitoring, delivers_every_outcome_and_retries_at_the_next_start)
 {
-    listed_processes listed;
-    listed.push_back({.pid = 4, .executable = "System"});
-    measured_snapshot measured;
+    collected_snapshot listed{.rows = {}, .cause = denied};
+    listed.rows.push_back({.info = {.pid = 4, .executable = "System"}});
+    collected_snapshot measured;
     measured.rows.push_back(
-        {.info = {.pid = 4, .executable = "System"}, .memory = {.working_set = 1, .private_bytes = 2}});
+        {.info = {.pid = 4, .executable = "System"}, .memory = process_memory{.working_set = 1, .private_bytes = 2}});
     const attempt failed{.result = std::unexpected(collection_failure{.native = denied, .fallback = no_snapshot})};
-    const std::array script{failed, attempt{.result = fallback_snapshot{listed, denied}}, attempt{.result = measured},
-                            failed};
+    const std::array script{failed, attempt{.result = listed}, attempt{.result = measured}, failed};
     const auto session = run_script(script, second);
     EXPECT_EQ(session.capture_starts, vector_of({0ms, 1000ms, 2000ms, 3000ms}));
     ASSERT_EQ(session.observations.size(), 4U);
@@ -81,11 +80,13 @@ TEST(monitoring, delivers_every_outcome_and_retries_at_the_next_start)
     ASSERT_FALSE(first);
     EXPECT_EQ(std::get<native_failure>(first.error().native).status, denied.status);
     EXPECT_EQ(std::get<windows_failure>(first.error().fallback).error, no_snapshot.error);
-    const auto& degraded = std::get<fallback_snapshot>(session.observations.at(1).result.value());
-    EXPECT_EQ(degraded.rows().at(0).executable, "System");
-    EXPECT_EQ(std::get<native_failure>(degraded.native()).status, denied.status);
-    const auto& successful = std::get<measured_snapshot>(session.observations.at(2).result.value());
-    EXPECT_EQ(successful.rows.at(0).memory.private_bytes, 2U);
+    const auto& degraded = session.observations.at(1).result.value();
+    EXPECT_EQ(degraded.rows.at(0).info.executable, "System");
+    EXPECT_EQ(degraded.cause, capture_failure{denied});
+    const auto& successful = session.observations.at(2).result.value();
+    const auto private_bytes =
+        successful.rows.at(0).memory.transform([](const auto& memory) { return memory.private_bytes; });
+    EXPECT_EQ(private_bytes, 2U);
     EXPECT_FALSE(session.observations.at(3).result);
     EXPECT_EQ(session.observations.at(3).number, 4U);
     EXPECT_EQ(session.observations.at(3).since_previous, 1000ms);
@@ -110,7 +111,7 @@ static void idle()
 
 static auto empty_capture() -> collection_result
 {
-    return measured_snapshot{};
+    return collected_snapshot{};
 }
 
 TEST(monitoring, captures_nothing_when_already_cancelled)

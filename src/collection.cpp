@@ -45,7 +45,7 @@ static auto make_process_info(std::uint32_t pid, std::wstring_view name) -> std:
     return process_info{.pid = pid, .executable = std::move(text)};
 }
 
-static auto collect_fallback(tool_help api) -> std::expected<listed_processes, capture_failure>
+static auto collect_fallback(tool_help api) -> std::expected<process_rows, capture_failure>
 {
     const wil::unique_tool_help_snapshot snapshot{api.capture(TH32CS_SNAPPROCESS, 0)};
     if (!snapshot)
@@ -59,15 +59,15 @@ static auto collect_fallback(tool_help api) -> std::expected<listed_processes, c
     {
         return std::unexpected(windows_failure{.operation = windows_operation::first_entry, .error = GetLastError()});
     }
-    listed_processes rows;
+    process_rows rows;
     for (;;)
     {
-        auto row = make_process_info(entry.th32ProcessID, std::data(entry.szExeFile));
-        if (!row)
+        auto info = make_process_info(entry.th32ProcessID, std::data(entry.szExeFile));
+        if (!info)
         {
-            return std::unexpected(row.error());
+            return std::unexpected(info.error());
         }
-        rows.push_back(std::move(*row));
+        rows.push_back({.info = std::move(*info)});
         if (api.next(snapshot.get(), &entry) == FALSE)
         {
             break;
@@ -85,7 +85,7 @@ auto resolve_query(HMODULE ntdll) -> native_query
     return GetProcAddressByFunctionDeclaration(ntdll, NtQuerySystemInformation);
 }
 
-static auto collect_native(const collection_api& api) -> std::expected<measured_processes, capture_failure>
+static auto collect_native(const collection_api& api) -> std::expected<process_rows, capture_failure>
 {
     auto* const ntdll = api.get_module(L"ntdll.dll");
     if (ntdll == nullptr)
@@ -132,7 +132,7 @@ auto collect_processes(const collection_api& api) -> collection_result
     auto native = collect_native(api);
     if (native)
     {
-        return measured_snapshot{.rows = std::move(*native)};
+        return collected_snapshot{.rows = std::move(*native)};
     }
     const auto& failure = native.error();
     auto fallback = collect_fallback(api.fallback);
@@ -140,7 +140,7 @@ auto collect_processes(const collection_api& api) -> collection_result
     {
         return std::unexpected(collection_failure{.native = failure, .fallback = fallback.error()});
     }
-    return fallback_snapshot{std::move(*fallback), failure};
+    return collected_snapshot{.rows = std::move(*fallback), .cause = failure};
 }
 
 static auto is_valid_name(UNICODE_STRING name, std::span<const std::byte> storage) -> bool
@@ -176,13 +176,13 @@ static auto at_least(std::int64_t minimum, std::int64_t value) -> std::optional<
 }
 
 auto interpret_processes(std::span<const std::byte> buffer, std::size_t used)
-    -> std::expected<measured_processes, capture_failure>
+    -> std::expected<process_rows, capture_failure>
 {
     if (used == 0 || used > buffer.size())
     {
         return std::unexpected(validation_error::invalid_result_length);
     }
-    measured_processes rows;
+    process_rows rows;
     auto remaining = buffer.first(used);
     for (;;)
     {
@@ -221,11 +221,12 @@ auto interpret_processes(std::span<const std::byte> buffer, std::size_t used)
             return std::unexpected(info.error());
         }
         const auto times = std::bit_cast<reserved_fields>(record.Reserved1);
-        rows.push_back({.info = std::move(*info),
-                        .memory = {.working_set = record.WorkingSetSize, .private_bytes = record.PrivatePageCount},
-                        .creation_time = at_least(1, times.creation_time),
-                        .user_time = at_least(0, times.user_time),
-                        .kernel_time = at_least(0, times.kernel_time)});
+        rows.push_back(
+            {.info = std::move(*info),
+             .memory = process_memory{.working_set = record.WorkingSetSize, .private_bytes = record.PrivatePageCount},
+             .creation_time = at_least(1, times.creation_time),
+             .user_time = at_least(0, times.user_time),
+             .kernel_time = at_least(0, times.kernel_time)});
         if (record.NextEntryOffset == 0)
         {
             return rows;
