@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -14,6 +15,8 @@
 #include <iterator>
 #include <memory>
 #include <optional>
+#include <ratio>
+#include <realtimeapiset.h>
 #include <span>
 #include <string>
 #include <string_view>
@@ -240,4 +243,29 @@ auto collect_processes() -> collection_result
 auto active_processor_count() -> std::uint32_t
 {
     return GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
+}
+
+static auto awake_ticks() -> ULONGLONG
+{
+    ULONGLONG ticks = 0;
+    // Fails only for a null pointer.
+    QueryUnbiasedInterruptTime(&ticks);
+    return ticks;
+}
+
+auto time_asleep() -> std::chrono::steady_clock::duration
+{
+    using interrupt_ticks = std::chrono::duration<std::int64_t, std::ratio_multiply<std::hecto, std::nano>>;
+    while (true)
+    {
+        const auto awake = awake_ticks();
+        ULONGLONG total = 0;
+        QueryInterruptTime(&total);
+        // Both clocks advance on the same timer tick. Retry when one falls between the reads, so that a delay is not
+        // mistaken for sleep.
+        if (awake_ticks() == awake)
+        {
+            return interrupt_ticks{static_cast<std::int64_t>(total - awake)};
+        }
+    }
 }

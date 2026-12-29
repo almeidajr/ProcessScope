@@ -31,5 +31,4 @@ inline constexpr std::string_view usage_text =
     "  --interval <milliseconds>  Set the monitoring interval, at least 100. The default is 1000.\n"
     "  --help                     Print this help.\n";
 
-// Takes the arguments without the program name. Returns a description of the first problem if they are invalid.
 auto parse_arguments(std::span<const char* const> arguments) -> std::expected<command_options, std::string>;

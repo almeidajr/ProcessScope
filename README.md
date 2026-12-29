@@ -65,7 +65,7 @@ The CPU column shows CPU Usage: the time a process spent running in user and ker
 - `<0.1%` means a positive value below 0.1%. Other values are rounded to one decimal with ties up.
 - `N/A` means that there is no trustworthy value. CPU Usage needs the same process with valid times in two consecutive observations without a sleep between them, so the first table, the first table after the computer resumes from sleep and the rows marked `+`, `−` or `?` have none. The next observation can show a value again.
 
-CPU Usage is also `N/A` for PID 0, which stands for idle time, and when the processor count changed, a recorded time went backwards or the result is above 101%. Results from 100% to 101% show as `100.0%`, because the times and the clock are not read at exactly the same moment.
+CPU Usage is also `N/A` for PID 0, which stands for idle time, and when the processor count changed, a recorded time went backwards or the result is too high to be explained by timing. Windows counts processor time in steps of 15.625 ms, so a result can include one step too many for each processor. ProcessScope accepts up to that much above 100%, or up to 101% if that is more, and shows it as `100.0%`. The limit is about 101.6% for one second between observations and 115.6% for 100 ms.
 
 The numbers can differ from Task Manager, whose exact formula is not documented and whose samples cover different moments.
 

@@ -94,7 +94,6 @@ TEST(monitoring, delivers_every_outcome_and_retries_at_the_next_start)
     EXPECT_EQ(session.observations.at(3).since_previous, 1000ms);
 }
 
-// Runs with the production clocks and wait, counts deliveries and calls the action during each one.
 static auto count_deliveries(const std::stop_source& cancellation, milliseconds interval, const monitoring_api& api,
                              const auto& action) -> int
 {

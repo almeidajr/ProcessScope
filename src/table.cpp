@@ -72,7 +72,6 @@ static auto percentage(std::optional<double> value) -> std::string
 // Even UINT64_MAX rounds to 17 characters, so these headings cover every value.
 static constexpr std::string_view memory_headings = "Working Set (MiB)  Private Bytes (MiB)  ";
 
-// The CPU column is empty in tables without one.
 static void append_row(std::string& table, const process_info& info, const process_memory* memory,
                        std::string_view cpu_column)
 {

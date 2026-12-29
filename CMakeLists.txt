@@ -20,7 +20,6 @@ add_library(snapshot STATIC
     src/diagnostics.cpp
     src/arguments.cpp
     src/ctrl_c.cpp
-    src/sleep_time.cpp
 )
 add_executable(ProcessScope src/main.cpp)
 target_link_libraries(ProcessScope PRIVATE snapshot)

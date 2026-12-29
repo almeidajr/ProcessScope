@@ -62,7 +62,6 @@ static auto describe(process_change change) -> std::string
     return "invalid";
 }
 
-// Lists the changes as marked PIDs in snapshot order, then each departure with its name.
 static auto describe(const monitoring_observation& observation) -> std::string
 {
     std::string text;

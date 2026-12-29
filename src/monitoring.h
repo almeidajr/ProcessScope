@@ -1,6 +1,5 @@
 #pragma once
 #include "collection.h"
-#include "sleep_time.h"
 #include "snapshot.h"
 #include <chrono>
 #include <cstdint>
@@ -8,7 +7,6 @@
 #include <optional>
 #include <stop_token>
 
-// Tells the consumer when the problem behind a degraded or failed attempt is new, changed or over.
 enum class monitoring_notice : std::uint8_t
 {
     none,
@@ -19,7 +17,6 @@ enum class monitoring_notice : std::uint8_t
 struct monitoring_observation
 {
     std::uint64_t number;
-    // Both times are read when the capture completes, close to when Windows supplied the counters.
     std::chrono::system_clock::time_point completed_at;
     std::optional<std::chrono::steady_clock::duration> since_previous;
     monitoring_notice notice;
@@ -28,7 +25,6 @@ struct monitoring_observation
     process_changes changes;
 };
 
-// Returns at the given time, or immediately once cancellation is requested.
 void wait_for_start(const std::stop_token& cancellation, std::chrono::steady_clock::time_point start);
 
 struct monitoring_api

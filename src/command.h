@@ -24,6 +24,5 @@ struct command_output
 
 auto run_command(collection_result result, command_output output) -> int;
 
-// Runs the command that the arguments, without the program name, select.
 auto run_command(std::span<const char* const> arguments, std::stop_source cancellation, command_output output,
                  const monitoring_api& api) -> int;

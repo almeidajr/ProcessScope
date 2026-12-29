@@ -20,7 +20,6 @@ static auto parse_interval(std::string_view text) -> std::expected<std::chrono::
     }
     constexpr int decimal = 10;
     std::chrono::milliseconds::rep count{};
-    // Only overflow can fail once every character is a digit.
     if (std::from_chars(std::to_address(text.begin()), std::to_address(text.end()), count, decimal).ec != std::errc{})
     {
         return std::unexpected(std::format("--interval {} is too large.", text));
