@@ -4,7 +4,6 @@
 
 #include <array>
 #include <chrono>
-#include <cstdio>
 #include <format>
 #include <span>
 #include <string_view>
@@ -37,8 +36,7 @@ TEST(arguments, prints_help_without_capturing)
 TEST(arguments, fails_when_help_cannot_be_flushed)
 {
     scripted_session session;
-    const auto flush = [](std::FILE* /*stream*/) { return EOF; };
-    const auto [status, error, output] = capture_command(help, session, {.flush = flush});
+    const auto [status, error, output] = capture_command(help, session, output_failure::flush);
     EXPECT_NE(status, 0);
     EXPECT_TRUE(error.starts_with("flush failed (errno ")) << error;
 }
