@@ -7,12 +7,21 @@
 #include <optional>
 #include <stop_token>
 
+// Tells the consumer when the problem behind a degraded or failed attempt is new, changed or over.
+enum class monitoring_notice : std::uint8_t
+{
+    none,
+    warning,
+    recovery
+};
+
 struct monitoring_observation
 {
     std::uint64_t number;
     // Both times are read when the capture completes, close to when Windows supplied the counters.
     std::chrono::system_clock::time_point completed_at;
     std::optional<std::chrono::steady_clock::duration> since_previous;
+    monitoring_notice notice;
     collection_result result;
     // Empty when the attempt failed.
     process_changes changes;

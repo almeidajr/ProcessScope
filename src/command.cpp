@@ -75,11 +75,27 @@ static auto header_line(const monitoring_observation& observation, std::string_v
     return std::format("Observation {} | {:%T} | {} | {}\n", observation.number, local, elapsed, outcome);
 }
 
-static auto render_and_warn(monitoring_observation observation) -> std::string
+static void print_notice(const monitoring_observation& observation)
+{
+    switch (observation.notice)
+    {
+    case monitoring_notice::none:
+        return;
+    case monitoring_notice::warning:
+        std::println(stderr, "{}",
+                     observation.result ? fallback_warning(std::get<fallback_snapshot>(*observation.result).native())
+                                        : collection_warning(observation.result.error()));
+        return;
+    case monitoring_notice::recovery:
+        std::println(stderr, "Native collection recovered.");
+        return;
+    }
+}
+
+static auto render(monitoring_observation observation) -> std::string
 {
     if (!observation.result)
     {
-        std::println(stderr, "{}", collection_warning(observation.result.error()));
         return header_line(observation, "Failed");
     }
     if (auto* measured = std::get_if<measured_snapshot>(&*observation.result))
@@ -88,7 +104,6 @@ static auto render_and_warn(monitoring_observation observation) -> std::string
                monitoring_table(std::move(measured->rows), observation.changes);
     }
     auto& fallback = std::get<fallback_snapshot>(*observation.result);
-    std::println(stderr, "{}", fallback_warning(fallback.native()));
     return header_line(observation, "Degraded") + monitoring_table(std::move(fallback).rows(), observation.changes);
 }
 
@@ -99,7 +114,8 @@ try
     const auto ctrl_c = cancel_on_ctrl_c(cancellation);
     int status = EXIT_SUCCESS;
     const auto print = [&](monitoring_observation observation) -> void {
-        if (!write_output(render_and_warn(std::move(observation)), output))
+        print_notice(observation);
+        if (!write_output(render(std::move(observation)), output))
         {
             status = EXIT_FAILURE;
             cancellation.request_stop();
@@ -117,16 +133,20 @@ catch (const std::exception& failure)
 auto run_command(std::span<const char* const> arguments, std::stop_source cancellation, command_output output,
                  const monitoring_api& api) -> int
 {
-    const auto mode = parse_arguments(arguments);
-    if (!mode)
+    const auto options = parse_arguments(arguments);
+    if (!options)
     {
-        std::println(stderr, "Unrecognized arguments.\n{}", usage_text);
+        std::print(stderr, "{}\n{}", options.error(), usage_text);
         return EXIT_FAILURE;
     }
-    if (*mode == command_mode::snapshot)
+    switch (options->mode)
     {
+    case command_mode::snapshot:
         return run_command(api.capture(), output);
+    case command_mode::monitor:
+        return run_monitor(options->interval, cancellation, output, api);
+    case command_mode::help:
+        return write_output(usage_text, output) ? EXIT_SUCCESS : EXIT_FAILURE;
     }
-    constexpr std::chrono::milliseconds interval{1000};
-    return run_monitor(interval, cancellation, output, api);
+    std::unreachable();
 }

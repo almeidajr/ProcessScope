@@ -1,4 +1,5 @@
 #include "monitoring.h"
+#include "capture_failure.h"
 #include "collection.h"
 #include "snapshot.h"
 #include <algorithm>
@@ -103,6 +104,32 @@ static auto update_baseline(std::optional<std::vector<known_process>>& baseline,
     return changes;
 }
 
+// The native cause, with the Tool Help cause when that failed too.
+using collection_problem = std::pair<capture_failure, std::optional<capture_failure>>;
+
+static auto problem_in(const collection_result& result) -> std::optional<collection_problem>
+{
+    if (!result)
+    {
+        return collection_problem{result.error().native, result.error().fallback};
+    }
+    if (const auto* fallback = std::get_if<fallback_snapshot>(&*result))
+    {
+        return collection_problem{fallback->native(), std::nullopt};
+    }
+    return std::nullopt;
+}
+
+static auto notice_for(const std::optional<collection_problem>& previous,
+                       const std::optional<collection_problem>& current) -> monitoring_notice
+{
+    if (current == previous)
+    {
+        return monitoring_notice::none;
+    }
+    return current ? monitoring_notice::warning : monitoring_notice::recovery;
+}
+
 void run_monitoring(std::chrono::milliseconds interval, const std::stop_token& cancellation,
                     const std::function<void(monitoring_observation)>& consumer, const monitoring_api& api)
 {
@@ -117,6 +144,7 @@ void run_monitoring(std::chrono::milliseconds interval, const std::stop_token& c
     auto start = api.now();
     std::optional<std::chrono::steady_clock::time_point> previous;
     std::optional<std::vector<known_process>> baseline;
+    std::optional<collection_problem> last_problem;
     for (std::uint64_t number = 1; !cancellation.stop_requested(); ++number)
     {
         auto result = api.capture();
@@ -135,9 +163,13 @@ void run_monitoring(std::chrono::milliseconds interval, const std::stop_token& c
         {
             baseline.reset();
         }
+        const auto problem = problem_in(result);
+        const auto notice = notice_for(last_problem, problem);
+        last_problem = problem;
         consumer({.number = number,
                   .completed_at = completed_at,
                   .since_previous = previous.transform([completed](auto time) -> auto { return completed - time; }),
+                  .notice = notice,
                   .result = std::move(result),
                   .changes = std::move(changes)});
         previous = completed;

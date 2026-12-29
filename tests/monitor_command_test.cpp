@@ -1,4 +1,5 @@
 #include "capture_failure.h"
+#include "captured_command.h"
 #include "collection.h"
 #include "command.h"
 #include "redirected_stdout.h"
@@ -18,6 +19,7 @@
 #include <fcntl.h>
 #include <format>
 #include <locale>
+#include <ranges>
 #include <span>
 #include <stdexcept>
 #include <stop_token>
@@ -34,24 +36,6 @@ static constexpr native_failure denied{.operation = native_operation::query, .st
 static constexpr windows_failure no_snapshot{.operation = windows_operation::create_snapshot, .error = 5};
 static constexpr std::array monitor{"--monitor"};
 static constexpr unsigned pipe_capacity = 4096;
-
-static auto capture_command(std::span<const char* const> arguments, scripted_session& session,
-                            command_output destination)
-{
-    struct command_result
-    {
-        int status;
-        std::string error;
-        std::string output;
-    };
-
-    testing::internal::CaptureStdout();
-    testing::internal::CaptureStderr();
-    const auto status = run_command(arguments, session.cancellation, destination, scripted_api(session));
-    return command_result{.status = status,
-                          .error = testing::internal::GetCapturedStderr(),
-                          .output = testing::internal::GetCapturedStdout()};
-}
 
 // Converts through the C runtime, independently of the standard library's time zone database.
 static auto local_time(std::chrono::seconds since_start, std::string_view fraction) -> std::string
@@ -135,6 +119,42 @@ TEST(monitor_command, marks_each_change_and_prints_a_departure_before_the_arriva
         << output;
 }
 
+// The outcomes named by the observation lines, in order.
+static auto printed_outcomes(std::string_view output) -> std::string
+{
+    std::string outcomes;
+    for (const auto range : std::views::split(output, '\n'))
+    {
+        const std::string_view line{range};
+        for (const std::string_view outcome : {" | Successful", " | Degraded", " | Failed"})
+        {
+            if (line.starts_with("Observation ") && line.ends_with(outcome))
+            {
+                outcomes += outcome;
+            }
+        }
+    }
+    return outcomes;
+}
+
+TEST(monitor_command, warns_once_per_problem_while_printing_every_observation)
+{
+    const attempt failed{.result = std::unexpected(collection_failure{.native = denied, .fallback = no_snapshot})};
+    const std::array script{failed, failed, attempt{.result = fallback_snapshot{listed_processes{}, denied}}, attempt{},
+                            attempt{}};
+    auto session = make_session(script);
+    const auto [status, error, output] = capture_command(monitor, session, {});
+    EXPECT_EQ(status, 0);
+    EXPECT_EQ(printed_outcomes(output), " | Failed | Failed | Degraded | Successful | Successful");
+    EXPECT_FALSE(output.contains("warning")) << output;
+    EXPECT_FALSE(output.contains("recovered")) << output;
+    EXPECT_EQ(error, "warning: NtQuerySystemInformation (NTSTATUS 0xffffffff). CreateToolhelp32Snapshot failed "
+                     "(Windows error 5). No process list is available.\n"
+                     "warning: NtQuerySystemInformation (NTSTATUS 0xffffffff). Tool Help supplied the process list "
+                     "without memory measurements.\n"
+                     "Native collection recovered.\n");
+}
+
 static auto open_pipe() -> std::pair<unique_descriptor, unique_descriptor>
 {
     std::array<int, 2> ends{};
@@ -203,26 +223,6 @@ TEST(monitor_command, reports_an_unrecoverable_engine_error)
                                     {.capture = [] -> collection_result { throw std::runtime_error{"out of luck"}; }});
     EXPECT_EQ(testing::internal::GetCapturedStderr(), "monitoring stopped: out of luck\n");
     EXPECT_NE(status, 0);
-}
-
-static void expect_rejected(std::span<const char* const> arguments)
-{
-    scripted_session session;
-    const auto [status, error, output] = capture_command(arguments, session, {});
-    EXPECT_NE(status, 0);
-    EXPECT_EQ(error, "Unrecognized arguments.\nUsage: ProcessScope.exe [--monitor]\n");
-    EXPECT_EQ(output, "");
-    EXPECT_TRUE(session.capture_starts.empty());
-}
-
-TEST(command, rejects_unrecognized_arguments_without_capturing)
-{
-    for (const auto* argument : {"", "--monitr", "--Monitor", "monitor"})
-    {
-        expect_rejected(std::array{argument});
-    }
-    expect_rejected(std::array{"--monitor", "extra"});
-    expect_rejected(std::array{"--monitor", "--monitor"});
 }
 
 TEST(command, prints_one_snapshot_without_arguments)
