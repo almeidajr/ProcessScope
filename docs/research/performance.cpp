@@ -1,4 +1,5 @@
 #include "collection.h"
+#include "collection_detail.h"
 #include "table.h"
 #include <algorithm>
 #include <cassert>
@@ -42,7 +43,7 @@ int main(int argc, char** argv)
     for (int i = -10; i < 200; ++i)
     {
         const auto start = clock::now();
-        auto result = collect_processes({});
+        auto result = collect_processes();
         const auto collected = clock::now();
         auto* measured = result ? std::get_if<measured_snapshot>(&*result) : nullptr;
         if (!measured)
@@ -83,7 +84,7 @@ int main(int argc, char** argv)
     static ULONG capacity;
     static unsigned attempts;
     auto* const ntdll = GetModuleHandleW(L"ntdll.dll");
-    static const auto query = ntdll ? resolve_query(ntdll) : nullptr;
+    static const auto query = ntdll ? collection_detail::resolve_query(ntdll) : nullptr;
     if (!query)
     {
         std::println(stderr, "Missing native query");
@@ -92,19 +93,20 @@ int main(int argc, char** argv)
     for (int i = 0; i < 2; ++i)
     {
         attempts = 0;
-        const auto result = collect_processes({.resolve = [](HMODULE) -> native_query {
-            return [](SYSTEM_INFORMATION_CLASS type, PVOID buffer, ULONG size, PULONG used) -> NTSTATUS {
-                ++attempts;
-                const auto status = query(type, buffer, size, used);
-                if (status == 0 && *used <= size)
-                {
-                    capacity = size;
-                    records.resize(*used);
-                    std::memcpy(records.data(), buffer, *used);
-                }
-                return status;
-            };
-        }});
+        const auto result =
+            collection_detail::collect_processes({.resolve = [](HMODULE) -> collection_detail::native_query {
+                return [](SYSTEM_INFORMATION_CLASS type, PVOID buffer, ULONG size, PULONG used) -> NTSTATUS {
+                    ++attempts;
+                    const auto status = query(type, buffer, size, used);
+                    if (status == 0 && *used <= size)
+                    {
+                        capacity = size;
+                        records.resize(*used);
+                        std::memcpy(records.data(), buffer, *used);
+                    }
+                    return status;
+                };
+            }});
         auto* measured = result ? std::get_if<measured_snapshot>(&*result) : nullptr;
         if (!measured)
         {

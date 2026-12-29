@@ -1,5 +1,6 @@
 #include "collection.h"
 #include "capture_failure.h"
+#include "collection_detail.h"
 #include "snapshot.h"
 #include <TlHelp32.h>
 #include <algorithm>
@@ -18,6 +19,8 @@
 #include <wil/win32_helpers.h>
 #include <winternl.h>
 
+namespace collection_detail
+{
 static auto make_process_info(std::uint32_t pid, std::wstring_view name) -> std::expected<process_info, capture_failure>
 {
     if (name.empty())
@@ -200,4 +203,10 @@ auto interpret_processes(std::span<const std::byte> buffer, std::size_t used)
         }
         remaining = remaining.subspan(offset, remaining.size() - offset);
     }
+}
+} // namespace collection_detail
+
+auto collect_processes() -> collection_result
+{
+    return collection_detail::collect_processes({});
 }

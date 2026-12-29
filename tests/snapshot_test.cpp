@@ -1,5 +1,6 @@
 #include "capture_failure.h"
 #include "collection.h"
+#include "collection_detail.h"
 #include "command.h"
 #include "native_record.h"
 #include "snapshot.h"
@@ -14,6 +15,7 @@
 #include <corecrt_share.h>
 #include <cstdint>
 #include <cstdio>
+#include <expected>
 #include <fcntl.h>
 #include <format>
 #include <functional>
@@ -98,17 +100,19 @@ static auto missing_module(LPCWSTR /*name*/) -> HMODULE
     return nullptr;
 }
 
-static auto missing_query(HMODULE /*ntdll*/) -> native_query
+static auto missing_query(HMODULE /*ntdll*/) -> collection_detail::native_query
 {
     SetLastError(ERROR_PROC_NOT_FOUND);
     return nullptr;
 }
 
+static constexpr windows_failure missing_export{.operation = windows_operation::resolve_export,
+                                                .error = ERROR_PROC_NOT_FOUND};
 static constexpr auto cause = "GetProcAddress(NtQuerySystemInformation) failed (Windows error 127)";
 static constexpr auto warning = "warning: GetProcAddress(NtQuerySystemInformation) failed (Windows error 127). Tool "
                                 "Help supplied the process list without memory measurements.\n";
 
-static auto capture_command(const collection_api& api, command_output destination)
+static auto capture_command(collection_result result, command_output destination)
 {
     struct command_result
     {
@@ -119,7 +123,7 @@ static auto capture_command(const collection_api& api, command_output destinatio
 
     testing::internal::CaptureStdout();
     testing::internal::CaptureStderr();
-    const auto status = run_command(api, destination);
+    const auto status = run_command(std::move(result), destination);
     return command_result{.status = status,
                           .error = testing::internal::GetCapturedStderr(),
                           .output = testing::internal::GetCapturedStdout()};
@@ -136,12 +140,22 @@ static void expect_closed_snapshot()
     EXPECT_FALSE(remaining);
 }
 
-static void expect_failure(tool_help api, const std::string& diagnostic)
+static void expect_failure(windows_failure fallback, const std::string& diagnostic)
 {
-    const auto [status, error, output] = capture_command({.resolve = missing_query, .fallback = api}, {});
+    const auto [status, error, output] =
+        capture_command(std::unexpected(collection_failure{.native = missing_export, .fallback = fallback}), {});
     EXPECT_NE(status, 0);
     EXPECT_TRUE(output.empty());
     EXPECT_EQ(error, std::string(cause) + "\n" + diagnostic);
+}
+
+static void expect_rejected_entry(collection_detail::tool_help api, windows_operation operation, DWORD code)
+{
+    const auto result = collection_detail::collect_processes({.resolve = missing_query, .fallback = api});
+    ASSERT_FALSE(result);
+    const auto failure = std::get<windows_failure>(result.error().fallback);
+    EXPECT_EQ(failure.operation, operation);
+    EXPECT_EQ(failure.error, code);
     expect_closed_snapshot();
 }
 
@@ -153,8 +167,12 @@ static auto fail_capture(DWORD /*flags*/, DWORD /*pid*/) -> HANDLE
 
 TEST(command, distinguishes_missing_module_from_missing_export)
 {
-    const auto [status, error, output] =
-        capture_command({.get_module = missing_module, .fallback = {.capture = fail_capture}}, {});
+    const auto [status, error, output] = capture_command(
+        std::unexpected(collection_failure{
+            .native = windows_failure{.operation = windows_operation::lookup_module, .error = ERROR_MOD_NOT_FOUND},
+            .fallback =
+                windows_failure{.operation = windows_operation::create_snapshot, .error = ERROR_ACCESS_DENIED}}),
+        {});
     EXPECT_NE(status, 0);
     EXPECT_TRUE(output.empty());
     EXPECT_EQ(error, "GetModuleHandleW(ntdll.dll) failed (Windows error 126)\n"
@@ -163,7 +181,8 @@ TEST(command, distinguishes_missing_module_from_missing_export)
 
 TEST(command, reports_failed_capture)
 {
-    expect_failure({.capture = &fail_capture}, "CreateToolhelp32Snapshot failed (Windows error 5)\n");
+    expect_failure({.operation = windows_operation::create_snapshot, .error = ERROR_ACCESS_DENIED},
+                   "CreateToolhelp32Snapshot failed (Windows error 5)\n");
 }
 
 static auto test_handle(DWORD /*flags*/, DWORD /*pid*/) -> HANDLE
@@ -179,9 +198,9 @@ template <DWORD code> static auto fail_entry(HANDLE /*snapshot*/, PROCESSENTRY32
 
 TEST(command, reports_failed_first_entry)
 {
-    expect_failure({.capture = test_handle, .first = fail_entry<ERROR_NO_MORE_FILES>},
+    expect_failure({.operation = windows_operation::first_entry, .error = ERROR_NO_MORE_FILES},
                    "Process32FirstW failed (Windows error 18)\n");
-    expect_failure({.capture = test_handle, .first = fail_entry<ERROR_INVALID_HANDLE>},
+    expect_failure({.operation = windows_operation::first_entry, .error = ERROR_INVALID_HANDLE},
                    "Process32FirstW failed (Windows error 6)\n");
 }
 
@@ -192,9 +211,19 @@ static auto first_row(HANDLE /*snapshot*/, PROCESSENTRY32W* entry) -> BOOL
     return TRUE;
 }
 
-TEST(command, discards_rows_on_unexpected_next_entry_failure)
+TEST(collection, rejects_failed_first_entry_and_discards_partial_lists)
 {
-    expect_failure({.capture = test_handle, .first = first_row, .next = fail_entry<ERROR_INVALID_HANDLE>},
+    expect_rejected_entry({.capture = test_handle, .first = fail_entry<ERROR_NO_MORE_FILES>},
+                          windows_operation::first_entry, ERROR_NO_MORE_FILES);
+    expect_rejected_entry({.capture = test_handle, .first = fail_entry<ERROR_INVALID_HANDLE>},
+                          windows_operation::first_entry, ERROR_INVALID_HANDLE);
+    expect_rejected_entry({.capture = test_handle, .first = first_row, .next = fail_entry<ERROR_INVALID_HANDLE>},
+                          windows_operation::next_entry, ERROR_INVALID_HANDLE);
+}
+
+TEST(command, reports_failed_next_entry)
+{
+    expect_failure({.operation = windows_operation::next_entry, .error = ERROR_INVALID_HANDLE},
                    "Process32NextW failed (Windows error 6)\n");
 }
 
@@ -218,7 +247,7 @@ static_assert(!std::is_constructible_v<fallback_snapshot, listed_processes>);
 
 TEST(collection, names_an_unnamed_idle_process)
 {
-    const auto result = collect_processes(
+    const auto result = collection_detail::collect_processes(
         {.get_module = missing_module,
          .fallback = {.capture = test_handle, .first = &idle_entry, .next = fail_entry<ERROR_NO_MORE_FILES>}});
     ASSERT_TRUE(result);
@@ -233,7 +262,7 @@ TEST(collection, names_an_unnamed_idle_process)
 
 TEST(collection, owns_names_after_entry_reuse_and_closes_the_snapshot)
 {
-    const auto result = collect_processes(
+    const auto result = collection_detail::collect_processes(
         {.resolve = missing_query, .fallback = {.capture = test_handle, .first = first_row, .next = &next_row}});
     ASSERT_TRUE(result);
     expect_closed_snapshot();
@@ -249,10 +278,12 @@ TEST(collection, owns_names_after_entry_reuse_and_closes_the_snapshot)
         rows, [](const auto& row) -> bool { return row.pid == 1 && row.executable == "other.exe"; }, std::identity{}));
 }
 
-TEST(command, prints_owned_rows_at_normal_enumeration_end)
+TEST(command, prints_owned_fallback_rows)
 {
-    const auto [status, error, output] = capture_command(
-        {.resolve = missing_query, .fallback = {.capture = test_handle, .first = first_row, .next = &next_row}}, {});
+    listed_processes rows;
+    rows.emplace_back(2U, "brief.exe");
+    rows.emplace_back(1U, "other.exe");
+    const auto [status, error, output] = capture_command(fallback_snapshot{std::move(rows), missing_export}, {});
     EXPECT_EQ(status, 0);
     EXPECT_EQ(error, warning);
     EXPECT_EQ(output, "       PID  Working Set (MiB)  Private Bytes (MiB)  Executable\n         1                N/A   "
@@ -280,7 +311,7 @@ static auto unicode_row(HANDLE /*snapshot*/, PROCESSENTRY32W* entry) -> BOOL
     return TRUE;
 }
 
-static auto unicode_query(HMODULE /*ntdll*/) -> native_query
+static auto unicode_query(HMODULE /*ntdll*/) -> collection_detail::native_query
 {
     return [](SYSTEM_INFORMATION_CLASS, auto* buffer, ULONG, ULONG* used) -> NTSTATUS {
         auto* row = std::construct_at(static_cast<test_record*>(buffer));
@@ -291,10 +322,29 @@ static auto unicode_query(HMODULE /*ntdll*/) -> native_query
     };
 }
 
-static auto unicode_api(bool has_measurements) -> collection_api
+TEST(composition, prints_measured_rows_without_warning)
 {
-    return {.resolve = has_measurements ? unicode_query : missing_query,
-            .fallback = {.capture = test_handle, .first = unicode_row, .next = fail_entry<ERROR_NO_MORE_FILES>}};
+    const auto [status, error, output] =
+        capture_command(collection_detail::collect_processes({.resolve = unicode_query}), {});
+    EXPECT_EQ(status, 0);
+    EXPECT_TRUE(error.empty());
+    EXPECT_EQ(output,
+              "       PID  Working Set (MiB)  Private Bytes (MiB)  Executable\n"
+              "         2               0.00                <0.01  é漢🌍\u{fffd}\\u0009\u{fffd}\\u0085\\u2028.exe\n");
+}
+
+static auto unicode_snapshot(bool has_measurements) -> collection_result
+{
+    const process_info row{.pid = 2, .executable = "é漢🌍\u{fffd}\t\u{fffd}\u{85}\u{2028}.exe"};
+    if (has_measurements)
+    {
+        measured_snapshot snapshot;
+        snapshot.rows.push_back({.info = row, .memory = {.working_set = 0, .private_bytes = 1}});
+        return snapshot;
+    }
+    listed_processes rows;
+    rows.push_back(row);
+    return fallback_snapshot{std::move(rows), missing_export};
 }
 
 static void restore_stdout(int saved, int out)
@@ -311,7 +361,7 @@ static void print_unicode(int destination, bool has_measurements)
     ASSERT_EQ(_dup2(destination, out), 0);
     const auto restore = wil::scope_exit(std::bind_front(&restore_stdout, saved.get(), out));
     testing::internal::CaptureStderr();
-    EXPECT_EQ(run_command(unicode_api(has_measurements), {}), 0);
+    EXPECT_EQ(run_command(unicode_snapshot(has_measurements), {}), 0);
     EXPECT_EQ(testing::internal::GetCapturedStderr(), has_measurements ? "" : warning);
 }
 
@@ -383,7 +433,7 @@ TEST(command, reports_print_failure_without_flushing)
         const std::string prefix = has_measurements ? "" : warning;
 
         const auto [status, error, output] =
-            capture_command(unicode_api(has_measurements), {.print = &broken_pipe, .flush = &unexpected_flush});
+            capture_command(unicode_snapshot(has_measurements), {.print = &broken_pipe, .flush = &unexpected_flush});
         EXPECT_TRUE(output.empty());
         EXPECT_NE(status, 0);
         EXPECT_TRUE(error.starts_with(prefix + "print failed: pipe closed"));
@@ -403,14 +453,14 @@ TEST(command, reports_failed_final_stdout_flush)
     {
         const std::string prefix = has_measurements ? "" : warning;
 
-        const auto [status, error, output] = capture_command(unicode_api(has_measurements), {.flush = &full_disk});
+        const auto [status, error, output] = capture_command(unicode_snapshot(has_measurements), {.flush = &full_disk});
         EXPECT_NE(status, 0);
         EXPECT_EQ(error, prefix + "flush failed (errno " + std::to_string(ENOSPC) + ")\n");
         EXPECT_TRUE(output.contains(has_measurements ? "<0.01" : "N/A"));
     }
 }
 
-static auto corrupt_query(HMODULE /*ntdll*/) -> native_query
+static auto corrupt_query(HMODULE /*ntdll*/) -> collection_detail::native_query
 {
     return [](SYSTEM_INFORMATION_CLASS, auto* buffer, ULONG, ULONG* used) -> NTSTATUS {
         using records = std::array<SYSTEM_PROCESS_INFORMATION, 2>;
@@ -422,20 +472,20 @@ static auto corrupt_query(HMODULE /*ntdll*/) -> native_query
     };
 }
 
-TEST(command, discards_all_native_rows_before_fresh_fallback)
+TEST(composition, discards_all_native_rows_before_fresh_fallback)
 {
     const auto [status, error, output] = capture_command(
-        {.resolve = corrupt_query,
-         .fallback = {.capture = test_handle, .first = first_row, .next = fail_entry<ERROR_NO_MORE_FILES>}},
+        collection_detail::collect_processes(
+            {.resolve = corrupt_query,
+             .fallback = {.capture = test_handle, .first = unicode_row, .next = fail_entry<ERROR_NO_MORE_FILES>}}),
         {});
     EXPECT_EQ(status, 0);
     EXPECT_EQ(error,
               "warning: native PID out of range. Tool Help supplied the process list without memory measurements.\n");
-    EXPECT_EQ(output, "       PID  Working Set (MiB)  Private Bytes (MiB)  Executable\n"
-                      "         2                N/A                  N/A  brief.exe\n");
+    EXPECT_EQ(output,
+              "       PID  Working Set (MiB)  Private Bytes (MiB)  Executable\n"
+              "         2                N/A                  N/A  é漢🌍\u{fffd}\\u0009\u{fffd}\\u0085\\u2028.exe\n");
     expect_closed_snapshot();
-
-    redirect_to_file(true);
 }
 
 static auto denied_query(SYSTEM_INFORMATION_CLASS /*kind*/, auto* /*buffer*/, ULONG /*capacity*/, ULONG* /*used*/)
@@ -445,11 +495,11 @@ static auto denied_query(SYSTEM_INFORMATION_CLASS /*kind*/, auto* /*buffer*/, UL
     return access_denied;
 }
 
-TEST(command, reports_query_status_and_tool_help_error)
+TEST(composition, reports_query_status_and_tool_help_error)
 {
-    const auto denied = [](HMODULE) -> native_query { return denied_query; };
-    const auto [status, error, output] =
-        capture_command({.resolve = denied, .fallback = {.capture = fail_capture}}, {});
+    const auto denied = [](HMODULE) -> collection_detail::native_query { return denied_query; };
+    const auto [status, error, output] = capture_command(
+        collection_detail::collect_processes({.resolve = denied, .fallback = {.capture = fail_capture}}), {});
     EXPECT_NE(status, 0);
     EXPECT_TRUE(output.empty());
     EXPECT_EQ(error,

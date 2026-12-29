@@ -1,4 +1,6 @@
 #include "collection.h"
+#include <Windows.h>
+
 #include <algorithm>
 #include <print>
 #include <psapi.h>
@@ -33,7 +35,7 @@ void sample(HANDLE process, DWORD pid, int stage)
     for (int i = 0; i < 10; ++i)
     {
         const auto before = psapi(process);
-        const auto result = collect_processes({});
+        const auto result = collect_processes();
         const auto after = psapi(process);
         require(result && std::holds_alternative<measured_snapshot>(*result), "failed capture or fallback");
         const auto& rows = std::get<measured_snapshot>(*result).rows;

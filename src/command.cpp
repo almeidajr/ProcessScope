@@ -16,19 +16,20 @@
 
 static auto diagnostic(windows_operation reason) -> std::string_view
 {
+    using enum windows_operation;
     switch (reason)
     {
-    case windows_operation::lookup_module:
+    case lookup_module:
         return "GetModuleHandleW(ntdll.dll)";
-    case windows_operation::resolve_export:
+    case resolve_export:
         return "GetProcAddress(NtQuerySystemInformation)";
-    case windows_operation::convert_name:
+    case convert_name:
         return "WideCharToMultiByte";
-    case windows_operation::create_snapshot:
+    case create_snapshot:
         return "CreateToolhelp32Snapshot";
-    case windows_operation::first_entry:
+    case first_entry:
         return "Process32FirstW";
-    case windows_operation::next_entry:
+    case next_entry:
         return "Process32NextW";
     }
     std::unreachable();
@@ -36,13 +37,14 @@ static auto diagnostic(windows_operation reason) -> std::string_view
 
 static auto diagnostic(native_operation reason) -> std::string_view
 {
+    using enum native_operation;
     switch (reason)
     {
-    case native_operation::query:
+    case query:
         return "NtQuerySystemInformation";
-    case native_operation::capacity_limit:
+    case capacity_limit:
         return "NtQuerySystemInformation exceeded 64 MiB";
-    case native_operation::retry_exhaustion:
+    case retry_exhaustion:
         return "NtQuerySystemInformation exhausted eight attempts";
     }
     std::unreachable();
@@ -50,19 +52,20 @@ static auto diagnostic(native_operation reason) -> std::string_view
 
 static auto diagnostic(validation_error reason) -> std::string_view
 {
+    using enum validation_error;
     switch (reason)
     {
-    case validation_error::invalid_result_length:
+    case invalid_result_length:
         return "invalid native result length";
-    case validation_error::truncated_record:
+    case truncated_record:
         return "truncated native process record";
-    case validation_error::invalid_offset:
+    case invalid_offset:
         return "invalid native record offset";
-    case validation_error::invalid_thread_count:
+    case invalid_thread_count:
         return "invalid native thread count";
-    case validation_error::pid_out_of_range:
+    case pid_out_of_range:
         return "native PID out of range";
-    case validation_error::invalid_name_range:
+    case invalid_name_range:
         return "invalid native executable name range";
     }
     std::unreachable();
@@ -101,9 +104,8 @@ static auto render(collected_snapshot snapshot) -> std::string
     return process_table(std::move(fallback).rows());
 }
 
-auto run_command(const collection_api& api, command_output output) -> int
+auto run_command(collection_result result, command_output output) -> int
 {
-    auto result = collect_processes(api);
     if (!result)
     {
         std::println(stderr, "{}\n{}", describe(result.error().native), describe(result.error().fallback));

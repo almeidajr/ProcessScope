@@ -1,32 +1,9 @@
 #pragma once
 #include "capture_failure.h"
 #include "snapshot.h"
-#include <Windows.h>
-
-#include <TlHelp32.h>
-#include <cstddef>
 #include <expected>
-#include <span>
 #include <utility>
 #include <variant>
-#include <winternl.h>
-
-struct tool_help
-{
-    decltype(&CreateToolhelp32Snapshot) capture = &CreateToolhelp32Snapshot;
-    decltype(&Process32FirstW) first = &Process32FirstW;
-    decltype(&Process32NextW) next = &Process32NextW;
-};
-
-using native_query = decltype(&NtQuerySystemInformation);
-auto resolve_query(HMODULE ntdll) -> native_query;
-
-struct collection_api
-{
-    decltype(&GetModuleHandleW) get_module = &GetModuleHandleW;
-    native_query (*resolve)(HMODULE) = &resolve_query;
-    tool_help fallback{};
-};
 
 struct collection_failure
 {
@@ -67,7 +44,4 @@ class fallback_snapshot
 using collected_snapshot = std::variant<measured_snapshot, fallback_snapshot>;
 using collection_result = std::expected<collected_snapshot, collection_failure>;
 
-auto collect_processes(const collection_api& api) -> collection_result;
-
-auto interpret_processes(std::span<const std::byte> buffer, std::size_t used)
-    -> std::expected<measured_processes, capture_failure>;
+auto collect_processes() -> collection_result;
