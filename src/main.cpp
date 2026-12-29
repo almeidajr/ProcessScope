@@ -1,9 +1,11 @@
 #include "command.h"
 #include <cstddef>
+#include <cstdio>
 #include <cstdlib>
 #include <ranges>
 #include <span>
 #include <stop_token>
+#include <tuple>
 
 auto main(int argc, char* argv[]) -> int
 try
@@ -13,5 +15,6 @@ try
 }
 catch (...)
 {
+    std::ignore = std::fputs("ProcessScope stopped after an unexpected error.\n", stderr);
     return EXIT_FAILURE;
 }
