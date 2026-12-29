@@ -12,8 +12,6 @@
 #include <stop_token>
 #include <tuple>
 #include <utility>
-#include <variant>
-#include <vector>
 
 void wait_for_start(const std::stop_token& cancellation, std::chrono::steady_clock::time_point start)
 {
@@ -24,14 +22,6 @@ void wait_for_start(const std::stop_token& cancellation, std::chrono::steady_clo
 
 namespace
 {
-struct known_process
-{
-    process_info info;
-    std::optional<std::int64_t> creation_time;
-    std::optional<std::int64_t> user_time = std::nullopt;
-    std::optional<std::int64_t> kernel_time = std::nullopt;
-};
-
 struct cpu_interval
 {
     std::chrono::nanoseconds elapsed;
@@ -40,34 +30,13 @@ struct cpu_interval
 } // namespace
 
 // Unavailable creation times come first among processes with the same PID.
-static auto identity(const known_process& process) -> auto
+static auto identity(const process_row& process) -> auto
 {
     return std::tuple{process.info.pid, process.creation_time};
 }
 
-static auto known_processes(const collected_snapshot& snapshot) -> std::vector<known_process>
-{
-    std::vector<known_process> processes;
-    if (const auto* measured = std::get_if<measured_snapshot>(&snapshot))
-    {
-        for (const auto& row : measured->rows)
-        {
-            processes.push_back({.info = row.info,
-                                 .creation_time = row.creation_time,
-                                 .user_time = row.user_time,
-                                 .kernel_time = row.kernel_time});
-        }
-        return processes;
-    }
-    for (const auto& row : std::get<fallback_snapshot>(snapshot).rows())
-    {
-        processes.push_back({.info = row, .creation_time = std::nullopt});
-    }
-    return processes;
-}
-
 // The snapshot must be sorted by identity. It can repeat a PID that Windows reused while listing.
-static auto change_since(const std::vector<known_process>& snapshot, const known_process& process) -> process_change
+static auto change_since(const process_rows& snapshot, const process_row& process) -> process_change
 {
     using enum process_change;
     const auto same_pid =
@@ -80,7 +49,7 @@ static auto change_since(const std::vector<known_process>& snapshot, const known
     {
         return unknown_continuity;
     }
-    if (std::ranges::binary_search(same_pid, process.creation_time, {}, &known_process::creation_time))
+    if (std::ranges::binary_search(same_pid, process.creation_time, {}, &process_row::creation_time))
     {
         return none;
     }
@@ -123,8 +92,8 @@ static auto exceeds_limit(std::uint64_t busy_ticks, const cpu_interval& interval
            exceeds(busy_ticks, {.elapsed = interval.elapsed + clock_step, .processors = interval.processors}, whole);
 }
 
-static auto cpu_usage_since(const std::vector<known_process>& snapshot, const known_process& process,
-                            const cpu_interval& interval) -> std::optional<double>
+static auto cpu_usage_since(const process_rows& snapshot, const process_row& process, const cpu_interval& interval)
+    -> std::optional<double>
 {
     const auto before = std::ranges::lower_bound(snapshot, identity(process), {}, &identity);
     const auto user = ticks_since(before->user_time, process.user_time);
@@ -140,11 +109,10 @@ static auto cpu_usage_since(const std::vector<known_process>& snapshot, const kn
                               (static_cast<double>(interval.elapsed.count()) * interval.processors));
 }
 
-static auto update_baseline(std::optional<std::vector<known_process>>& baseline, const collected_snapshot& snapshot,
+static auto update_baseline(std::optional<process_rows>& baseline, process_rows current,
                             const std::optional<cpu_interval>& interval) -> process_changes
 {
     using enum process_change;
-    auto current = known_processes(snapshot);
     process_changes changes;
     for (const auto& process : current)
     {
@@ -178,11 +146,7 @@ static auto problem_in(const collection_result& result) -> std::optional<collect
     {
         return collection_problem{result.error().native, result.error().fallback};
     }
-    if (const auto* fallback = std::get_if<fallback_snapshot>(&*result))
-    {
-        return collection_problem{fallback->native(), std::nullopt};
-    }
-    return std::nullopt;
+    return result->cause.transform([](const auto& cause) { return collection_problem{cause, std::nullopt}; });
 }
 
 static auto notice_for(const std::optional<collection_problem>& previous,
@@ -226,7 +190,7 @@ void run_monitoring(const monitoring_session& session, const monitoring_api& api
     auto asleep = api.time_asleep();
     std::optional<std::chrono::steady_clock::time_point> previous;
     std::optional<std::uint32_t> previous_processors;
-    std::optional<std::vector<known_process>> baseline;
+    std::optional<process_rows> baseline;
     std::optional<collection_problem> last_problem;
     std::uint64_t number = 0;
     while (!session.cancellation.stop_requested())
@@ -257,7 +221,7 @@ void run_monitoring(const monitoring_session& session, const monitoring_api& api
         {
             const bool is_comparable = elapsed > std::chrono::steady_clock::duration::zero() && processors > 0U &&
                                        processors == previous_processors;
-            changes = update_baseline(baseline, *result,
+            changes = update_baseline(baseline, result->rows,
                                       is_comparable
                                           ? std::optional{cpu_interval{.elapsed = *elapsed, .processors = *processors}}
                                           : std::nullopt);

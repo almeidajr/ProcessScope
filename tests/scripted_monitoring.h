@@ -19,7 +19,7 @@ inline constexpr windows_failure no_snapshot{.operation = windows_operation::cre
 
 struct attempt
 {
-    collection_result result = measured_snapshot{};
+    collection_result result = collected_snapshot{};
     std::chrono::steady_clock::duration capture{};
     std::chrono::steady_clock::duration delivery{};
     std::optional<std::uint32_t> processors = 1;
