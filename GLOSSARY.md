@@ -16,6 +16,30 @@ and any measured changes. A failed attempt has no snapshot.
 The set of process entries returned by one Windows capture, including entries
 for processes that exit before the snapshot is displayed.
 
+**Process Instance**
+
+One execution of a process from creation to exit.
+
+**Process Identity**
+
+The combination of process identifier (PID) and creation time used to
+distinguish one **Process Instance** from another.
+
+**Process Continuity**
+
+Whether two observations of the same PID in consecutive **Process Snapshots**
+represent the same **Process Instance**.
+
+**Process Arrival**
+
+A **Process Instance** appears in the current **Process Snapshot** after
+being absent from the preceding one.
+
+**Process Departure**
+
+A **Process Instance** observed in the preceding **Process Snapshot** is
+absent from the current one.
+
 **Working Set**
 
 The number of bytes of pageable memory currently resident in RAM for a process.
