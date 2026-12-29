@@ -1,0 +1,22 @@
+AMD64 10.0.26300 UBR 10253 CPython 3.14.3
+first native WS and private bytes (26202112, 19136512)
+sleep 200 reference delta (user, kernel) [0, 0]
+creation checked 200 errors 0 excluded 0
+user checked 200 errors 0 excluded 0
+kernel checked 200 errors 0 excluded 0
+working_set checked 200 errors 0 excluded 0
+private checked 200 errors 0 excluded 0
+first native WS and private bytes (34529280, 27541504)
+user 200 reference delta (user, kernel) [53906250, 2656250]
+creation checked 200 errors 0 excluded 0
+user checked 200 errors 0 excluded 0
+kernel checked 200 errors 0 excluded 0
+working_set checked 200 errors 0 excluded 0
+private checked 200 errors 0 excluded 0
+first native WS and private bytes (42663936, 35610624)
+kernel 200 reference delta (user, kernel) [5000000, 52031250]
+creation checked 200 errors 0 excluded 0
+user checked 200 errors 0 excluded 0
+kernel checked 200 errors 0 excluded 0
+working_set checked 200 errors 0 excluded 0
+private checked 200 errors 0 excluded 0
