@@ -10,6 +10,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
+#include <optional>
+#include <ranges>
 #include <vector>
 
 using namespace std::chrono_literals;
@@ -72,6 +74,43 @@ TEST(sleep_resume, starts_a_new_baseline_and_schedule_after_a_sleep_during_deliv
     const auto session = run_script(script, second, scripted_sleep{.start = 1002ms, .length = 1h});
     EXPECT_EQ(session.capture_starts, starts({0ms, 1000ms, 1h + 1005ms, 1h + 2005ms}));
     EXPECT_EQ(departures(session), counts({0, 1, 0, 1}));
+}
+
+// Lists one continuing process that has used this much user time.
+static auto process_after(std::int64_t user_time) -> collection_result
+{
+    measured_snapshot snapshot;
+    snapshot.rows.push_back(
+        {.info = {.pid = 1, .executable = "process"}, .creation_time = 1, .user_time = user_time, .kernel_time = 0});
+    return snapshot;
+}
+
+static void expect_usage(const scripted_session& session, std::initializer_list<std::optional<double>> expected)
+{
+    ASSERT_EQ(session.observations.size(), expected.size());
+    for (const auto& [observation, usage] : std::views::zip(session.observations, expected))
+    {
+        EXPECT_EQ(observation.changes.rows.at(0), process_change::none) << "observation " << observation.number;
+        EXPECT_EQ(observation.changes.cpu_usage.at(0), usage) << "observation " << observation.number;
+    }
+}
+
+// Each capture finds 1% of a second more user time than the one before.
+TEST(sleep_resume, measures_cpu_usage_again_on_the_second_observation_after_a_sleep_while_idle)
+{
+    const std::array script{attempt{.result = process_after(0)}, attempt{.result = process_after(100'000)},
+                            attempt{.result = process_after(200'000)}, attempt{.result = process_after(300'000)}};
+    const auto session = run_script(script, second, scripted_sleep{.start = 1400ms, .length = 1h});
+    expect_usage(session, {std::nullopt, 1.0, std::nullopt, 1.0});
+}
+
+TEST(sleep_resume, measures_cpu_usage_again_on_the_second_observation_after_an_interrupted_capture)
+{
+    const std::array script{attempt{.result = process_after(0)},
+                            attempt{.result = process_after(100'000), .capture = 5ms},
+                            attempt{.result = process_after(200'000)}, attempt{.result = process_after(300'000)}};
+    const auto session = run_script(script, second, scripted_sleep{.start = 1002ms, .length = 1h});
+    expect_usage(session, {std::nullopt, std::nullopt, std::nullopt, 1.0});
 }
 
 TEST(sleep_resume, wakes_a_long_wait_within_a_second)
