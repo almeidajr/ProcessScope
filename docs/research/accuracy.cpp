@@ -300,20 +300,22 @@ auto check_recorder() -> bool
         return measured_snapshot{
             .rows = {{.info = {.pid = 4}, .creation_time = 1, .user_time = user_time, .kernel_time = 0}}};
     };
-    api.now = [&captures] { return std::chrono::steady_clock::time_point{std::chrono::seconds{captures}}; };
+    std::chrono::steady_clock::time_point now;
+    api.now = [&now] { return now; };
     api.processor_count = [] { return 1U; };
-    api.wait = [](const auto&, auto) { /* The scripted clock needs no real time. */ };
+    api.wait = [&now](const auto&, auto start) { now = start; };
     usage_recorder recorder;
-    run_monitoring(
-        1000ms, stop.get_token(),
-        [&recorder, &stop, &user_times](const monitoring_observation& observation) {
-            recorder.add(observation, 4, 1);
-            if (observation.number == user_times.size())
-            {
-                stop.request_stop();
-            }
-        },
-        api);
+    run_monitoring({.interval = 1000ms,
+                    .cancellation = stop.get_token(),
+                    .consumer =
+                        [&recorder, &stop, &user_times](const monitoring_observation& observation) {
+                            recorder.add(observation, 4, 1);
+                            if (observation.number == user_times.size())
+                            {
+                                stop.request_stop();
+                            }
+                        }},
+                   api);
     return recorder.samples.size() == 3 && recorder.above_limit == 1 && recorder.disagreements == 0 &&
            recorder.invalid["no baseline"] == 1;
 }
@@ -510,20 +512,22 @@ auto check_accuracy() -> bool
     std::stop_source stop;
     std::chrono::steady_clock::duration elapsed{};
     run_monitoring(
-        100ms, stop.get_token(),
-        [&checks, &processors, &changes, &stop, &elapsed, &executable](const monitoring_observation& observation) {
-            for (auto& check : checks)
-            {
-                compare(check, observation, executable);
-                check.usage.add(observation, check.child.pid, processors);
-            }
-            changes.add(observation);
-            elapsed += observation.since_previous.value_or(0ns);
-            if (observation.number == observations)
-            {
-                stop.request_stop();
-            }
-        },
+        {.interval = 100ms,
+         .cancellation = stop.get_token(),
+         .consumer =
+             [&checks, &processors, &changes, &stop, &elapsed, &executable](const monitoring_observation& observation) {
+                 for (auto& check : checks)
+                 {
+                     compare(check, observation, executable);
+                     check.usage.add(observation, check.child.pid, processors);
+                 }
+                 changes.add(observation);
+                 elapsed += observation.since_previous.value_or(0ns);
+                 if (observation.number == observations)
+                 {
+                     stop.request_stop();
+                 }
+             }},
         api);
 
     std::println("{} observations in {:.3f} s, {} logical processors", observations,
@@ -594,6 +598,8 @@ auto report(std::chrono::milliseconds interval, usage_recorder& usage) -> bool
 auto check_saturation(std::chrono::seconds duration) -> bool
 {
     constexpr std::array intervals{100ms, 500ms, 1000ms};
+    // An idle sleep would interrupt the run.
+    SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED);
     const auto job = create_job();
     const auto child = start_child(job.get(), "saturating");
     std::this_thread::sleep_for(1s);
@@ -607,12 +613,13 @@ auto check_saturation(std::chrono::seconds duration) -> bool
                     std::uint32_t processors = 0;
                     monitoring_api api;
                     api.processor_count = [&processors] { return processors = active_processor_count(); };
-                    run_monitoring(
-                        interval, stop,
-                        [&recorder, &processors, pid](const monitoring_observation& observation) {
-                            recorder.add(observation, pid, processors);
-                        },
-                        api);
+                    run_monitoring({.interval = interval,
+                                    .cancellation = stop,
+                                    .consumer =
+                                        [&recorder, &processors, pid](const monitoring_observation& observation) {
+                                            recorder.add(observation, pid, processors);
+                                        }},
+                                   api);
                 }};
         }
         std::this_thread::sleep_for(duration);
