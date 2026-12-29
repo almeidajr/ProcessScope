@@ -76,7 +76,8 @@ TEST(sleep_resume, starts_a_new_baseline_and_schedule_after_a_sleep_during_deliv
 
 TEST(sleep_resume, wakes_a_long_wait_within_a_second)
 {
-    const std::array script{attempt{.result = process(1)}, attempt{.result = process(2)}, attempt{.result = process(3)}};
+    const std::array script{attempt{.result = process(1)}, attempt{.result = process(2)},
+                            attempt{.result = process(3)}};
     const auto session = run_script(script, 60s, scripted_sleep{.start = 5400ms, .length = 1h});
     EXPECT_EQ(session.capture_starts, starts({0ms, 1h + 6000ms, 1h + 66'000ms}));
     EXPECT_EQ(departures(session), counts({0, 0, 1}));

@@ -184,7 +184,7 @@ TEST(monitoring, schedules_the_longest_interval_in_the_far_future)
 {
     std::stop_source cancellation;
     auto now = session_start;
-    constexpr std::chrono::years century{100};
+    static constexpr auto century = 876'600h;
     // The first wait lasts 100 years. The second shows that the next start is still ahead.
     const auto wait = [&now, &cancellation](const std::stop_token& /*token*/,
                                             std::chrono::steady_clock::time_point /*start*/) {
