@@ -202,6 +202,7 @@ struct usage_sample
     std::int64_t busy;
     double uncapped;
     double elapsed_ms;
+    bool is_above_limit;
 };
 
 // Recomputes CPU Usage without the limit, from the counters and completion times that the engine used,
@@ -240,7 +241,8 @@ class usage_recorder
         samples.push_back({.number = observation.number,
                            .busy = busy,
                            .uncapped = uncapped,
-                           .elapsed_ms = static_cast<double>(elapsed) / 1e6});
+                           .elapsed_ms = static_cast<double>(elapsed) / 1e6,
+                           .is_above_limit = is_above_limit});
     }
 
     std::vector<usage_sample> samples;
@@ -542,6 +544,37 @@ auto check_accuracy() -> bool
     return changes.report() && has_passed;
 }
 
+// Prints how often and for how long in a row the console shows N/A. The samples must be in observation order.
+void report_unavailable(const usage_recorder& usage)
+{
+    std::map<std::uint64_t, int> runs;
+    std::uint64_t length = 0;
+    std::uint64_t previous = 0;
+    for (const auto& sample : usage.samples | std::views::filter(&usage_sample::is_above_limit))
+    {
+        if (length != 0 && sample.number != previous + 1)
+        {
+            ++runs[length];
+            length = 0;
+        }
+        ++length;
+        previous = sample.number;
+    }
+    if (length != 0)
+    {
+        ++runs[length];
+    }
+    auto unavailable = usage.above_limit;
+    auto observations = usage.samples.size();
+    for (const auto count : usage.invalid | std::views::values)
+    {
+        unavailable += static_cast<std::size_t>(count);
+        observations += static_cast<std::size_t>(count);
+    }
+    std::println("  N/A in {} of {} observations ({:.4f}%), runs above 101% as length: count {}", unavailable,
+                 observations, 100.0 * static_cast<double>(unavailable) / static_cast<double>(observations), runs);
+}
+
 // Prints the uncapped distribution for one interval and returns whether it meets every requirement.
 auto report(std::chrono::milliseconds interval, usage_recorder& usage) -> bool
 {
@@ -555,6 +588,7 @@ auto report(std::chrono::milliseconds interval, usage_recorder& usage) -> bool
     {
         return false;
     }
+    report_unavailable(usage);
     std::ranges::sort(samples, {}, &usage_sample::uncapped);
     const auto mean =
         std::ranges::fold_left(samples | std::views::transform(&usage_sample::uncapped), 0.0, std::plus{}) /
