@@ -1,0 +1,34 @@
+#pragma once
+#include "collection.h"
+#include <chrono>
+#include <cstdint>
+#include <functional>
+#include <optional>
+#include <stop_token>
+
+struct monitoring_observation
+{
+    std::uint64_t number;
+    // Both times are read when the capture completes, close to when Windows supplied the counters.
+    std::chrono::system_clock::time_point completed_at;
+    std::optional<std::chrono::steady_clock::duration> since_previous;
+    collection_result result;
+};
+
+// Returns at the given time, or immediately once cancellation is requested.
+void wait_for_start(const std::stop_token& cancellation, std::chrono::steady_clock::time_point start);
+
+struct monitoring_api
+{
+    std::function<collection_result()> capture = &collect_processes;
+    std::function<std::chrono::steady_clock::time_point()> now = &std::chrono::steady_clock::now;
+    std::function<std::chrono::system_clock::time_point()> wall_clock = &std::chrono::system_clock::now;
+    std::function<void(const std::stop_token&, std::chrono::steady_clock::time_point)> wait = &wait_for_start;
+};
+
+inline constexpr std::chrono::milliseconds minimum_monitoring_interval{100};
+
+// Runs on the calling thread until cancellation, calling the consumer once per completed attempt.
+// Throws std::invalid_argument for an interval below the minimum. Exceptions from the consumer end monitoring.
+void run_monitoring(std::chrono::milliseconds interval, const std::stop_token& cancellation,
+                    const std::function<void(monitoring_observation)>& consumer, const monitoring_api& api);
