@@ -123,7 +123,7 @@ auto start_child(HANDLE job, std::string_view role) -> child_process
     }
     if (role == "saturating")
     {
-        spin_on(active_processor_count());
+        spin_on(active_processor_count().value());
     }
     if (role == "kernel")
     {
@@ -207,7 +207,7 @@ struct usage_sample
 class usage_recorder
 {
   public:
-    void add(const monitoring_observation& observation, std::uint32_t pid, std::uint32_t processors)
+    void add(const monitoring_observation& observation, std::uint32_t pid, std::optional<std::uint32_t> processors)
     {
         const auto process = find_process(observation, pid);
         const auto before = std::exchange(previous, std::nullopt);
@@ -226,11 +226,11 @@ class usage_recorder
             return;
         }
         const auto busy = previous->first - before->first + previous->second - before->second;
-        const auto available = elapsed * processors;
+        const auto available = elapsed * *processors;
         const auto uncapped = 100.0 * 100.0 * static_cast<double>(busy) / static_cast<double>(available);
         // Whole numbers keep rounding from moving a value across the limit.
         const bool is_above_limit =
-            busy * 100 * 100 > available * 101 && busy * 100 > (elapsed + 15'625'000) * processors;
+            busy * 100 * 100 > available * 101 && busy * 100 > (elapsed + 15'625'000) * *processors;
         above_limit += is_above_limit ? 1 : 0;
         const bool agrees = is_above_limit
                                 ? !reported.has_value()
@@ -275,7 +275,7 @@ class usage_recorder
         {
             return "no elapsed time";
         }
-        if (!has_same_processors || previous_processors == 0)
+        if (!has_same_processors || !previous_processors)
         {
             return "processor count changed";
         }
@@ -283,7 +283,7 @@ class usage_recorder
     }
 
     std::optional<counters> previous;
-    std::uint32_t previous_processors = 0;
+    std::optional<std::uint32_t> previous_processors;
 };
 
 // Checks the recorder against the engine on both sides of the limit, which a live run may never cross.
@@ -486,7 +486,7 @@ auto check_accuracy() -> bool
     }
     std::this_thread::sleep_for(1s);
 
-    std::uint32_t processors = 0;
+    std::optional<std::uint32_t> processors;
     monitoring_api api;
     api.capture = [&checks] {
         for (auto& check : checks)
@@ -525,7 +525,7 @@ auto check_accuracy() -> bool
         api);
 
     std::println("{} observations in {:.3f} s, {} logical processors", observations,
-                 std::chrono::duration<double>{elapsed}.count(), processors);
+                 std::chrono::duration<double>{elapsed}.count(), processors.value());
     std::println("child | captures | timing mismatches | stable pairs | memory mismatches | user s | kernel s | "
                  "Working Set | Private Bytes | median CPU % | CPU disagreements");
     bool has_passed = true;
@@ -634,7 +634,7 @@ auto check_saturation(std::chrono::seconds duration) -> bool
         {
             engines.at(i) = std::jthread{
                 [interval = intervals.at(i), pid = child.pid, &recorder = usage.at(i)](const std::stop_token& stop) {
-                    std::uint32_t processors = 0;
+                    std::optional<std::uint32_t> processors;
                     monitoring_api api;
                     api.processor_count = [&processors] { return processors = active_processor_count(); };
                     run_monitoring({.interval = interval,
@@ -649,7 +649,7 @@ auto check_saturation(std::chrono::seconds duration) -> bool
         std::this_thread::sleep_for(duration);
     }
     std::println("{} of saturation, {} logical processors, three engines at the same time", duration,
-                 active_processor_count());
+                 active_processor_count().value());
     bool has_passed = true;
     for (std::size_t i = 0; i < intervals.size(); ++i)
     {

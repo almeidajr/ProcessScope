@@ -31,7 +31,7 @@ struct sample
     std::optional<std::int64_t> kernel = 0;
     std::optional<std::int64_t> creation_time = 1;
     std::chrono::nanoseconds capture{};
-    std::uint32_t processors = 1;
+    std::optional<std::uint32_t> processors = 1;
     process_change change = process_change::none;
     std::optional<double> usage = std::nullopt;
 };
@@ -116,8 +116,8 @@ TEST(cpu_usage, restarts_after_the_processor_count_changes_or_is_unknown)
     static constexpr std::array samples{sample{.user = 0, .processors = 1},
                                         sample{.user = 4 * percent, .processors = 2},
                                         sample{.user = 8 * percent, .processors = 2, .usage = 2.0},
-                                        sample{.user = 12 * percent, .processors = 0},
-                                        sample{.user = 16 * percent, .processors = 0},
+                                        sample{.user = 12 * percent, .processors = std::nullopt},
+                                        sample{.user = 16 * percent, .processors = std::nullopt},
                                         sample{.user = 20 * percent, .processors = 2},
                                         sample{.user = 24 * percent, .processors = 2, .usage = 2.0}};
     expect_usage(samples);
@@ -163,8 +163,6 @@ TEST(cpu_usage, is_unavailable_for_arrivals_and_pid_0_but_not_pid_4)
 
 TEST(cpu_usage, never_spans_a_fallback_or_failed_attempt)
 {
-    constexpr native_failure denied{.operation = native_operation::query, .status = -1};
-    constexpr windows_failure no_snapshot{.operation = windows_operation::create_snapshot, .error = 5};
     listed_processes listed;
     listed.push_back({.pid = ordinary_pid, .executable = "a"});
     const attempt fallback{.result = fallback_snapshot{listed, denied}};

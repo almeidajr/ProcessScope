@@ -55,10 +55,10 @@ static auto monitored_starts(std::span<const char* const> arguments) -> std::vec
 
 TEST(arguments, monitors_at_the_chosen_interval_or_every_second)
 {
-    EXPECT_EQ(monitored_starts(std::array{"--monitor"}), starts({0ms, 1000ms}));
-    EXPECT_EQ(monitored_starts(std::array{"--monitor", "--interval", "500"}), starts({0ms, 500ms}));
-    EXPECT_EQ(monitored_starts(std::array{"--monitor", "--interval", "100"}), starts({0ms, 100ms}));
-    EXPECT_EQ(monitored_starts(std::array{"--interval", "60000", "--monitor"}), starts({0ms, 60000ms}));
+    EXPECT_EQ(monitored_starts(std::array{"--monitor"}), vector_of({0ms, 1000ms}));
+    EXPECT_EQ(monitored_starts(std::array{"--monitor", "--interval", "500"}), vector_of({0ms, 500ms}));
+    EXPECT_EQ(monitored_starts(std::array{"--monitor", "--interval", "100"}), vector_of({0ms, 100ms}));
+    EXPECT_EQ(monitored_starts(std::array{"--interval", "60000", "--monitor"}), vector_of({0ms, 60000ms}));
 }
 
 static void expect_rejected(std::span<const char* const> arguments, std::string_view problem)

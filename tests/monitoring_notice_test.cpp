@@ -11,9 +11,6 @@
 #include <utility>
 #include <vector>
 
-static constexpr native_failure denied{.operation = native_operation::query, .status = -1};
-static constexpr windows_failure no_snapshot{.operation = windows_operation::create_snapshot, .error = 5};
-
 static auto failed(capture_failure native, capture_failure fallback) -> collection_result
 {
     return std::unexpected(collection_failure{.native = native, .fallback = fallback});

@@ -17,9 +17,6 @@
 #include <utility>
 #include <variant>
 
-static constexpr native_failure denied{.operation = native_operation::query, .status = -1};
-static constexpr windows_failure no_snapshot{.operation = windows_operation::create_snapshot, .error = 5};
-
 static auto row(std::uint32_t pid, std::optional<std::int64_t> creation_time, std::string name) -> measured_process
 {
     return {.info = {.pid = pid, .executable = std::move(name)}, .creation_time = creation_time};

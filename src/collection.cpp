@@ -240,9 +240,13 @@ auto collect_processes() -> collection_result
     return collection_detail::collect_processes({});
 }
 
-auto active_processor_count() -> std::uint32_t
+auto active_processor_count() -> std::optional<std::uint32_t>
 {
-    return GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
+    if (const auto count = GetActiveProcessorCount(ALL_PROCESSOR_GROUPS); count != 0)
+    {
+        return count;
+    }
+    return std::nullopt;
 }
 
 static auto awake_ticks() -> ULONGLONG

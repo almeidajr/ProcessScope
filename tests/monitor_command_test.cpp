@@ -31,8 +31,6 @@
 
 using namespace std::chrono_literals;
 
-static constexpr native_failure denied{.operation = native_operation::query, .status = -1};
-static constexpr windows_failure no_snapshot{.operation = windows_operation::create_snapshot, .error = 5};
 static constexpr std::array monitor{"--monitor"};
 static constexpr unsigned pipe_capacity = 4096;
 

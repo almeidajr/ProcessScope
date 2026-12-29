@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cstdint>
 #include <expected>
+#include <optional>
 #include <utility>
 #include <variant>
 
@@ -48,7 +49,6 @@ using collection_result = std::expected<collected_snapshot, collection_failure>;
 
 auto collect_processes() -> collection_result;
 
-// Returns zero if Windows reports a failure.
-auto active_processor_count() -> std::uint32_t;
+auto active_processor_count() -> std::optional<std::uint32_t>;
 
 auto time_asleep() -> std::chrono::steady_clock::duration;

@@ -23,7 +23,7 @@ TEST(monitoring, captures_immediately_then_at_each_interval)
 {
     const std::array script{attempt{.capture = 5ms}, attempt{.capture = 8ms}, attempt{}};
     const auto session = run_script(script, second);
-    EXPECT_EQ(session.capture_starts, starts({0ms, 1000ms, 2000ms}));
+    EXPECT_EQ(session.capture_starts, vector_of({0ms, 1000ms, 2000ms}));
     ASSERT_EQ(session.observations.size(), 3U);
     EXPECT_EQ(session.observations.at(0).number, 1U);
     EXPECT_EQ(session.observations.at(1).number, 2U);
@@ -39,7 +39,7 @@ TEST(monitoring, skips_starts_missed_by_slow_captures_and_consumers)
     const std::array script{attempt{.capture = 2400ms}, attempt{.delivery = 1700ms},
                             attempt{.capture = 600ms, .delivery = 600ms}, attempt{}};
     const auto session = run_script(script, second);
-    EXPECT_EQ(session.capture_starts, starts({0ms, 3000ms, 5000ms, 7000ms}));
+    EXPECT_EQ(session.capture_starts, vector_of({0ms, 3000ms, 5000ms, 7000ms}));
     ASSERT_EQ(session.observations.size(), 4U);
     EXPECT_EQ(session.observations.back().number, 4U);
 }
@@ -48,7 +48,7 @@ TEST(monitoring, uses_a_start_that_falls_exactly_when_the_previous_attempt_ends)
 {
     const std::array script{attempt{.capture = 1000ms}, attempt{.capture = 1500ms, .delivery = 500ms},
                             attempt{.capture = 1000ms + 1ns}, attempt{}};
-    EXPECT_EQ(run_script(script, second).capture_starts, starts({0ms, 1000ms, 3000ms, 5000ms}));
+    EXPECT_EQ(run_script(script, second).capture_starts, vector_of({0ms, 1000ms, 3000ms, 5000ms}));
 }
 
 TEST(monitoring, rejects_intervals_below_the_minimum_without_capturing)
@@ -61,11 +61,8 @@ TEST(monitoring, rejects_intervals_below_the_minimum_without_capturing)
 TEST(monitoring, accepts_the_minimum_interval)
 {
     const std::array script{attempt{}, attempt{}};
-    EXPECT_EQ(run_script(script, 100ms).capture_starts, starts({0ms, 100ms}));
+    EXPECT_EQ(run_script(script, 100ms).capture_starts, vector_of({0ms, 100ms}));
 }
-
-static constexpr native_failure denied{.operation = native_operation::query, .status = -1};
-static constexpr windows_failure no_snapshot{.operation = windows_operation::create_snapshot, .error = 5};
 
 TEST(monitoring, delivers_every_outcome_and_retries_at_the_next_start)
 {
@@ -78,7 +75,7 @@ TEST(monitoring, delivers_every_outcome_and_retries_at_the_next_start)
     const std::array script{failed, attempt{.result = fallback_snapshot{listed, denied}}, attempt{.result = measured},
                             failed};
     const auto session = run_script(script, second);
-    EXPECT_EQ(session.capture_starts, starts({0ms, 1000ms, 2000ms, 3000ms}));
+    EXPECT_EQ(session.capture_starts, vector_of({0ms, 1000ms, 2000ms, 3000ms}));
     ASSERT_EQ(session.observations.size(), 4U);
     const auto& first = session.observations.at(0).result;
     ASSERT_FALSE(first);

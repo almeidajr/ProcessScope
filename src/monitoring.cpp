@@ -66,7 +66,7 @@ static auto known_processes(const collected_snapshot& snapshot) -> std::vector<k
     return processes;
 }
 
-// Compares the process with a snapshot sorted by identity, which can repeat a PID that Windows reused while listing.
+// The snapshot must be sorted by identity. It can repeat a PID that Windows reused while listing.
 static auto change_since(const std::vector<known_process>& snapshot, const known_process& process) -> process_change
 {
     using enum process_change;
@@ -225,7 +225,7 @@ void run_monitoring(const monitoring_session& session, const monitoring_api& api
     auto start = api.now();
     auto asleep = api.time_asleep();
     std::optional<std::chrono::steady_clock::time_point> previous;
-    std::uint32_t previous_processors = 0;
+    std::optional<std::uint32_t> previous_processors;
     std::optional<std::vector<known_process>> baseline;
     std::optional<collection_problem> last_problem;
     std::uint64_t number = 0;
@@ -255,11 +255,11 @@ void run_monitoring(const monitoring_session& session, const monitoring_api& api
         process_changes changes;
         if (result)
         {
-            const bool is_comparable = elapsed > std::chrono::steady_clock::duration::zero() && processors != 0 &&
+            const bool is_comparable = elapsed > std::chrono::steady_clock::duration::zero() && processors > 0U &&
                                        processors == previous_processors;
             changes = update_baseline(baseline, *result,
                                       is_comparable
-                                          ? std::optional{cpu_interval{.elapsed = *elapsed, .processors = processors}}
+                                          ? std::optional{cpu_interval{.elapsed = *elapsed, .processors = *processors}}
                                           : std::nullopt);
         }
         const auto problem = problem_in(result);
@@ -275,7 +275,7 @@ void run_monitoring(const monitoring_session& session, const monitoring_api& api
         previous = completed;
         previous_processors = processors;
         start += interval;
-        // Skip missed starts, but keep one that is due exactly now.
+        // A start that is due exactly now is not missed.
         if (const auto overrun = api.now() - start; overrun > std::chrono::steady_clock::duration::zero())
         {
             start += interval * (((overrun - std::chrono::steady_clock::duration{1}) / interval) + 1);

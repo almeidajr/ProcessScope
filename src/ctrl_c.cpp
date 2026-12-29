@@ -1,16 +1,16 @@
 #include "ctrl_c.h"
 #include <consoleapi.h>
-#include <mutex>
 #include <stop_token>
 #include <system_error>
+#include <wil/resource.h>
 
 // Windows calls the handler on its own thread and passes no context, so it has to find the source through shared state.
-// The mutex keeps the source alive while a handler uses it.
+// The lock keeps the source alive while a handler uses it. Unlike std::mutex, it cannot throw into Windows.
 namespace
 {
 struct handler_state
 {
-    std::mutex guard;
+    wil::srwlock guard;
     std::stop_source* active = nullptr;
 };
 } // namespace
@@ -28,7 +28,7 @@ static auto WINAPI request_stop(DWORD event) -> BOOL
         return FALSE;
     }
     auto& state = shared_state();
-    const std::scoped_lock lock{state.guard};
+    const auto lock = state.guard.lock_exclusive();
     if (state.active != nullptr)
     {
         state.active->request_stop();
@@ -39,7 +39,7 @@ static auto WINAPI request_stop(DWORD event) -> BOOL
 static void set_active(std::stop_source* source)
 {
     auto& state = shared_state();
-    const std::scoped_lock lock{state.guard};
+    const auto lock = state.guard.lock_exclusive();
     state.active = source;
 }
 

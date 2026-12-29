@@ -1,4 +1,5 @@
 #pragma once
+#include "capture_failure.h"
 #include "collection.h"
 #include "monitoring.h"
 #include <algorithm>
@@ -13,12 +14,15 @@
 #include <utility>
 #include <vector>
 
+inline constexpr native_failure denied{.operation = native_operation::query, .status = -1};
+inline constexpr windows_failure no_snapshot{.operation = windows_operation::create_snapshot, .error = 5};
+
 struct attempt
 {
     collection_result result = measured_snapshot{};
     std::chrono::steady_clock::duration capture{};
     std::chrono::steady_clock::duration delivery{};
-    std::uint32_t processors = 1;
+    std::optional<std::uint32_t> processors = 1;
 };
 
 inline constexpr std::chrono::steady_clock::time_point session_start{std::chrono::hours{5}};
@@ -108,9 +112,9 @@ inline auto run_script(std::span<const attempt> script, std::chrono::millisecond
     return run_script(script, interval, std::nullopt);
 }
 
-inline auto starts(std::initializer_list<std::chrono::milliseconds> times) -> std::vector<std::chrono::milliseconds>
+template <typename value> auto vector_of(std::initializer_list<value> values) -> std::vector<value>
 {
-    std::vector<std::chrono::milliseconds> result;
-    result.assign(times);
+    std::vector<value> result;
+    result.assign(values);
     return result;
 }

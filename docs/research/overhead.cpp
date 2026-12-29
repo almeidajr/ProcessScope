@@ -210,7 +210,7 @@ auto measure_shares(std::span<const HANDLE> processes, seconds duration, double 
     }
     const auto start = steady::now();
     std::this_thread::sleep_for(duration);
-    const auto available = seconds{steady::now() - start}.count() * active_processor_count();
+    const auto available = seconds{steady::now() - start}.count() * active_processor_count().value();
     std::vector<processor_share> shares;
     for (std::size_t i = 0; i < processes.size(); ++i)
     {
@@ -713,7 +713,7 @@ auto is_compared_with_preceding_capture(const monitoring_observation& observatio
         return false;
     }
     const auto usage = observation.changes.cpu_usage.at(static_cast<std::size_t>(marker - measured->rows.begin()));
-    const auto available = seconds{*observation.since_previous}.count() * active_processor_count();
+    const auto available = seconds{*observation.since_previous}.count() * active_processor_count().value();
     const auto expected = 100 * static_cast<double>(marker_step(observation.number)) / 1e7 / available;
     return usage.has_value() && std::abs(*usage - expected) < 1e-9;
 }
@@ -1130,7 +1130,7 @@ try
     }
     population processes;
     processes.add(collect_processes());
-    std::println("{} logical processors, {} processes at the end", active_processor_count(), processes.most);
+    std::println("{} logical processors, {} processes at the end", active_processor_count().value(), processes.most);
     std::println("{}", *has_passed ? "PASSED" : "FAILED");
     return *has_passed ? EXIT_SUCCESS : EXIT_FAILURE;
 }
