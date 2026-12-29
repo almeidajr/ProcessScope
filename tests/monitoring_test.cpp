@@ -84,6 +84,7 @@ TEST(monitoring, delivers_every_outcome_and_retries_at_the_next_start)
     const auto& degraded = session.observations.at(1).outcome.value();
     EXPECT_EQ(degraded.processes.at(0).row.info.executable, "System");
     EXPECT_EQ(degraded.cause, capture_failure{denied});
+    EXPECT_EQ(session.observations.at(1).since_previous, 1000ms);
     const auto& successful = session.observations.at(2).outcome.value();
     const auto private_bytes =
         successful.processes.at(0).row.memory.transform([](const auto& memory) { return memory.private_bytes; });
