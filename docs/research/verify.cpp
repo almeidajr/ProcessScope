@@ -1,10 +1,13 @@
 #include "collection.h"
+#include <Windows.h>
+
 #include <algorithm>
 #include <print>
 #include <psapi.h>
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <variant>
 #include <wil/resource.h>
 
 namespace
@@ -32,10 +35,10 @@ void sample(HANDLE process, DWORD pid, int stage)
     for (int i = 0; i < 10; ++i)
     {
         const auto before = psapi(process);
-        const auto result = collect_processes({});
+        const auto result = collect_processes();
         const auto after = psapi(process);
-        require(result && !result->warning, "failed capture or fallback");
-        const auto& rows = std::get<std::vector<measured_process>>(result->snapshot);
+        require(result && std::holds_alternative<measured_snapshot>(*result), "failed capture or fallback");
+        const auto& rows = std::get<measured_snapshot>(*result).rows;
         const auto it = std::ranges::find_if(rows, [pid](const auto& row) { return row.info.pid == pid; });
         require(it != rows.end() && it->info.executable == "prova-雪.exe", "child missing or renamed");
         const counts actual{it->memory.working_set, it->memory.private_bytes};

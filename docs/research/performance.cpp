@@ -1,4 +1,5 @@
 #include "collection.h"
+#include "collection_detail.h"
 #include "table.h"
 #include <algorithm>
 #include <cassert>
@@ -42,16 +43,17 @@ int main(int argc, char** argv)
     for (int i = -10; i < 200; ++i)
     {
         const auto start = clock::now();
-        auto result = collect_processes({});
+        auto result = collect_processes();
         const auto collected = clock::now();
-        if (!result || result->warning)
+        auto* measured = result ? std::get_if<measured_snapshot>(&*result) : nullptr;
+        if (!measured)
         {
             std::println(stderr, "Native capture failed");
             return 1;
         }
-        const auto count = std::get<std::vector<measured_process>>(result->snapshot).size();
+        const auto count = measured->rows.size();
         const auto render = clock::now();
-        const auto table = process_table(std::move(result->snapshot));
+        const auto table = process_table(std::move(measured->rows));
         const auto rendered = clock::now();
         assert(std::ranges::count(table, '\n') == static_cast<std::ptrdiff_t>(count + 1));
         if (i >= 0)
@@ -82,7 +84,7 @@ int main(int argc, char** argv)
     static ULONG capacity;
     static unsigned attempts;
     auto* const ntdll = GetModuleHandleW(L"ntdll.dll");
-    static const auto query = ntdll ? resolve_query(ntdll) : nullptr;
+    static const auto query = ntdll ? collection_detail::resolve_query(ntdll) : nullptr;
     if (!query)
     {
         std::println(stderr, "Missing native query");
@@ -91,20 +93,22 @@ int main(int argc, char** argv)
     for (int i = 0; i < 2; ++i)
     {
         attempts = 0;
-        const auto result = collect_processes({.resolve = [](HMODULE) -> native_query {
-            return [](SYSTEM_INFORMATION_CLASS type, PVOID buffer, ULONG size, PULONG used) -> NTSTATUS {
-                ++attempts;
-                const auto status = query(type, buffer, size, used);
-                if (status == 0 && *used <= size)
-                {
-                    capacity = size;
-                    records.resize(*used);
-                    std::memcpy(records.data(), buffer, *used);
-                }
-                return status;
-            };
-        }});
-        if (!result || result->warning)
+        const auto result =
+            collection_detail::collect_processes({.resolve = [](HMODULE) -> collection_detail::native_query {
+                return [](SYSTEM_INFORMATION_CLASS type, PVOID buffer, ULONG size, PULONG used) -> NTSTATUS {
+                    ++attempts;
+                    const auto status = query(type, buffer, size, used);
+                    if (status == 0 && *used <= size)
+                    {
+                        capacity = size;
+                        records.resize(*used);
+                        std::memcpy(records.data(), buffer, *used);
+                    }
+                    return status;
+                };
+            }});
+        auto* measured = result ? std::get_if<measured_snapshot>(&*result) : nullptr;
+        if (!measured)
         {
             std::println(stderr, "Diagnostic capture failed");
             return 1;
@@ -123,8 +127,7 @@ int main(int argc, char** argv)
             }
             offset += record.NextEntryOffset;
         }
-        std::println("processes {} threads {} capacity {} used {} retries {}",
-                     std::get<std::vector<measured_process>>(result->snapshot).size(), threads, capacity,
+        std::println("processes {} threads {} capacity {} used {} retries {}", measured->rows.size(), threads, capacity,
                      records.size(), attempts - 1);
     }
 }

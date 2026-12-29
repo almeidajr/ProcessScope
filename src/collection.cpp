@@ -1,4 +1,6 @@
 #include "collection.h"
+#include "capture_failure.h"
+#include "collection_detail.h"
 #include "snapshot.h"
 #include <TlHelp32.h>
 #include <algorithm>
@@ -13,11 +15,12 @@
 #include <string>
 #include <string_view>
 #include <utility>
-#include <vector>
 #include <wil/resource.h>
 #include <wil/win32_helpers.h>
 #include <winternl.h>
 
+namespace collection_detail
+{
 static auto make_process_info(std::uint32_t pid, std::wstring_view name) -> std::expected<process_info, capture_failure>
 {
     if (name.empty())
@@ -30,26 +33,27 @@ static auto make_process_info(std::uint32_t pid, std::wstring_view name) -> std:
                                          static_cast<int>(text.size()), nullptr, nullptr);
     if (size == 0)
     {
-        return std::unexpected(capture_failure{.operation = "WideCharToMultiByte", .error = GetLastError()});
+        return std::unexpected(windows_failure{.operation = windows_operation::convert_name, .error = GetLastError()});
     }
     text.resize(static_cast<std::size_t>(size), '\0');
     return process_info{.pid = pid, .executable = std::move(text)};
 }
 
-static auto collect_fallback(tool_help api) -> std::expected<process_snapshot, capture_failure>
+static auto collect_fallback(tool_help api) -> std::expected<listed_processes, capture_failure>
 {
     const wil::unique_tool_help_snapshot snapshot{api.capture(TH32CS_SNAPPROCESS, 0)};
     if (!snapshot)
     {
-        return std::unexpected(capture_failure{.operation = "CreateToolhelp32Snapshot", .error = GetLastError()});
+        return std::unexpected(
+            windows_failure{.operation = windows_operation::create_snapshot, .error = GetLastError()});
     }
     PROCESSENTRY32W entry{};
     entry.dwSize = sizeof(entry);
     if (api.first(snapshot.get(), &entry) == FALSE)
     {
-        return std::unexpected(capture_failure{.operation = "Process32FirstW", .error = GetLastError()});
+        return std::unexpected(windows_failure{.operation = windows_operation::first_entry, .error = GetLastError()});
     }
-    std::vector<process_info> rows;
+    listed_processes rows;
     for (;;)
     {
         auto row = make_process_info(entry.th32ProcessID, std::data(entry.szExeFile));
@@ -65,7 +69,7 @@ static auto collect_fallback(tool_help api) -> std::expected<process_snapshot, c
     }
     if (const auto error = GetLastError(); error != ERROR_NO_MORE_FILES)
     {
-        return std::unexpected(capture_failure{.operation = "Process32NextW", .error = error});
+        return std::unexpected(windows_failure{.operation = windows_operation::next_entry, .error = error});
     }
     return rows;
 }
@@ -75,18 +79,18 @@ auto resolve_query(HMODULE ntdll) -> native_query
     return GetProcAddressByFunctionDeclaration(ntdll, NtQuerySystemInformation);
 }
 
-static auto collect_native(const collection_api& api) -> std::expected<std::vector<measured_process>, capture_failure>
+static auto collect_native(const collection_api& api) -> std::expected<measured_processes, capture_failure>
 {
     auto* const ntdll = api.get_module(L"ntdll.dll");
     if (ntdll == nullptr)
     {
-        return std::unexpected(capture_failure{.operation = "GetModuleHandleW(ntdll.dll)", .error = GetLastError()});
+        return std::unexpected(windows_failure{.operation = windows_operation::lookup_module, .error = GetLastError()});
     }
     const auto query = api.resolve(ntdll);
     if (query == nullptr)
     {
         return std::unexpected(
-            capture_failure{.operation = "GetProcAddress(NtQuerySystemInformation)", .error = GetLastError()});
+            windows_failure{.operation = windows_operation::resolve_export, .error = GetLastError()});
     }
     constexpr ULONG initial = 64UL * 1024;
     constexpr ULONG limit = 64UL * 1024 * 1024;
@@ -106,25 +110,23 @@ static auto collect_native(const collection_api& api) -> std::expected<std::vect
         }
         if (status != mismatch)
         {
-            return std::unexpected(capture_failure{.operation = "NtQuerySystemInformation", .status = status});
+            return std::unexpected(native_failure{.operation = native_operation::query, .status = status});
         }
         if (used > limit || capacity == limit)
         {
-            return std::unexpected(
-                capture_failure{.operation = "NtQuerySystemInformation exceeded 64 MiB", .status = status});
+            return std::unexpected(native_failure{.operation = native_operation::capacity_limit, .status = status});
         }
         capacity = std::min(limit, std::max(capacity * 2, used + initial));
     }
-    return std::unexpected(
-        capture_failure{.operation = "NtQuerySystemInformation exhausted eight attempts", .status = mismatch});
+    return std::unexpected(native_failure{.operation = native_operation::retry_exhaustion, .status = mismatch});
 }
 
-auto collect_processes(const collection_api& api) -> std::expected<collection_result, collection_failure>
+auto collect_processes(const collection_api& api) -> collection_result
 {
     auto native = collect_native(api);
     if (native)
     {
-        return collection_result{.snapshot = std::move(*native)};
+        return measured_snapshot{.rows = std::move(*native)};
     }
     const auto& failure = native.error();
     auto fallback = collect_fallback(api.fallback);
@@ -132,7 +134,7 @@ auto collect_processes(const collection_api& api) -> std::expected<collection_re
     {
         return std::unexpected(collection_failure{.native = failure, .fallback = fallback.error()});
     }
-    return collection_result{.snapshot = std::move(*fallback), .warning = failure};
+    return fallback_snapshot{std::move(*fallback), failure};
 }
 
 static auto is_valid_name(UNICODE_STRING name, std::span<const std::byte> storage) -> bool
@@ -149,42 +151,42 @@ static auto is_valid_name(UNICODE_STRING name, std::span<const std::byte> storag
 }
 
 auto interpret_processes(std::span<const std::byte> buffer, std::size_t used)
-    -> std::expected<std::vector<measured_process>, capture_failure>
+    -> std::expected<measured_processes, capture_failure>
 {
     if (used == 0 || used > buffer.size())
     {
-        return std::unexpected(capture_failure{.operation = "invalid native result length"});
+        return std::unexpected(validation_error::invalid_result_length);
     }
-    std::vector<measured_process> rows;
+    measured_processes rows;
     auto remaining = buffer.first(used);
     for (;;)
     {
         SYSTEM_PROCESS_INFORMATION record{};
         if (remaining.size() < sizeof(record))
         {
-            return std::unexpected(capture_failure{.operation = "truncated native process record"});
+            return std::unexpected(validation_error::truncated_record);
         }
         std::memcpy(&record, remaining.data(), sizeof(record));
         const auto offset = record.NextEntryOffset;
         const auto length = offset == 0 ? remaining.size() : offset;
         if (length < sizeof(record) || length > remaining.size() || offset % alignof(SYSTEM_PROCESS_INFORMATION) != 0)
         {
-            return std::unexpected(capture_failure{.operation = "invalid native record offset"});
+            return std::unexpected(validation_error::invalid_offset);
         }
         const auto data_start = sizeof(record) + (record.NumberOfThreads * sizeof(SYSTEM_THREAD_INFORMATION));
         if (data_start > length)
         {
-            return std::unexpected(capture_failure{.operation = "invalid native thread count"});
+            return std::unexpected(validation_error::invalid_thread_count);
         }
         const auto pid = std::bit_cast<std::uintptr_t>(record.UniqueProcessId);
         if (pid > UINT32_MAX)
         {
-            return std::unexpected(capture_failure{.operation = "native PID out of range"});
+            return std::unexpected(validation_error::pid_out_of_range);
         }
         const auto name = record.ImageName;
         if (!is_valid_name(name, remaining.subspan(data_start, length - data_start)))
         {
-            return std::unexpected(capture_failure{.operation = "invalid native executable name range"});
+            return std::unexpected(validation_error::invalid_name_range);
         }
         auto info = make_process_info(static_cast<std::uint32_t>(pid),
                                       name.Length != 0 ? std::wstring_view{name.Buffer, name.Length / sizeof(wchar_t)}
@@ -201,4 +203,10 @@ auto interpret_processes(std::span<const std::byte> buffer, std::size_t used)
         }
         remaining = remaining.subspan(offset, remaining.size() - offset);
     }
+}
+} // namespace collection_detail
+
+auto collect_processes() -> collection_result
+{
+    return collection_detail::collect_processes({});
 }

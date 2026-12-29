@@ -1,4 +1,6 @@
+#include "capture_failure.h"
 #include "collection.h"
+#include "collection_detail.h"
 #include "native_record.h"
 #include "snapshot.h"
 #include "table.h"
@@ -6,6 +8,7 @@
 
 #include <array>
 #include <bit>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #ifdef _DEBUG
@@ -13,8 +16,6 @@
 #endif
 #include <memory>
 #include <span>
-#include <string_view>
-#include <vector>
 #include <winternl.h>
 
 TEST(native_capture, owns_exact_counters_and_names_after_source_is_cleared)
@@ -25,7 +26,7 @@ TEST(native_capture, owns_exact_counters_and_names_after_source_is_cleared)
     populate(first, UINT32_MAX, L"é漢🌍\x{D800}\t\x{DC00}.exe");
     first.header.WorkingSetSize = UINT64_MAX;
     first.header.PrivatePageCount = 1;
-    const auto result = interpret_processes(std::as_bytes(std::span(source)), sizeof(source));
+    const auto result = collection_detail::interpret_processes(std::as_bytes(std::span(source)), sizeof(source));
     ASSERT_TRUE(result);
     source = {};
     ASSERT_EQ(result->size(), 2U);
@@ -37,51 +38,61 @@ TEST(native_capture, owns_exact_counters_and_names_after_source_is_cleared)
               "4294967295  17592186044416.00                <0.01  é漢🌍\u{fffd}\\u0009\u{fffd}.exe\n");
 }
 
+static void expect_invalid(std::span<const std::byte> buffer, std::size_t used, validation_error reason)
+{
+    const auto result = collection_detail::interpret_processes(buffer, used);
+    ASSERT_FALSE(result);
+    EXPECT_EQ(std::get<validation_error>(result.error()), reason);
+}
+
 TEST(native_capture, rejects_a_bad_record_even_after_a_valid_one)
 {
+    using enum validation_error;
     std::array<test_record, 2> data{};
     const auto buffer = std::as_bytes(std::span(data));
     data.front().header.NextEntryOffset = sizeof(test_record);
     auto& record = data.back().header;
     populate(data.back(), UINT64_MAX, L"over.exe");
-    ASSERT_FALSE(interpret_processes(buffer, buffer.size()));
+    expect_invalid(buffer, buffer.size(), pid_out_of_range);
     populate(data.back(), 2, L"bad.exe");
-    ASSERT_TRUE(interpret_processes(buffer, buffer.size()));
-    EXPECT_FALSE(interpret_processes(buffer, 0));
-    EXPECT_FALSE(interpret_processes(buffer, buffer.size() + 1));
-    EXPECT_FALSE(interpret_processes(buffer, sizeof(test_record) + sizeof(record) - 1));
-    EXPECT_FALSE(interpret_processes(buffer, sizeof(test_record)));
-    for (const ULONG offset : std::array<ULONG, 5>{1UL, sizeof(record) - 8UL, sizeof(record) + 1UL, sizeof(test_record),
-                                                   sizeof(test_record) + 8UL})
+    ASSERT_TRUE(collection_detail::interpret_processes(buffer, buffer.size()));
+    expect_invalid(buffer, 0, invalid_result_length);
+    expect_invalid(buffer, buffer.size() + 1, invalid_result_length);
+    expect_invalid(buffer, sizeof(test_record) + sizeof(record) - 1, truncated_record);
+    expect_invalid(buffer, sizeof(test_record), truncated_record);
+    for (const ULONG offset :
+         std::array<ULONG, 4>{1UL, sizeof(record) - 8UL, sizeof(record) + 1UL, sizeof(test_record) + 8UL})
     {
         record.NextEntryOffset = offset;
-        EXPECT_FALSE(interpret_processes(buffer, buffer.size()));
+        expect_invalid(buffer, buffer.size(), invalid_offset);
     }
+    record.NextEntryOffset = sizeof(test_record);
+    expect_invalid(buffer, buffer.size(), truncated_record);
     record.NextEntryOffset = 0;
     record.NumberOfThreads = UINT32_MAX;
-    EXPECT_FALSE(interpret_processes(buffer, buffer.size()));
+    expect_invalid(buffer, buffer.size(), invalid_thread_count);
     record.NumberOfThreads = 1;
-    EXPECT_FALSE(interpret_processes(buffer, buffer.size()));
+    expect_invalid(buffer, buffer.size(), invalid_name_range);
     record.NumberOfThreads = 0;
     auto& name = record.ImageName;
     const auto valid = name;
     name.Length--;
-    EXPECT_FALSE(interpret_processes(buffer, buffer.size()));
+    expect_invalid(buffer, buffer.size(), invalid_name_range);
     name = valid;
     name.MaximumLength = 2;
-    EXPECT_FALSE(interpret_processes(buffer, buffer.size()));
+    expect_invalid(buffer, buffer.size(), invalid_name_range);
     name = valid;
     ++name.MaximumLength;
-    EXPECT_FALSE(interpret_processes(buffer, buffer.size()));
+    expect_invalid(buffer, buffer.size(), invalid_name_range);
     name = valid;
     name.Buffer = nullptr;
-    EXPECT_FALSE(interpret_processes(buffer, buffer.size()));
+    expect_invalid(buffer, buffer.size(), invalid_name_range);
     name.Buffer = data.front().name.data();
-    EXPECT_FALSE(interpret_processes(buffer, buffer.size()));
+    expect_invalid(buffer, buffer.size(), invalid_name_range);
     name.Buffer = std::bit_cast<wchar_t*>(std::bit_cast<std::uintptr_t>(valid.Buffer) + 1);
-    EXPECT_FALSE(interpret_processes(buffer, buffer.size()));
+    expect_invalid(buffer, buffer.size(), invalid_name_range);
     name.Buffer = &data.back().name.back();
-    EXPECT_FALSE(interpret_processes(buffer, buffer.size()));
+    expect_invalid(buffer, buffer.size(), invalid_name_range);
 }
 
 static constexpr unsigned max_attempts = 8;
@@ -111,6 +122,11 @@ static auto scripted_query(SYSTEM_INFORMATION_CLASS kind, auto* buffer, ULONG ca
     EXPECT_EQ(kind, SystemProcessInformation);
     EXPECT_LE(capacity, limit);
     auto& current = script();
+    if (current.attempts == 0)
+    {
+        constexpr ULONG initial = 64UL * 1024;
+        EXPECT_EQ(capacity, initial);
+    }
     ++current.attempts;
     test_record record;
     record.header.WorkingSetSize = UINT64_MAX;
@@ -134,13 +150,13 @@ static auto reject_fallback(DWORD /*flags*/, DWORD /*pid*/) -> HANDLE
     return INVALID_HANDLE_VALUE;
 }
 
-static auto controlled_api() -> collection_api
+static auto controlled_api() -> collection_detail::collection_api
 {
-    return {.resolve = [](HMODULE) -> native_query { return scripted_query; },
+    return {.resolve = [](HMODULE) -> collection_detail::native_query { return scripted_query; },
             .fallback = {.capture = &reject_fallback}};
 }
 
-static auto reused_pid_query(HMODULE /*ntdll*/) -> native_query
+static auto reused_pid_query(HMODULE /*ntdll*/) -> collection_detail::native_query
 {
     return [](SYSTEM_INFORMATION_CLASS, auto* buffer, ULONG, ULONG* used) -> NTSTATUS {
         auto* row = std::construct_at(static_cast<test_record*>(buffer));
@@ -158,14 +174,14 @@ TEST(collection, keeps_original_counters_after_exit_and_same_name_pid_reuse)
     script() = {};
     auto api = controlled_api();
     api.resolve = reused_pid_query;
-    const auto original = collect_processes(api);
+    const auto original = collection_detail::collect_processes(api);
     EXPECT_EQ(script().attempts, 1U);
-    const auto replacement = collect_processes(api);
+    const auto replacement = collection_detail::collect_processes(api);
     ASSERT_TRUE(original && replacement);
-    EXPECT_TRUE(process_table(replacement->snapshot)
+    EXPECT_TRUE(process_table(std::get<measured_snapshot>(*replacement).rows)
                     .ends_with("         2               0.00                <0.01  brief.exe\n"));
-    EXPECT_TRUE(
-        process_table(original->snapshot).ends_with("         2              <0.01                 0.00  brief.exe\n"));
+    EXPECT_TRUE(process_table(std::get<measured_snapshot>(*original).rows)
+                    .ends_with("         2              <0.01                 0.00  brief.exe\n"));
     EXPECT_EQ(script().attempts, 2U);
     EXPECT_EQ(script().fallbacks, 0U);
 }
@@ -173,12 +189,11 @@ TEST(collection, keeps_original_counters_after_exit_and_same_name_pid_reuse)
 TEST(collection, accepts_only_last_membership_at_attempt_and_buffer_limits)
 {
     script() = {};
-    const auto result = collect_processes(controlled_api());
+    const auto result = collection_detail::collect_processes(controlled_api());
     ASSERT_TRUE(result);
-    EXPECT_FALSE(result->warning);
     EXPECT_EQ(script().attempts, max_attempts);
     EXPECT_EQ(script().fallbacks, 0U);
-    const auto& rows = std::get<std::vector<measured_process>>(result->snapshot);
+    const auto& rows = std::get<measured_snapshot>(*result).rows;
     ASSERT_EQ(rows.size(), 1U);
     EXPECT_EQ(rows.front().info.pid, max_attempts);
     EXPECT_TRUE(rows.front().info.executable.empty());
@@ -186,25 +201,33 @@ TEST(collection, accepts_only_last_membership_at_attempt_and_buffer_limits)
     EXPECT_EQ(rows.front().memory.private_bytes, 1U);
 }
 
-static void expect_rejected(query_script scenario, unsigned attempts, std::string_view operation)
+static void expect_snapshot_denied(const capture_failure& failure)
+{
+    const auto fallback = std::get<windows_failure>(failure);
+    EXPECT_EQ(fallback.operation, windows_operation::create_snapshot);
+    EXPECT_EQ(fallback.error, ERROR_ACCESS_DENIED);
+}
+
+static void expect_rejected(query_script scenario, unsigned attempts, native_operation operation)
 {
     script() = scenario;
-    const auto result = collect_processes(controlled_api());
+    const auto result = collection_detail::collect_processes(controlled_api());
     ASSERT_FALSE(result);
     EXPECT_EQ(script().attempts, attempts);
     EXPECT_EQ(script().fallbacks, 1U);
-    EXPECT_EQ(result.error().native.operation, operation);
-    EXPECT_EQ(result.error().native.status, scenario.failure);
-    EXPECT_EQ(result.error().fallback.error, ERROR_ACCESS_DENIED);
+    EXPECT_EQ(std::get<native_failure>(result.error().native).operation, operation);
+    EXPECT_EQ(std::get<native_failure>(result.error().native).status, scenario.failure);
+    expect_snapshot_denied(result.error().fallback);
 }
 
 TEST(collection, stops_at_limits_and_preserves_both_errors)
 {
-    expect_rejected({.succeed_on = 0, .hint = 0}, max_attempts, "NtQuerySystemInformation exhausted eight attempts");
-    expect_rejected({.succeed_on = 0, .hint = limit + 1}, 1U, "NtQuerySystemInformation exceeded 64 MiB");
-    expect_rejected({.succeed_on = 0, .hint = limit}, 2U, "NtQuerySystemInformation exceeded 64 MiB");
+    using enum native_operation;
+    expect_rejected({.succeed_on = 0, .hint = 0}, max_attempts, retry_exhaustion);
+    expect_rejected({.succeed_on = 0, .hint = limit + 1}, 1U, capacity_limit);
+    expect_rejected({.succeed_on = 0, .hint = limit}, 2U, capacity_limit);
     constexpr auto denied = static_cast<NTSTATUS>(0xc0000022UL);
-    expect_rejected({.succeed_on = 0, .failure = denied}, 1U, "NtQuerySystemInformation");
+    expect_rejected({.succeed_on = 0, .failure = denied}, 1U, query);
 }
 
 #ifdef _DEBUG
@@ -216,7 +239,7 @@ TEST(collection, releases_query_buffers_on_success_and_failure)
         _CrtMemState before{};
         _CrtMemState after{};
         _CrtMemCheckpoint(&before);
-        const bool was_collected = collect_processes(controlled_api()).has_value();
+        const bool was_collected = collection_detail::collect_processes(controlled_api()).has_value();
         _CrtMemCheckpoint(&after);
         EXPECT_EQ(was_collected, succeed_on != 0);
         EXPECT_EQ(std::get<_NORMAL_BLOCK>(std::to_array(after.lSizes)),
