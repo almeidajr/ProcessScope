@@ -1,3 +1,4 @@
+#include "capture_failure.h"
 #include "collection.h"
 #include "command.h"
 #include "native_record.h"
@@ -91,6 +92,12 @@ TEST(process_table, rounds_exact_bytes_in_both_columns_regardless_of_locale)
                                    "4294967295  17592186044416.00                 0.00  large\n");
 }
 
+static auto missing_module(LPCWSTR /*name*/) -> HMODULE
+{
+    SetLastError(ERROR_MOD_NOT_FOUND);
+    return nullptr;
+}
+
 static auto missing_query(HMODULE /*ntdll*/) -> native_query
 {
     SetLastError(ERROR_PROC_NOT_FOUND);
@@ -146,12 +153,8 @@ static auto fail_capture(DWORD /*flags*/, DWORD /*pid*/) -> HANDLE
 
 TEST(command, distinguishes_missing_module_from_missing_export)
 {
-    const auto [status, error, output] = capture_command({.get_module = [](LPCWSTR) -> HMODULE {
-                                                              SetLastError(ERROR_MOD_NOT_FOUND);
-                                                              return nullptr;
-                                                          },
-                                                          .fallback = {.capture = fail_capture}},
-                                                         {});
+    const auto [status, error, output] =
+        capture_command({.get_module = missing_module, .fallback = {.capture = fail_capture}}, {});
     EXPECT_NE(status, 0);
     EXPECT_TRUE(output.empty());
     EXPECT_EQ(error, "GetModuleHandleW(ntdll.dll) failed (Windows error 126)\n"
@@ -216,11 +219,14 @@ static_assert(!std::is_constructible_v<fallback_snapshot, listed_processes>);
 TEST(collection, names_an_unnamed_idle_process)
 {
     const auto result = collect_processes(
-        {.resolve = missing_query,
+        {.get_module = missing_module,
          .fallback = {.capture = test_handle, .first = &idle_entry, .next = fail_entry<ERROR_NO_MORE_FILES>}});
     ASSERT_TRUE(result);
-    const auto& rows = std::get<fallback_snapshot>(*result).rows();
-    EXPECT_EQ(std::get<fallback_snapshot>(*result).native().error, ERROR_PROC_NOT_FOUND);
+    const auto& fallback = std::get<fallback_snapshot>(*result);
+    const auto failure = std::get<windows_failure>(fallback.native());
+    EXPECT_EQ(failure.operation, windows_operation::lookup_module);
+    EXPECT_EQ(failure.error, ERROR_MOD_NOT_FOUND);
+    const auto& rows = fallback.rows();
     ASSERT_EQ(rows.size(), 1U);
     EXPECT_EQ(rows.front().executable, "[System Process]");
 }
@@ -231,7 +237,11 @@ TEST(collection, owns_names_after_entry_reuse_and_closes_the_snapshot)
         {.resolve = missing_query, .fallback = {.capture = test_handle, .first = first_row, .next = &next_row}});
     ASSERT_TRUE(result);
     expect_closed_snapshot();
-    const auto& rows = std::get<fallback_snapshot>(*result).rows();
+    const auto& fallback = std::get<fallback_snapshot>(*result);
+    const auto failure = std::get<windows_failure>(fallback.native());
+    EXPECT_EQ(failure.operation, windows_operation::resolve_export);
+    EXPECT_EQ(failure.error, ERROR_PROC_NOT_FOUND);
+    const auto& rows = fallback.rows();
     ASSERT_EQ(rows.size(), 2U);
     EXPECT_TRUE(std::ranges::any_of(
         rows, [](const auto& row) -> bool { return row.pid == 2 && row.executable == "brief.exe"; }, std::identity{}));

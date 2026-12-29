@@ -1,13 +1,12 @@
 #pragma once
+#include "capture_failure.h"
 #include "snapshot.h"
 #include <Windows.h>
 
 #include <TlHelp32.h>
 #include <cstddef>
 #include <expected>
-#include <optional>
 #include <span>
-#include <string_view>
 #include <utility>
 #include <variant>
 #include <winternl.h>
@@ -27,13 +26,6 @@ struct collection_api
     decltype(&GetModuleHandleW) get_module = &GetModuleHandleW;
     native_query (*resolve)(HMODULE) = &resolve_query;
     tool_help fallback{};
-};
-
-struct capture_failure
-{
-    std::string_view operation;
-    std::optional<DWORD> error = std::nullopt;
-    std::optional<NTSTATUS> status = std::nullopt;
 };
 
 struct collection_failure

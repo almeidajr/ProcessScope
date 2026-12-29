@@ -45,6 +45,7 @@ foreach(target IN ITEMS ProcessScope ProcessScopeTests snapshot)
         target_compile_options(${target}
             PRIVATE
                 /W4
+                /we4062
                 /permissive-
                 /utf-8
                 /Zc:__cplusplus
