@@ -61,6 +61,8 @@ A process that starts and exits between two captures never appears. Windows rese
 
 After a degraded or failed capture, monitoring tries again at the next scheduled capture. Stderr receives one warning when a problem starts and another whenever the outcome or its cause changes, then one message when native collection recovers. The schedule is fixed from the start of monitoring. If a capture or slow output overruns, ProcessScope skips the missed captures and does not number them.
 
+When the computer wakes from sleep, ProcessScope captures within about a second, restarts the schedule from that capture, and reports no changes for it. The elapsed time still includes the sleep.
+
 Files and pipes receive each observation as soon as it is complete. A print failure, flush failure or unrecoverable error stops monitoring with a nonzero exit status.
 
 ## Build and run

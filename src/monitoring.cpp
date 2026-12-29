@@ -128,6 +128,22 @@ static auto notice_for(const std::optional<collection_problem>& previous,
     return current ? monitoring_notice::warning : monitoring_notice::recovery;
 }
 
+// Windows does not count sleep towards the timeout of a wait, so a long wait has to stop regularly to notice a resume.
+static void wait_for_start_or_resume(const std::stop_token& cancellation, std::chrono::steady_clock::time_point start,
+                                     std::chrono::steady_clock::duration asleep, const monitoring_api& api)
+{
+    constexpr std::chrono::seconds resume_check_interval{1};
+    while (!cancellation.stop_requested() && api.time_asleep() == asleep)
+    {
+        const auto now = api.now();
+        if (now >= start)
+        {
+            return;
+        }
+        api.wait(cancellation, std::min(start, now + resume_check_interval));
+    }
+}
+
 void run_monitoring(std::chrono::milliseconds interval, const std::stop_token& cancellation,
                     std::move_only_function<void(monitoring_observation)> consumer, const monitoring_api& api)
 {
@@ -140,12 +156,20 @@ void run_monitoring(std::chrono::milliseconds interval, const std::stop_token& c
         std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::duration::max()) / 2;
     interval = std::min(interval, longest);
     auto start = api.now();
+    auto asleep = api.time_asleep();
     std::optional<std::chrono::steady_clock::time_point> previous;
     std::optional<std::vector<known_process>> baseline;
     std::optional<collection_problem> last_problem;
     std::uint64_t number = 0;
     while (!cancellation.stop_requested())
     {
+        // This also catches a sleep during the previous capture or delivery, whose data must not remain the baseline.
+        if (const auto current = api.time_asleep(); current != asleep)
+        {
+            asleep = current;
+            baseline.reset();
+            start = api.now();
+        }
         auto result = api.capture();
         const auto completed = api.now();
         const auto completed_at = api.wall_clock();
@@ -153,14 +177,15 @@ void run_monitoring(std::chrono::milliseconds interval, const std::stop_token& c
         {
             return;
         }
+        // A sleep that interrupted the capture leaves unclear which side of it the data comes from.
+        if (!result || api.time_asleep() != asleep)
+        {
+            baseline.reset();
+        }
         process_changes changes;
         if (result)
         {
             changes = update_baseline(baseline, *result);
-        }
-        else
-        {
-            baseline.reset();
         }
         const auto problem = problem_in(result);
         const auto notice = notice_for(last_problem, problem);
@@ -179,6 +204,6 @@ void run_monitoring(std::chrono::milliseconds interval, const std::stop_token& c
         {
             start += interval * (((overrun - std::chrono::steady_clock::duration{1}) / interval) + 1);
         }
-        api.wait(cancellation, start);
+        wait_for_start_or_resume(cancellation, start, asleep, api);
     }
 }
