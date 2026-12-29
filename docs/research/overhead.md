@@ -54,6 +54,45 @@ The larger value of the two has to meet the target. At 180 seconds and 16 logica
 
 **Sleep.** Engines at 1 second and 60 seconds observe a real sleep. The first observation after the resume must have no CPU Usage and no changes, and come within 2 seconds awake, even though the 60-second engine was not due. The next one at 1 second must have CPU Usage again. The probe finds the resume by reading the Windows clocks itself every 10 ms. The trial first simulates a sleep that the engine notices, and then one that it misses, which the check has to reject.
 
+## Results at f432065
+
+**Every measured target passed, with no regression found.** These runs follow the [refactor of the modules between capture and output](https://github.com/almeidajr/ProcessScope/issues/79). They used the full `overhead 180` and `latency 200`. The other modes were not repeated.
+
+Windows x64 26H2 build 26300.10253, Ryzen 7 7800X3D, 16 logical processors, Release, standard user, 300 to 324 processes. Every capture was native. The machine was idle apart from background programs.
+
+Shares of the whole machine over 180 seconds, by cycles and by process times:
+
+| Interval | Engine | Target | `ProcessScope.exe`, engine included | Console host | Console overhead by cycles |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 100 ms | 0.2389% / 0.2534% | 1.0% | 0.2970% / 0.2626% | 0.0949% / 0.1036% | 0.1529% |
+| 500 ms | 0.0494% / 0.0505% | 0.5% | 0.0645% / 0.0608% | 0.0244% / 0.0315% | 0.0396% |
+| 1,000 ms | 0.0270% / 0.0336% | 0.25% | 0.0332% / 0.0336% | 0.0156% / 0.0168% | 0.0218% |
+
+Milliseconds as median / p95 / maximum over 200 seconds. The targets are a p95 of 25 ms for capture and 5 ms for handoff.
+
+| Interval | Captures | Capture | Handoff |
+| --- | ---: | ---: | ---: |
+| 100 ms | 2,000 | 4.3692 / 5.0012 / 5.4172 | 0.0122 / 0.0150 / 0.0351 |
+| 500 ms | 400 | 4.2555 / 4.8674 / 5.0367 | 0.0119 / 0.0158 / 0.0255 |
+| 1,000 ms | 201 | 1.6026 / 4.3931 / 5.0186 | 0.0118 / 0.0145 / 0.0234 |
+
+**Compared with [6b8202c](#results-at-6b8202c):**
+
+- Every share by cycles and every capture time is lower, but this run also had about 12% fewer processes.
+- Engine use by process times at 1,000 ms rose from 0.0293% to 0.0336%, while the exact cycle count fell. That counter can overstate the work, as [Method](#method) explains.
+- Some handoff times rose by up to 0.01 ms, with twice as many samples.
+
+**Compared with da094de, the last commit before the refactor,** on the same day with 302 to 308 processes:
+
+- In three alternating runs of `latency 20` per build, the p95 capture was 4.53 to 5.04 ms before and 4.55 to 4.75 ms after. The median at 100 ms was higher after the refactor: 3.69 to 4.40 ms, against 2.23 to 3.41 ms.
+- To check that median, a temporary program timed `collect_processes()` alone in ten alternating runs per build. Back to back, a capture took 1.29 ms and 5.56 million cycles in both builds. With 95 ms pauses, both builds mixed captures of about 2 and 4.4 ms. On average 52% were slow before and 57% after, which is within the variation between runs.
+
+The median therefore depends on how many slow captures a run contains, and the collector itself is not slower. Why captures after a pause split into two groups was not investigated.
+
+**Ctrl+C.** At 100 ms, 1 second and 60 seconds, `--monitor` ran for about 5 seconds with its output redirected. Each run exited 0 within 15 ms, with 53, 6 and 1 complete observations and nothing on stderr.
+
+**No arguments.** Redirected to a file, the output kept its format: the header and 304 rows in PID order. It exited 0 with nothing on stderr.
+
 ## Results at 6b8202c
 
 **Every measured target passed.** The [sleep and resume check](#sleep-and-resume) ran later, at 10138fc.
@@ -62,7 +101,7 @@ Windows x64 26H2 build 26300.10253, Ryzen 7 7800X3D, 16 logical processors, Rele
 
 - Overhead and latency used shorter samples than the commands above: `overhead 60` and `latency 100`. Stop used the full `stop 100`.
 - `stall 30 8` ran 8 stalls per scenario instead of 10, at the same time as the unrecorded warmup of the sustained run. It ended at 14:40:50. Recording began at about 14:41:45, so the two did not overlap.
-- The engine has changed since. The [CPU Usage limit](accuracy.md#cpu-usage-limit) now allows one clock step per processor, which adds a second integer comparison for a process above 101%. The measurements were not repeated.
+- The engine has changed since. The [CPU Usage limit](accuracy.md#cpu-usage-limit) now allows one clock step per processor, which adds a second integer comparison for a process above 101%. Of these measurements, only overhead and latency were [repeated](#results-at-f432065).
 
 ### Overhead
 
