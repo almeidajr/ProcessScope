@@ -51,8 +51,8 @@ static auto change_since(const process_rows& snapshot, const process_row& proces
     {
         return {.change = unknown_continuity, .match = nullptr};
     }
-    const auto match = std::ranges::lower_bound(same_pid, process.creation_time, {}, &process_row::creation_time);
-    if (match != same_pid.end() && match->creation_time == process.creation_time)
+    if (const auto match = std::ranges::lower_bound(same_pid, process.creation_time, {}, &process_row::creation_time);
+        match != same_pid.end() && match->creation_time == process.creation_time)
     {
         return {.change = none, .match = std::to_address(match)};
     }
