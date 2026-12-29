@@ -29,7 +29,7 @@ The first run takes about 20 seconds. Pause other work before the second, which 
 
 **Process changes.** Ten times during that run the probe starts a process between two captures and later ends it. Require exactly one Process Arrival with the right creation time and one Process Departure, each in the next observation, and no changes for the four children.
 
-**101% limit.** One child runs a busy thread per logical processor. Three independent engines observe it at 100, 500 and 1,000 ms during the same period, so 10 minutes cover all three intervals. Their captures coincide at every full second. The engine delivers only capped or unavailable values, so the probe recomputes the uncapped value from the counters in consecutive observations, the engine's elapsed time and its processor count. It requires the engine's result to agree with every recomputed value, mean usage of at least 95% to show saturation, and at most 0.1% of valid samples above 101%. A scripted run checks the same comparison on both sides of the limit first.
+**Limit.** The engine rejects a value only if it exceeds both 101% and the elapsed time plus one clock step of 15.625 ms on every processor. One child runs a busy thread per logical processor. Three independent engines observe it at 100, 500 and 1,000 ms during the same period, so 10 minutes cover all three intervals. Their captures coincide at every full second. The engine delivers only capped or unavailable values, so the probe recomputes the uncapped value from the counters in consecutive observations, the engine's elapsed time and its processor count. It requires the engine's result to agree with every recomputed value, mean usage of at least 95% to show saturation, and at most 0.1% of valid samples above the limit. A scripted run checks the same comparison on both sides of the limit first.
 
 ## Results at f27c19f
 
@@ -46,7 +46,9 @@ The accuracy run passed with no discrepancies.
 
 All 10 arrivals and 10 departures appeared in the expected observation. The engine agreed with every recomputed CPU Usage value.
 
-### 101% limit
+### CPU Usage limit
+
+This run measured the first limit, 101% at every interval. Its results led to the current one, which also [allows one clock step per processor](https://github.com/almeidajr/ProcessScope/issues/69).
 
 **The 10-minute run (`saturate 600`) met the 99.9% requirement only at 1,000 ms.** It exited 1. Builds were paused during the run, and the child used 98.1% of the machine on average.
 

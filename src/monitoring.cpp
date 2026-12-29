@@ -24,7 +24,6 @@ void wait_for_start(const std::stop_token& cancellation, std::chrono::steady_clo
 
 namespace
 {
-// What the next comparison needs to know about a process.
 struct known_process
 {
     process_info info;
@@ -33,7 +32,6 @@ struct known_process
     std::optional<std::int64_t> kernel_time = std::nullopt;
 };
 
-// The processor time available between two consecutive observations. Both values are positive.
 struct cpu_interval
 {
     std::chrono::nanoseconds elapsed;
@@ -99,21 +97,30 @@ static auto ticks_since(std::optional<std::int64_t> before, std::optional<std::i
     return static_cast<std::uint64_t>(*now - *before);
 }
 
-// Decides in exact integers whether the busy ticks of 100 ns exceed 101% of elapsed * processors.
-static auto exceeds_limit(std::uint64_t busy_ticks, const cpu_interval& interval) -> bool
+// Uses only integers, so that rounding cannot move a value across the limit.
+static auto exceeds(std::uint64_t busy_ticks, const cpu_interval& interval, std::uint64_t limit_percent) -> bool
 {
-    constexpr std::uint64_t limit_percent = 101;
     constexpr std::uint64_t scale = 10'000;
     const auto elapsed = static_cast<std::uint64_t>(interval.elapsed.count());
     const auto rate = limit_percent * interval.processors;
     const auto whole = elapsed / scale;
     if (whole > UINT64_MAX / rate)
     {
-        // The limit is beyond any number of ticks.
         return false;
     }
     const auto limit = whole * rate;
     return busy_ticks > limit && busy_ticks - limit > elapsed % scale * rate / scale;
+}
+
+// Windows counts processor time in whole clock steps, so an interval can include one step more on each processor than
+// its length accounts for. That matters most in short intervals. In long ones, 1% covers other timing differences.
+static auto exceeds_limit(std::uint64_t busy_ticks, const cpu_interval& interval) -> bool
+{
+    constexpr std::chrono::microseconds clock_step{15'625};
+    constexpr std::uint64_t whole = 100;
+    constexpr std::uint64_t whole_with_margin = 101;
+    return exceeds(busy_ticks, interval, whole_with_margin) &&
+           exceeds(busy_ticks, {.elapsed = interval.elapsed + clock_step, .processors = interval.processors}, whole);
 }
 
 static auto cpu_usage_since(const std::vector<known_process>& snapshot, const known_process& process,
@@ -133,7 +140,6 @@ static auto cpu_usage_since(const std::vector<known_process>& snapshot, const kn
                               (static_cast<double>(interval.elapsed.count()) * interval.processors));
 }
 
-// Compares the snapshot with the baseline, if there is one, and makes it the new baseline.
 static auto update_baseline(std::optional<std::vector<known_process>>& baseline, const collected_snapshot& snapshot,
                             const std::optional<cpu_interval>& interval) -> process_changes
 {
@@ -164,7 +170,6 @@ static auto update_baseline(std::optional<std::vector<known_process>>& baseline,
     return changes;
 }
 
-// The native cause, with the Tool Help cause when that failed too.
 using collection_problem = std::pair<capture_failure, std::optional<capture_failure>>;
 
 static auto problem_in(const collection_result& result) -> std::optional<collection_problem>

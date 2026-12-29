@@ -12,7 +12,6 @@ struct command_result
     std::string output;
 };
 
-// Runs the command over the scripted session and captures both output streams.
 inline auto capture_command(std::span<const char* const> arguments, scripted_session& session,
                             command_output destination) -> command_result
 {

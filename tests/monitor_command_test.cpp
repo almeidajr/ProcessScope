@@ -123,7 +123,6 @@ TEST(monitor_command, marks_each_change_and_prints_a_departure_before_the_arriva
         << output;
 }
 
-// The outcomes named by the observation lines, in order.
 static auto printed_outcomes(std::string_view output) -> std::string
 {
     std::string outcomes;
@@ -231,7 +230,6 @@ TEST(monitor_command, reports_an_unrecoverable_engine_error)
     EXPECT_NE(status, 0);
 }
 
-// Joins the CPU cells, six characters each, for processes that used these ticks in one second of one processor.
 static auto printed_usage(std::span<const std::int64_t> ticks) -> std::string
 {
     measured_snapshot before;
@@ -265,7 +263,7 @@ TEST(monitor_command, rounds_cpu_usage_to_one_decimal_in_every_locale)
     const auto previous = std::locale::global(std::locale("de-DE", std::locale::all));
     const auto restore = wil::scope_exit([&previous] { std::locale::global(previous); });
     constexpr auto ticks = std::to_array<std::int64_t>(
-        {0, 1, 9'999, 10'000, 14'999, 15'000, 25'000, 9'994'999, 9'995'000, 10'100'000, 10'100'001});
+        {0, 1, 9'999, 10'000, 14'999, 15'000, 25'000, 9'994'999, 9'995'000, 10'156'250, 10'156'251});
     EXPECT_EQ(printed_usage(ticks), "  0.0% <0.1% <0.1%  0.1%  0.1%  0.2%  0.3% 99.9%100.0%100.0%   N/A");
 }
 

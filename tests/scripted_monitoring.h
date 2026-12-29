@@ -25,14 +25,12 @@ inline constexpr std::chrono::steady_clock::time_point session_start{std::chrono
 inline constexpr auto session_wall_start =
     std::chrono::sys_days{std::chrono::year{2026} / 12 / 29} + std::chrono::hours{14} + std::chrono::milliseconds{7};
 
-// Starts once the simulated clock reaches the given time.
 struct scripted_sleep
 {
     std::chrono::steady_clock::duration start;
     std::chrono::steady_clock::duration length;
 };
 
-// A simulated clock that the scripted attempts advance.
 struct scripted_session
 {
     std::vector<attempt> script;
@@ -51,7 +49,6 @@ inline auto make_session(std::span<const attempt> script) -> scripted_session
     return session;
 }
 
-// Spends working time, which a sleep interrupts without shortening it.
 inline void advance(scripted_session& session, std::chrono::steady_clock::duration time)
 {
     session.now += time;
@@ -92,7 +89,6 @@ inline auto scripted_api(scripted_session& session) -> monitoring_api
             .time_asleep = [&session] { return session.asleep; }};
 }
 
-// Runs the real engine over the script and records what it delivers.
 inline auto run_script(std::span<const attempt> script, std::chrono::milliseconds interval,
                        const std::optional<scripted_sleep>& sleep) -> scripted_session
 {

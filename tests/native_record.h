@@ -24,7 +24,6 @@ inline void populate(test_record& record, std::uintptr_t pid, const std::wstring
     record.header.ImageName.Length = static_cast<USHORT>(text.size() * sizeof(wchar_t));
     record.header.ImageName.MaximumLength = sizeof(record.name);
 }
-// Writes one of the 64-bit values that Windows reserves, at its byte offset in the record.
 template <std::size_t offset> void set_reserved(test_record& record, std::int64_t value)
 {
     const auto bytes = std::bit_cast<std::array<BYTE, sizeof(value)>>(value);

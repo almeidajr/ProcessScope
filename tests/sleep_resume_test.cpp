@@ -1,7 +1,6 @@
 #include "collection.h"
 #include "monitoring.h"
 #include "scripted_monitoring.h"
-#include "sleep_time.h"
 #include "snapshot.h"
 #include <gtest/gtest.h>
 
@@ -26,7 +25,6 @@ static auto process(std::uint32_t pid) -> collection_result
     return snapshot;
 }
 
-// Counts the departures in each observation, and checks the numbering and the arrivals.
 static auto departures(const scripted_session& session) -> std::vector<std::size_t>
 {
     std::vector<std::size_t> counts;
@@ -76,7 +74,6 @@ TEST(sleep_resume, starts_a_new_baseline_and_schedule_after_a_sleep_during_deliv
     EXPECT_EQ(departures(session), counts({0, 1, 0, 1}));
 }
 
-// Lists one continuing process that has used this much user time.
 static auto process_after(std::int64_t user_time) -> collection_result
 {
     measured_snapshot snapshot;
@@ -95,7 +92,6 @@ static void expect_usage(const scripted_session& session, std::initializer_list<
     }
 }
 
-// Each capture finds 1% of a second more user time than the one before.
 TEST(sleep_resume, measures_cpu_usage_again_on_the_second_observation_after_a_sleep_while_idle)
 {
     const std::array script{attempt{.result = process_after(0)}, attempt{.result = process_after(100'000)},
@@ -140,7 +136,6 @@ TEST(sleep_resume, captures_nothing_more_when_cancelled_together_with_a_resume)
     EXPECT_EQ(departures(session), counts({0}));
 }
 
-// A constant value lets monitoring tell a resume from any delay between two readings.
 TEST(sleep_resume, reads_a_constant_time_asleep_while_the_computer_is_awake)
 {
     constexpr int readings = 100'000;

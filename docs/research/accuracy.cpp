@@ -177,7 +177,6 @@ struct observed_process
     std::optional<double> cpu_usage;
 };
 
-// Finds the process in a successful observation.
 auto find_process(const monitoring_observation& observation, std::uint32_t pid) -> std::optional<observed_process>
 {
     const auto* measured = observation.result ? std::get_if<measured_snapshot>(&*observation.result) : nullptr;
@@ -205,8 +204,6 @@ struct usage_sample
     bool is_above_limit;
 };
 
-// Recomputes CPU Usage without the limit, from the counters and completion times that the engine used,
-// and compares the result with the capped or unavailable value that the engine delivered.
 class usage_recorder
 {
   public:
@@ -232,7 +229,8 @@ class usage_recorder
         const auto available = elapsed * processors;
         const auto uncapped = 100.0 * 100.0 * static_cast<double>(busy) / static_cast<double>(available);
         // Whole numbers keep rounding from moving a value across the limit.
-        const bool is_above_limit = busy * 100 * 100 > available * 101;
+        const bool is_above_limit =
+            busy * 100 * 100 > available * 101 && busy * 100 > (elapsed + 15'625'000) * processors;
         above_limit += is_above_limit ? 1 : 0;
         const bool agrees = is_above_limit
                                 ? !reported.has_value()
@@ -291,8 +289,8 @@ class usage_recorder
 // Checks the recorder against the engine on both sides of the limit, which a live run may never cross.
 auto check_recorder() -> bool
 {
-    // One processor and one second per capture: 101%, the smallest step above it, then 50%.
-    constexpr std::array<std::int64_t, 4> user_times{0, 10'100'000, 20'200'001, 25'200'001};
+    // One processor and one second per capture: a second and a clock step, the smallest step above that, then 50%.
+    constexpr std::array<std::int64_t, 4> user_times{0, 10'156'250, 20'312'501, 25'312'501};
     std::size_t captures = 0;
     std::stop_source stop;
     monitoring_api api;
@@ -322,7 +320,6 @@ auto check_recorder() -> bool
            recorder.invalid["no baseline"] == 1;
 }
 
-// Nearest rank, with the samples in ascending order.
 auto percentile(std::span<const usage_sample> samples, double percent) -> double
 {
     const auto rank = static_cast<std::size_t>(std::ceil(percent / 100 * static_cast<double>(samples.size())));
@@ -342,7 +339,6 @@ struct child_check
     int memory_mismatches = 0;
 };
 
-// Compares one observation of a child with the reference readings around its capture.
 void compare(child_check& check, const monitoring_observation& observation, std::string_view executable)
 {
     const auto process = find_process(observation, check.child.pid);
@@ -393,11 +389,9 @@ auto did_its_work(std::string_view role, std::chrono::duration<double> user, std
     {
         return kernel > user && kernel > elapsed * 0.25;
     }
-    // More than one processor's worth of time needs several threads.
     return user > elapsed * (role == "multi" ? 1.5 : 0.5);
 }
 
-// Prints the comparison for one child and returns whether it meets every requirement.
 auto report(child_check& check, std::chrono::duration<double> elapsed) -> bool
 {
     using ticks = std::chrono::duration<std::int64_t, std::ratio<1, 10'000'000>>;
@@ -418,7 +412,6 @@ auto report(child_check& check, std::chrono::duration<double> elapsed) -> bool
            check.usage.disagreements == 0 && !check.usage.samples.empty();
 }
 
-// Starts and ends real processes between captures and checks that the next observation reports each change once.
 class change_check
 {
   public:
@@ -428,7 +421,6 @@ class change_check
     {
         constexpr auto cycle = 20;
         const auto phase = observation.number % cycle;
-        // Before the first arrival there is no visitor to look for.
         if (visitor.pid != 0)
         {
             compare_changes(observation, phase);
@@ -544,7 +536,6 @@ auto check_accuracy() -> bool
     return changes.report() && has_passed;
 }
 
-// Prints how often and for how long in a row the console shows N/A. The samples must be in observation order.
 void report_unavailable(const usage_recorder& usage)
 {
     std::map<std::uint64_t, int> runs;
@@ -571,11 +562,10 @@ void report_unavailable(const usage_recorder& usage)
         unavailable += static_cast<std::size_t>(count);
         observations += static_cast<std::size_t>(count);
     }
-    std::println("  N/A in {} of {} observations ({:.4f}%), runs above 101% as length: count {}", unavailable,
+    std::println("  N/A in {} of {} observations ({:.4f}%), runs above the limit as length: count {}", unavailable,
                  observations, 100.0 * static_cast<double>(unavailable) / static_cast<double>(observations), runs);
 }
 
-// Prints the uncapped distribution for one interval and returns whether it meets every requirement.
 auto report(std::chrono::milliseconds interval, usage_recorder& usage) -> bool
 {
     auto& samples = usage.samples;
@@ -601,7 +591,7 @@ auto report(std::chrono::milliseconds interval, usage_recorder& usage) -> bool
     std::println(", max {:.4f}", samples.back().uncapped);
     const auto capped = std::ranges::count_if(samples, [](const auto& sample) { return sample.uncapped > 100; });
     std::println(
-        "  above 100%: {}, above 101%: {} ({:.4f}%), disagreements with the engine: {}", capped, usage.above_limit,
+        "  above 100%: {}, above the limit: {} ({:.4f}%), disagreements with the engine: {}", capped, usage.above_limit,
         100.0 * static_cast<double>(usage.above_limit) / static_cast<double>(samples.size()), usage.disagreements);
     for (const auto& sample : std::span{samples}.last(std::min<std::size_t>(samples.size(), 5)))
     {

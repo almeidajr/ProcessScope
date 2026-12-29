@@ -25,7 +25,6 @@ static constexpr std::int64_t percent = 100'000;
 
 namespace
 {
-// One capture of a process, starting a second after the previous start, and what its observation reports.
 struct sample
 {
     std::optional<std::int64_t> user = 0;
@@ -179,15 +178,15 @@ TEST(cpu_usage, never_spans_a_fallback_or_failed_attempt)
     {
         usage.append_range(observation.changes.cpu_usage);
     }
-    // The failed attempt has no row.
     constexpr std::array<std::optional<double>, 6> expected{std::nullopt, std::nullopt, std::nullopt,
                                                             1.0,          std::nullopt, 1.0};
     EXPECT_TRUE(std::ranges::equal(usage, expected, {}, std::identity{}, std::identity{}));
 }
 
-static constexpr auto limit = 101 * percent;
+// One second plus one clock step of 15.625 ms.
+static constexpr std::int64_t limit = 10'156'250;
 
-TEST(cpu_usage, caps_values_up_to_exactly_101_percent)
+TEST(cpu_usage, caps_values_up_to_exactly_one_clock_step_more_than_elapsed)
 {
     static constexpr std::array samples{sample{}, sample{.user = 99 * percent, .usage = 99.0},
                                         sample{.user = 200 * percent, .usage = 100.0},
@@ -195,7 +194,7 @@ TEST(cpu_usage, caps_values_up_to_exactly_101_percent)
     expect_usage(samples);
 }
 
-TEST(cpu_usage, restarts_after_the_smallest_input_above_101_percent)
+TEST(cpu_usage, restarts_after_the_smallest_input_above_the_limit)
 {
     static constexpr std::array one_tick_more{sample{}, sample{.user = limit, .kernel = 1},
                                               sample{.user = limit + percent, .kernel = 1, .usage = 1.0}};
@@ -205,7 +204,28 @@ TEST(cpu_usage, restarts_after_the_smallest_input_above_101_percent)
     expect_usage(one_nanosecond_less);
 }
 
-// The second capture completes 100 years of 365 days after the first.
+TEST(cpu_usage, allows_one_clock_step_on_every_processor_in_a_short_interval)
+{
+    // The captures complete 100 ms apart, so four processors have 4 * 115.625 ms.
+    static constexpr std::int64_t short_limit = 4'625'000;
+    static constexpr std::array at_limit{sample{.capture = 900ms, .processors = 4},
+                                         sample{.user = short_limit, .processors = 4, .usage = 100.0}};
+    expect_usage(at_limit);
+    static constexpr std::array one_tick_more{sample{.capture = 900ms, .processors = 4},
+                                              sample{.user = short_limit + 1, .processors = 4}};
+    expect_usage(one_tick_more);
+}
+
+TEST(cpu_usage, allows_101_percent_when_that_is_more_than_a_clock_step)
+{
+    // The second capture completes 10 seconds after the first.
+    static constexpr std::int64_t long_limit = 101'000'000;
+    static constexpr std::array at_limit{sample{}, sample{.user = long_limit, .capture = 9s, .usage = 100.0}};
+    expect_usage(at_limit);
+    static constexpr std::array one_tick_more{sample{}, sample{.user = long_limit + 1, .capture = 9s}};
+    expect_usage(one_tick_more);
+}
+
 static constexpr std::chrono::nanoseconds century_capture = std::chrono::hours{876'000} - 1s;
 
 TEST(cpu_usage, decides_the_limit_exactly_for_large_inputs)
