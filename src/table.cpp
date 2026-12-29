@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <format>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <variant>
@@ -49,24 +50,15 @@ static auto mib(std::uint64_t bytes) -> std::string
     return std::format("{}.{:02}", (bytes / unit) + (fraction / scale), fraction % scale);
 }
 
-static auto identity(const process_info& info) -> const process_info&
-{
-    return info; // NOLINT(bugprone-return-const-ref-from-parameter): only borrows rows during the visit.
-}
-static auto identity(const measured_process& row) -> const process_info&
-{
-    return row.info;
-}
-
-static auto render_table(auto& rows) -> std::string
+static auto render_table(auto& rows, auto get_info) -> std::string
 {
     // Even UINT64_MAX rounds to 17 characters, so both headers cover every value.
     std::string table = "       PID  Working Set (MiB)  Private Bytes (MiB)  Executable\n";
     static constexpr auto row_format = "{:10}  {:>17}  {:>19}  ";
-    std::ranges::sort(rows, {}, [](const auto& row) -> std::uint32_t { return identity(row).pid; });
+    std::ranges::sort(rows, {}, [get_info](const auto& row) -> std::uint32_t { return get_info(row).pid; });
     for (const auto& row : rows)
     {
-        const auto& info = identity(row);
+        const auto& info = get_info(row);
         if constexpr (requires { row.memory; })
         {
             table += std::format(row_format, info.pid, mib(row.memory.working_set), mib(row.memory.private_bytes));
@@ -85,7 +77,7 @@ auto process_table(process_snapshot snapshot) -> std::string
 {
     if (auto* rows = std::get_if<std::vector<measured_process>>(&snapshot))
     {
-        return render_table(*rows);
+        return render_table(*rows, std::mem_fn(&measured_process::info));
     }
-    return render_table(std::get<std::vector<process_info>>(snapshot));
+    return render_table(std::get<std::vector<process_info>>(snapshot), std::identity{});
 }
