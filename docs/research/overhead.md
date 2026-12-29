@@ -54,6 +54,76 @@ The larger value of the two has to meet the target. At 180 seconds and 16 logica
 
 **Sleep.** Engines at 1 second and 60 seconds observe a real sleep. The first observation after the resume must have no CPU Usage and no changes, and come within 2 seconds awake, even though the 60-second engine was not due. The next one at 1 second must have CPU Usage again. The probe finds the resume by reading the Windows clocks itself every 10 ms. The trial first simulates a sleep that the engine notices, and then one that it misses, which the check has to reject.
 
-## Results
+## Results at 6b8202c
 
-**Pending.** Only short trials have run.
+**Every measured target passed. The sleep and resume check is still pending** and needs a person. Only its simulated trial has run.
+
+Windows x64 26H2 build 26300.10253, Ryzen 7 7800X3D, 16 logical processors, Release, standard user, 339 to 354 processes. Every capture was native. Three things limit these results:
+
+- Overhead and latency used shorter samples than the commands above: `overhead 60` and `latency 100`. Stop used the full `stop 100`.
+- `stall 30 8` ran 8 stalls per scenario instead of 10, at the same time as the unrecorded warmup of the sustained run. It ended at 14:40:50. Recording began at about 14:41:45, so the two did not overlap.
+- The engine has changed since. The [CPU Usage limit](accuracy.md#cpu-usage-limit) now allows one clock step per processor, which adds a second integer comparison for a process above 101%. The measurements were not repeated.
+
+### Overhead
+
+Shares of the whole machine over 60 seconds, by cycles and by process times:
+
+| Interval | Engine | Target | `ProcessScope.exe`, engine included | Console host | Console overhead by cycles |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 100 ms | 0.2823% / 0.2815% | 1.0% | 0.3814% / 0.3743% | 0.1362% / 0.1172% | 0.2353% |
+| 500 ms | 0.0615% / 0.0570% | 0.5% | 0.0810% / 0.0716% | 0.0445% / 0.0439% | 0.0641% |
+| 1,000 ms | 0.0309% / 0.0293% | 0.25% | 0.0425% / 0.0391% | 0.0338% / 0.0326% | 0.0455% |
+
+One clock tick is 0.0016% of the machine over 60 seconds.
+
+### Latency
+
+Milliseconds as median / p95 / maximum over 100 seconds. The targets are a p95 of 25 ms for capture and 5 ms for handoff.
+
+| Interval | Captures | Capture | Handoff |
+| --- | ---: | ---: | ---: |
+| 100 ms | 1,000 | 5.0506 / 5.2828 / 5.9272 | 0.0118 / 0.0149 / 0.0252 |
+| 500 ms | 200 | 4.9272 / 5.1459 / 5.7170 | 0.0118 / 0.0146 / 0.0216 |
+| 1,000 ms | 101 | 2.4485 / 5.3572 / 5.6425 | 0.0116 / 0.0149 / 0.0157 |
+
+The median capture at 1,000 ms took half as long as the others, with a similar p95. The cause was not investigated.
+
+### Stop
+
+Milliseconds over 100 repetitions each. No capture started and no callback ran after a stop. The target is a p95 below 100 ms for idle stops.
+
+| Stop during | Interval | Median | p95 | Maximum |
+| --- | ---: | ---: | ---: | ---: |
+| Idle | 1 s | 0.1347 | 0.1895 | 0.2861 |
+| Idle | 60 s | 0.1262 | 0.1744 | 0.1935 |
+| Capture | 100 ms | 4.2629 | 5.4766 | 6.8080 |
+| Delivery | 100 ms | 0.0993 | 0.1673 | 0.2295 |
+
+### Stalled display
+
+All 8 stalls of each scenario passed:
+
+- *Healthy* and *interrupted* skipped 298 to 300 observations per stall. The next display showed an observation that was 9 to 106 ms old and compared with the capture 93 to 108 ms before it.
+- *Interrupted* summarized 50 failed and 50 or 51 degraded attempts, two warnings and one recovery each time.
+- *Stopped* had pending data every time and never refreshed the display afterwards.
+
+### Sustained run
+
+One sample per second for 60 minutes, after a 5-minute warmup, in ten parts of 6 minutes. The engine made 38,990 captures including the warmup, about 10 fewer than scheduled.
+
+| Part | Median Private Bytes | Range | Processes |
+| ---: | ---: | ---: | ---: |
+| 1 | 5,627,904 | 2,686,976–6,873,088 | 342–345 |
+| 2 | 5,615,616 | 2,617,344–6,586,368 | 341–343 |
+| 3 | 5,558,272 | 2,600,960–6,537,216 | 340–346 |
+| 4 | 5,447,680 | 3,002,368–7,311,360 | 341–346 |
+| 5 | 5,271,552 | 2,920,448–7,196,672 | 340–344 |
+| 6 | 5,271,552 | 3,026,944–7,196,672 | 340–345 |
+| 7 | 5,271,552 | 2,830,336–7,196,672 | 341–345 |
+| 8 | 5,283,840 | 3,043,328–8,044,544 | 341–347 |
+| 9 | 5,345,280 | 2,957,312–9,011,200 | 342–348 |
+| 10 | 5,296,128 | 2,961,408–7,086,080 | 341–349 |
+
+- **Growth:** the last sample was 92.0 KiB above the first, against a target of at most 5 MiB. The last median was 324 KiB below the first.
+- **Slope:** 112.3 KiB per hour, or 3.19 bytes per capture with a standard error of 1.14. This is below the limit of 16 bytes but positive, at 2.8 standard errors. The error assumes independent samples, so it may be too small. The medians did not rise steadily. One hour cannot rule out slow growth of this size.
+- **Handles:** 66 in every sample.

@@ -2,7 +2,6 @@
 #include "collection.h"
 #include "command.h"
 #include "monitoring.h"
-#include "sleep_time.h"
 #include "snapshot.h"
 #include <Windows.h>
 
@@ -65,14 +64,12 @@ void require(bool is_satisfied, const char* operation)
     }
 }
 
-// Prints the outcome of one requirement and returns it.
 auto check(bool is_satisfied, std::string_view requirement) -> bool
 {
     std::println("  {}: {}", is_satisfied ? "ok" : "FAILED", requirement);
     return is_satisfied;
 }
 
-// Counts native captures and the range of processes in them. Any other outcome would distort a measurement.
 struct population
 {
     std::size_t captures = 0;
@@ -100,7 +97,6 @@ struct population
     }
 };
 
-// Nearest rank.
 auto percentile(std::vector<milliseconds> times, double percent) -> milliseconds
 {
     if (times.empty())
@@ -118,14 +114,12 @@ void print_times(std::string_view name, const std::vector<milliseconds>& times)
                  percentile(times, 50).count(), percentile(times, 95).count(), percentile(times, 100).count());
 }
 
-// The slope of a line through equally spaced values, in units per value, and the standard error of that slope.
 struct line_fit
 {
     double slope;
-    double error;
+    double standard_error;
 };
 
-// Least squares, for at least three values.
 auto fit_line(std::span<const double> values) -> line_fit
 {
     const auto count = static_cast<double>(values.size());
@@ -143,7 +137,7 @@ auto fit_line(std::span<const double> values) -> line_fit
     }
     const auto slope = covariance / offset_squares;
     const auto unexplained = std::max(0.0, value_squares - slope * covariance);
-    return {.slope = slope, .error = std::sqrt(unexplained / (count - 2) / offset_squares)};
+    return {.slope = slope, .standard_error = std::sqrt(unexplained / (count - 2) / offset_squares)};
 }
 
 auto check_statistics() -> bool
@@ -154,13 +148,10 @@ auto check_statistics() -> bool
         times.emplace_back(i);
     }
     const auto rising = fit_line(std::array{3.0, 5.0, 7.0, 9.0});
-    // The squares around the mean sum to 3, of which the slope explains 0.2.
     const auto noisy = fit_line(std::array{0.0, 0.0, 2.0, 0.0});
-    return percentile(times, 95) == 190ms && rising.slope == 2 && rising.error == 0 && noisy.slope == 0.2 &&
-           std::abs(noisy.error - std::sqrt(2.8 / 2 / 5)) < 1e-12;
+    return percentile(times, 95) == 190ms && rising.slope == 2 && rising.standard_error == 0 && noisy.slope == 0.2 &&
+           std::abs(noisy.standard_error - std::sqrt((3 - 0.2) / 2 / 5)) < 1e-12;
 }
-
-// Engine and console overhead
 
 struct processor_counters
 {
@@ -181,7 +172,7 @@ auto read_counters(HANDLE process) -> processor_counters
             .ticks = static_cast<std::int64_t>(wil::filetime::to_int64(kernel) + wil::filetime::to_int64(user))};
 }
 
-// How fast the cycle count of a running thread advances. Other work can only lower a reading, so the highest is best.
+// Other work can only lower a reading, so the highest is the best.
 auto measure_cycle_rate() -> double
 {
     double highest = 0;
@@ -209,7 +200,6 @@ struct processor_share
     double by_times;
 };
 
-// Measures the processes over the same period.
 auto measure_shares(std::span<const HANDLE> processes, seconds duration, double cycle_rate)
     -> std::vector<processor_share>
 {
@@ -245,7 +235,6 @@ struct console_command
     DWORD pid = 0;
 };
 
-// Starts the shipping command in a console of its own with a hidden window.
 auto start_command(std::chrono::milliseconds interval) -> console_command
 {
     console_command command{.job = wil::unique_handle{CreateJobObjectW(nullptr, nullptr)}};
@@ -276,7 +265,7 @@ auto start_command(std::chrono::milliseconds interval) -> console_command
     return command;
 }
 
-// Windows starts one console host as the only child of the command.
+// Windows starts the console host as a child of the process that owns the console.
 auto open_console_host(DWORD parent) -> wil::unique_handle
 {
     const wil::unique_tool_help_snapshot snapshot{CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)};
@@ -320,7 +309,7 @@ auto check_overhead(std::chrono::seconds duration) -> bool
                     {});
             }};
             std::this_thread::sleep_for(settling_time);
-            // The rest of the probe sleeps during the measurement, so the process is the engine.
+            // Every other thread sleeps, so the counters of the process are those of the engine.
             engine_share = measure_shares(std::array{GetCurrentProcess()}, duration, cycle_rate).front();
         }
         const auto command = start_command(interval);
@@ -342,9 +331,6 @@ auto check_overhead(std::chrono::seconds duration) -> bool
     return has_passed;
 }
 
-// Display
-
-// What happened since the last display. It cannot allocate, so its size does not depend on the length of a stall.
 struct interruption_summary
 {
     std::uint64_t observations = 0;
@@ -371,6 +357,7 @@ struct interruption_summary
         }
     }
 };
+// It cannot allocate, so a longer stall cannot make it grow.
 static_assert(std::is_trivially_copyable_v<interruption_summary>);
 
 struct display_update
@@ -380,7 +367,6 @@ struct display_update
     steady::time_point delivered_at;
 };
 
-// Hands observations to a display thread the way a GUI would: only the newest one waits.
 class pending_observation
 {
   public:
@@ -399,7 +385,6 @@ class pending_observation
         changed.notify_one();
     }
 
-    // Waits for an observation. Returns nothing after close().
     auto take() -> std::optional<display_update>
     {
         std::unique_lock lock{guard};
@@ -408,7 +393,6 @@ class pending_observation
         return std::exchange(pending, std::nullopt);
     }
 
-    // Discards the pending observation and returns whether there was one.
     auto close() -> bool
     {
         std::optional<display_update> discarded;
@@ -428,8 +412,6 @@ class pending_observation
     interruption_summary summary;
     bool is_closed = false;
 };
-
-// Capture and handoff latency
 
 auto check_latency(std::chrono::seconds duration) -> bool
 {
@@ -484,8 +466,6 @@ auto check_latency(std::chrono::seconds duration) -> bool
     return has_passed;
 }
 
-// Stop latency
-
 enum class stop_point : std::uint8_t
 {
     idle,
@@ -500,7 +480,6 @@ struct stopped_session
     int deliveries;
 };
 
-// Runs one session and stops it during the wait after the first observation, or during the second capture or delivery.
 auto stop_session(stop_point point, std::chrono::milliseconds interval, milliseconds delay) -> stopped_session
 {
     std::binary_semaphore reached{0};
@@ -566,7 +545,6 @@ auto check_stops(int repetitions) -> bool
         int unexpected = 0;
         for (int i = 0; i < repetitions; ++i)
         {
-            // Spread idle stops over most of a second, after the delivery and before the next start.
             const auto delay = point == stop_point::idle ? 20ms + milliseconds{900.0 * i / repetitions} : 0ms;
             const auto session = stop_session(point, interval, delay);
             latencies.push_back(session.latency);
@@ -582,8 +560,6 @@ auto check_stops(int repetitions) -> bool
     }
     return has_passed;
 }
-
-// Sustained run
 
 struct memory_sample
 {
@@ -609,7 +585,6 @@ struct memory_part
     double handles;
 };
 
-// Prints the medians and ranges of consecutive samples and returns the medians.
 auto summarize(std::span<const memory_sample> samples) -> memory_part
 {
     const auto values = [samples](auto member) {
@@ -631,7 +606,6 @@ auto summarize(std::span<const memory_sample> samples) -> memory_part
     return medians;
 }
 
-// Fits a line through one sample per second and returns whether nothing accumulates.
 auto report_memory(std::span<const memory_sample> samples, const memory_part& first, const memory_part& last) -> bool
 {
     std::vector<double> bytes;
@@ -646,7 +620,7 @@ auto report_memory(std::span<const memory_sample> samples, const memory_part& fi
     constexpr auto captures_per_second = 10;
     const auto bytes_line = fit_line(bytes);
     const auto bytes_per_capture = bytes_line.slope / captures_per_second;
-    const auto error_per_capture = bytes_line.error / captures_per_second;
+    const auto error_per_capture = bytes_line.standard_error / captures_per_second;
     std::println("  Private Bytes: first {:.0f}, last {:.0f}, slope {:.1f} KiB/h or {:.2f} bytes per capture, "
                  "standard error {:.2f}",
                  bytes.front(), bytes.back(), bytes_line.slope * seconds_per_hour / kibibyte, bytes_per_capture,
@@ -664,13 +638,12 @@ auto report_memory(std::span<const memory_sample> samples, const memory_part& fi
     return check(last.handles <= first.handles, "no accumulating handles") && has_passed;
 }
 
-// Runs the shipping command without its output, so that the engine, the formatting and Ctrl+C handling all count.
 auto check_sustained(std::chrono::seconds warmup, std::chrono::seconds duration) -> bool
 {
     constexpr std::size_t parts = 10;
     const auto expected = static_cast<std::size_t>(duration.count());
     const auto part_size = expected / parts;
-    // Allocated in full before the warmup, so that the probe itself does not grow.
+    // Allocated before the warmup, so that the probe itself does not grow.
     std::vector<memory_sample> samples(expected);
     std::size_t taken = 0;
     std::vector<memory_part> summaries;
@@ -716,10 +689,8 @@ auto check_sustained(std::chrono::seconds warmup, std::chrono::seconds duration)
     return report_memory(samples, summaries.front(), summaries.back()) && is_native;
 }
 
-// Stalled display
-
-// An extra process whose processor time grows by a different step in every capture. Its CPU Usage therefore shows
-// which two captures the engine compared.
+// An added process that uses a different amount of processor time in every capture, so that its CPU Usage shows which
+// two captures the engine compared.
 constexpr std::uint32_t marker_pid = 0xFFFFFFFE;
 
 auto marker_step(std::uint64_t capture) -> std::int64_t
@@ -747,7 +718,6 @@ auto is_compared_with_preceding_capture(const monitoring_observation& observatio
     return usage.has_value() && std::abs(*usage - expected) < 1e-9;
 }
 
-// Captures real processes and the marker. During a stall it can also replace captures with failures and fallbacks.
 class interrupted_capture
 {
   public:
@@ -756,7 +726,6 @@ class interrupted_capture
     {
     }
 
-    // Called by the display thread.
     void begin_stall()
     {
         stalled_at = steady::now();
@@ -864,7 +833,6 @@ auto check_stalls(std::string_view name, bool is_interrupting, std::chrono::seco
     return has_passed;
 }
 
-// Stops monitoring halfway through a stall, then waits for the display to wake up and find nothing.
 auto check_stopped_stalls(std::chrono::seconds stall, int stalls) -> bool
 {
     int stopped = 0;
@@ -913,8 +881,6 @@ auto check_stalled_displays(std::chrono::seconds stall, int stalls) -> bool
     return check(stopped.get(), "stopping discards pending data") && has_passed;
 }
 
-// Sleep and resume
-
 using asleep_clock = std::function<steady::duration()>;
 
 // Time awake stands still during sleep, so its value when sleep began is also its value at the resume.
@@ -962,7 +928,6 @@ struct resume
     steady::duration asleep_before;
 };
 
-// Prints the observations around the resume and returns whether the first one after it is a prompt fresh baseline.
 auto report_resume(std::chrono::milliseconds interval, std::span<const logged_observation> log, const resume& resumed)
     -> bool
 {
@@ -997,8 +962,6 @@ auto report_resume(std::chrono::milliseconds interval, std::span<const logged_ob
            has_passed;
 }
 
-// Waits for the computer to sleep and resume while two engines monitor it. The probe's own clock tells it when that
-// happens. The trial replaces that clock, the engine's clock or both.
 auto watch_sleep(std::chrono::seconds patience, const asleep_clock& probe_clock, const asleep_clock& engine_clock)
     -> bool
 {
@@ -1063,7 +1026,6 @@ auto check_sleep(std::chrono::seconds patience) -> bool
     return watch_sleep(patience, &time_asleep, &time_asleep);
 }
 
-// Simulates a sleep to show that the check accepts a fresh baseline and rejects an engine that missed the resume.
 auto try_sleep_check() -> bool
 {
     const auto simulated_sleep = [] {
@@ -1079,7 +1041,6 @@ auto try_sleep_check() -> bool
     return check(is_rejected, "a missed resume is rejected") && has_passed;
 }
 
-// Returns nothing unless every argument is a positive whole number.
 auto parse_numbers(std::span<const std::string_view> arguments) -> std::optional<std::vector<int>>
 {
     std::vector<int> numbers;
@@ -1096,7 +1057,6 @@ auto parse_numbers(std::span<const std::string_view> arguments) -> std::optional
     return numbers;
 }
 
-// Returns nothing for unknown arguments.
 auto run_check(std::span<const std::string_view> arguments) -> std::optional<bool>
 {
     const auto numbers = arguments.empty() ? std::nullopt : parse_numbers(arguments.subspan(1));
