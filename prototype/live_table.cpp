@@ -1,7 +1,7 @@
 // PROTOTYPE, throwaway. Answers https://github.com/almeidajr/ProcessScope/issues/99
 // Three variants of the live process table on the real monitoring engine: --variant=A|B|C, or Ctrl+1/2/3 while running.
 //   A Live:    rows re-sort on every observation, a Change column, ended rows stay in place for 3 s.
-//   B Settled: values update live, but rows move, appear and leave only every 5 s, and not while the table is in use.
+//   B Settled (chosen): values update live, but rows move, appear and leave only every 5 s, and not while the table is in use.
 //   C Split:   rows never move until F5 or a header click; starts and ends go to a separate list below.
 // The Prototype menu changes each choice on its own. --bench=<file> measures every combination and exits.
 #include "monitoring.h"
@@ -128,7 +128,7 @@ static auto variant(wchar_t letter) -> options
     switch (letter)
     {
     case L'B':
-        return {{name, cpu, working_set, private_bytes, pid}, cpu, true, movement::settled, changes::inline_text, 1, true, true, false};
+        return {{name, pid, cpu, working_set, private_bytes}, cpu, true, movement::settled, changes::inline_text, 1, true, true, false};
     case L'C':
         return {{pid, name, cpu, working_set, private_bytes}, name, false, movement::manual, changes::separate_list, 1, true, true, false};
     default:
@@ -166,6 +166,7 @@ class table_state
     std::vector<shown_process> rows;
     int waiting = 0; // Arrivals not shown until the rows may move.
     bool has_baseline = false;
+    bool was_degraded = false;
     steady::time_point sorted_at{};
 
     struct change_event
@@ -183,15 +184,16 @@ class table_state
         std::vector<change_event> events;
         std::vector<shown_process> current;
         std::unordered_multimap<std::uint32_t, std::size_t> by_pid;
-        for (const auto& [row, change, cpu] : snapshot.processes)
+        for (const auto& [row, engine_change, cpu] : snapshot.processes)
         {
             by_pid.emplace(row.info.pid, current.size());
             current.push_back({.pid = row.info.pid, .name = widen(row.info.executable), .creation_time = row.creation_time,
                                .memory = row.memory, .cpu = cpu,
-                               .state = change == process_change::unknown_continuity ? mark::unknown : mark::none,
                                .marked_at = now});
         }
         const bool marks = has_baseline && is_comparable;
+        // A degraded capture has no creation times at all. The status line says so once, instead of every row.
+        const bool has_identities = !snapshot.cause && !std::exchange(was_degraded, snapshot.cause.has_value());
         std::vector<bool> is_used(current.size());
         std::vector<shown_process> next;
         for (auto& old : rows)
@@ -209,6 +211,11 @@ class table_state
             {
                 is_used[*match] = true;
                 auto updated = std::move(current[*match]);
+                // PID 0 is idle time, which cannot restart.
+                if (marks && has_identities && updated.pid != 0 && (!updated.creation_time || !old.creation_time))
+                {
+                    updated.state = mark::unknown;
+                }
                 if (!updated.creation_time)
                 {
                     updated.creation_time = old.creation_time; // Lets recovery confirm or reject the match.
@@ -431,7 +438,7 @@ class main_window
             const auto which = chosen.columns[i];
             static constexpr std::array widths{260, 80, 80, 130, 140, 90};
             LVCOLUMNW added{.mask = LVCF_FMT | LVCF_WIDTH | LVCF_TEXT,
-                            .fmt = which == column::name || which == column::change ? LVCFMT_LEFT : LVCFMT_RIGHT,
+                            .fmt = which == column::name || which == column::pid || which == column::change ? LVCFMT_LEFT : LVCFMT_RIGHT,
                             .cx = scaled(widths[static_cast<std::size_t>(which)]),
                             .pszText = const_cast<wchar_t*>(heading(which))};
             ListView_InsertColumn(list, i, &added);
@@ -490,6 +497,7 @@ class main_window
     steady::time_point skipped_at{};
     std::wstring lost_selection;
     std::uint64_t number = 0;
+    std::optional<observed_snapshot> latest;
     struct logged_change
     {
         std::wstring time, what, pid, name;
@@ -767,7 +775,9 @@ class main_window
         switch (id)
         {
         case sort_now:
-            return show_rows([this] { table.sort(chosen); });
+            // Also shows waiting arrivals.
+            show_rows([this] { latest ? void(table.apply(*latest, chosen, true, true)) : table.sort(chosen); });
+            return update_status();
         case toggle_shown_cpu:
             chosen.sorts_by_shown_cpu = !chosen.sorts_by_shown_cpu;
             break;
@@ -809,7 +819,7 @@ class main_window
 
     void sort_by(column which)
     {
-        chosen.is_descending = chosen.sort_by == which ? !chosen.is_descending : which != column::name && which != column::pid;
+        chosen.is_descending = chosen.sort_by == which && !chosen.is_descending;
         chosen.sort_by = which;
         show_rows([this] { table.sort(chosen); });
         show_sort_arrow();
@@ -1083,7 +1093,8 @@ class main_window
             table.has_baseline = false;
             return update_status();
         }
-        const auto& snapshot = *observation->outcome;
+        latest = std::move(*observation->outcome);
+        const auto& snapshot = *latest;
         health = std::format(L"{} processes  \u2022  {}  \u2022  {}", snapshot.processes.size(), time,
                              snapshot.cause ? L"Degraded: no CPU or memory values" : L"Healthy");
         const bool is_in_use = now - used_at < in_use_time;
@@ -1239,7 +1250,21 @@ static auto check_rules() -> bool
     // Without creation times, PID and name keep the match.
     const auto kept = table.rows[1];
     table.apply({.processes = {process(1, "a", std::nullopt, std::nullopt)}, .departures = {}, .cause = {}}, chosen, true, true);
-    return is_right && table.find(kept) >= 0 && table.rows[table.find(kept)].creation_time == 1;
+    is_right = is_right && table.find(kept) >= 0 && table.rows[table.find(kept)].creation_time == 1;
+    table_state degraded;
+    degraded.apply({.processes = {process(1, "a", 1, 5.0)}, .departures = {}, .cause = {}}, chosen, true, true);
+    degraded.apply({.processes = {process(1, "a", std::nullopt, std::nullopt)}, .departures = {}, .cause = validation_error::truncated_record}, chosen, true, true);
+    is_right = is_right && degraded.rows.size() == 1 && degraded.rows[0].state == mark::none;
+    const auto recovered = degraded.apply({.processes = {process(1, "a", 2, 5.0)}, .departures = {}, .cause = {}}, chosen, true, true);
+    // Waiting arrivals appear once the rows may move.
+    auto settled = variant(L'B');
+    table_state waiting;
+    waiting.apply({.processes = {process(1, "a", 1, 5.0)}, .departures = {}, .cause = {}}, settled, true, true);
+    const observed_snapshot two{.processes = {process(1, "a", 1, 5.0), process(2, "b", 1, 1.0)}, .departures = {}, .cause = {}};
+    waiting.apply(two, settled, false, true);
+    is_right = is_right && waiting.waiting == 1 && waiting.rows.size() == 1;
+    waiting.apply(two, settled, true, true);
+    return is_right && recovered.size() == 2 && waiting.waiting == 0 && waiting.rows.size() == 2 && waiting.rows[1].state == mark::arrived;
 }
 
 static void live_briefly()
