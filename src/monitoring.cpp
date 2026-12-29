@@ -45,12 +45,11 @@ void run_monitoring(std::chrono::milliseconds interval, const std::stop_token& c
                   .since_previous = previous.transform([completed](auto time) -> auto { return completed - time; }),
                   .result = std::move(result)});
         previous = completed;
-        // A start that is due exactly now is still on time. Earlier ones were missed.
-        const auto ready = api.now();
         start += interval;
-        while (start < ready)
+        // Skip missed starts, but keep one that is due exactly now.
+        if (const auto overrun = api.now() - start; overrun > std::chrono::steady_clock::duration::zero())
         {
-            start += interval;
+            start += interval * (((overrun - std::chrono::steady_clock::duration{1}) / interval) + 1);
         }
         api.wait(cancellation, start);
     }

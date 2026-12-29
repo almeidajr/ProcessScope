@@ -1,96 +1,24 @@
 #include "command.h"
-#include "capture_failure.h"
+#include "arguments.h"
 #include "collection.h"
+#include "ctrl_c.h"
+#include "diagnostics.h"
+#include "monitoring.h"
 #include "table.h"
 #include <cerrno>
-#include <cstdint>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <exception>
 #include <format>
 #include <print>
+#include <span>
+#include <stop_token>
 #include <string>
 #include <string_view>
 #include <system_error>
 #include <utility>
 #include <variant>
-
-static auto diagnostic(windows_operation reason) -> std::string_view
-{
-    using enum windows_operation;
-    switch (reason)
-    {
-    case lookup_module:
-        return "GetModuleHandleW(ntdll.dll)";
-    case resolve_export:
-        return "GetProcAddress(NtQuerySystemInformation)";
-    case convert_name:
-        return "WideCharToMultiByte";
-    case create_snapshot:
-        return "CreateToolhelp32Snapshot";
-    case first_entry:
-        return "Process32FirstW";
-    case next_entry:
-        return "Process32NextW";
-    }
-    std::unreachable();
-}
-
-static auto diagnostic(native_operation reason) -> std::string_view
-{
-    using enum native_operation;
-    switch (reason)
-    {
-    case query:
-        return "NtQuerySystemInformation";
-    case capacity_limit:
-        return "NtQuerySystemInformation exceeded 64 MiB";
-    case retry_exhaustion:
-        return "NtQuerySystemInformation exhausted eight attempts";
-    }
-    std::unreachable();
-}
-
-static auto diagnostic(validation_error reason) -> std::string_view
-{
-    using enum validation_error;
-    switch (reason)
-    {
-    case invalid_result_length:
-        return "invalid native result length";
-    case truncated_record:
-        return "truncated native process record";
-    case invalid_offset:
-        return "invalid native record offset";
-    case invalid_thread_count:
-        return "invalid native thread count";
-    case pid_out_of_range:
-        return "native PID out of range";
-    case invalid_name_range:
-        return "invalid native executable name range";
-    }
-    std::unreachable();
-}
-
-static auto describe(windows_failure failure) -> std::string
-{
-    return std::format("{} failed (Windows error {})", diagnostic(failure.operation), failure.error);
-}
-
-static auto describe(native_failure failure) -> std::string
-{
-    return std::format("{} (NTSTATUS {:#010x})", diagnostic(failure.operation),
-                       static_cast<std::uint32_t>(failure.status));
-}
-
-static auto describe(validation_error failure) -> std::string
-{
-    return std::format("{}", diagnostic(failure));
-}
-
-static auto describe_capture_failure(capture_failure failure) -> std::string
-{
-    return std::visit([](auto reason) -> std::string { return describe(reason); }, failure);
-}
 
 static auto render_and_warn_on_fallback(collected_snapshot snapshot) -> std::string
 {
@@ -99,9 +27,28 @@ static auto render_and_warn_on_fallback(collected_snapshot snapshot) -> std::str
         return process_table(std::move(measured->rows));
     }
     auto& fallback = std::get<fallback_snapshot>(snapshot);
-    std::println(stderr, "warning: {}. Tool Help supplied the process list without memory measurements.",
-                 describe_capture_failure(fallback.native()));
+    std::println(stderr, "{}", fallback_warning(fallback.native()));
     return process_table(std::move(fallback).rows());
+}
+
+static auto write_output(std::string_view text, command_output output) -> bool
+{
+    try
+    {
+        output.print(text);
+    }
+    catch (const std::system_error& failure)
+    {
+        std::println(stderr, "print failed: {}", failure.what());
+        return false;
+    }
+    if (output.flush(stdout) != 0)
+    {
+        const int flush_error = errno;
+        std::println(stderr, "flush failed (errno {})", flush_error);
+        return false;
+    }
+    return true;
 }
 
 auto run_command(collection_result result, command_output output) -> int
@@ -112,21 +59,73 @@ auto run_command(collection_result result, command_output output) -> int
                      describe_capture_failure(result.error().fallback));
         return EXIT_FAILURE;
     }
-    const auto table = render_and_warn_on_fallback(std::move(*result));
-    try
+    return write_output(render_and_warn_on_fallback(std::move(*result)), output) ? EXIT_SUCCESS : EXIT_FAILURE;
+}
+
+static auto header_line(const monitoring_observation& observation, std::string_view outcome) -> std::string
+{
+    using std::chrono::milliseconds;
+    const std::chrono::zoned_time local{std::chrono::current_zone(),
+                                        std::chrono::floor<milliseconds>(observation.completed_at)};
+    const auto elapsed = observation.since_previous
+                             .transform([](auto time) -> std::string {
+                                 return std::format("{} ms", std::chrono::round<milliseconds>(time).count());
+                             })
+                             .value_or("N/A");
+    return std::format("Observation {} | {:%T} | {} | {}\n", observation.number, local, elapsed, outcome);
+}
+
+static auto render_and_warn(monitoring_observation observation) -> std::string
+{
+    if (!observation.result)
     {
-        output.print(table);
+        std::println(stderr, "{}", collection_warning(observation.result.error()));
+        return header_line(observation, "Failed");
     }
-    catch (const std::system_error& failure)
+    if (auto* measured = std::get_if<measured_snapshot>(&*observation.result))
     {
-        std::println(stderr, "print failed: {}", failure.what());
+        return header_line(observation, "Successful") + monitoring_table(std::move(measured->rows));
+    }
+    auto& fallback = std::get<fallback_snapshot>(*observation.result);
+    std::println(stderr, "{}", fallback_warning(fallback.native()));
+    return header_line(observation, "Degraded") + monitoring_table(std::move(fallback).rows());
+}
+
+static auto run_monitor(std::chrono::milliseconds interval, std::stop_source& cancellation, command_output output,
+                        const monitoring_api& api) -> int
+try
+{
+    const auto ctrl_c = cancel_on_ctrl_c(cancellation);
+    int status = EXIT_SUCCESS;
+    const auto print = [&](monitoring_observation observation) -> void {
+        if (!write_output(render_and_warn(std::move(observation)), output))
+        {
+            status = EXIT_FAILURE;
+            cancellation.request_stop();
+        }
+    };
+    run_monitoring(interval, cancellation.get_token(), print, api);
+    return status;
+}
+catch (const std::exception& failure)
+{
+    std::println(stderr, "monitoring stopped: {}", failure.what());
+    return EXIT_FAILURE;
+}
+
+auto run_command(std::span<const char* const> arguments, std::stop_source cancellation, command_output output,
+                 const monitoring_api& api) -> int
+{
+    const auto mode = parse_arguments(arguments);
+    if (!mode)
+    {
+        std::println(stderr, "Unrecognized arguments.\n{}", usage_text);
         return EXIT_FAILURE;
     }
-    if (output.flush(stdout) != 0)
+    if (*mode == command_mode::snapshot)
     {
-        const int flush_error = errno;
-        std::println(stderr, "flush failed (errno {})", flush_error);
-        return EXIT_FAILURE;
+        return run_command(api.capture(), output);
     }
-    return EXIT_SUCCESS;
+    constexpr std::chrono::milliseconds interval{1000};
+    return run_monitor(interval, cancellation, output, api);
 }

@@ -12,7 +12,15 @@ endif()
 
 find_package(wil CONFIG REQUIRED)
 
-add_library(snapshot STATIC src/table.cpp src/command.cpp src/collection.cpp src/monitoring.cpp)
+add_library(snapshot STATIC
+    src/table.cpp
+    src/command.cpp
+    src/collection.cpp
+    src/monitoring.cpp
+    src/diagnostics.cpp
+    src/arguments.cpp
+    src/ctrl_c.cpp
+)
 add_executable(ProcessScope src/main.cpp)
 target_link_libraries(ProcessScope PRIVATE snapshot)
 enable_testing()

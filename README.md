@@ -21,6 +21,24 @@ ProcessScope reads each PID, name and pair of counters from the same Windows rec
 
 If native collection fails, ProcessScope prints a fresh Tool Help list with `N/A` in both columns throughout and one warning on stderr. If both sources fail, it reports both causes on stderr and prints no table. Collection, print and flush failures return a nonzero exit status. Output failures can leave a partial table.
 
+### Continuous monitoring
+
+Run `ProcessScope.exe --monitor` to capture immediately and then every second until Ctrl+C, which exits with status zero. Each capture appends a numbered Monitoring Observation, starting with a line such as:
+
+```text
+Observation 12 | 14:32:05.123 | 1003 ms | Successful
+```
+
+The line shows the observation number, the local time when the capture completed, the actual time since the previous observation (`N/A` for the first) and the outcome:
+
+- **Successful** has a fresh table with the memory measurements described above.
+- **Degraded** has a fresh Tool Help list with `N/A` in both memory columns because native collection failed.
+- **Failed** has no table because both sources failed.
+
+Rows are sorted by numeric PID. A degraded or failed capture prints a warning on stderr and monitoring tries again at the next scheduled capture. The schedule is fixed from the start of monitoring. If a capture or slow output overruns, ProcessScope skips the missed captures and does not number them.
+
+Files and pipes receive each observation as soon as it is complete. A print failure, flush failure or unrecoverable error stops monitoring with a nonzero exit status. ProcessScope rejects any other arguments, prints usage on stderr and exits with a nonzero status.
+
 ## Build and run
 
 ProcessScope targets Windows x64 and uses C++23. Install Visual Studio with the Desktop development with C++ workload, MSVC Build Tools 14.52 (compiler 19.52.37029) or newer, and a Windows SDK. Use CMake 4.5 or newer, Ninja, and vcpkg. If Visual Studio bundles an older CMake, install CMake separately and put it first on `PATH`. The vcpkg manifest supplies the Windows Implementation Library (WIL) and GoogleTest.
