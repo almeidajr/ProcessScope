@@ -1,0 +1,59 @@
+# Measure monitoring overhead, latency and long runs on Windows x64
+
+Run these manual checks before the first monitoring release and after changes to collection, the engine or its schedule. Keep them outside CI. The [probe](overhead.cpp) runs the shipping [monitoring engine](../../src/monitoring.h) and collector. It needs a standard user, refuses to run elevated and exits nonzero when a requirement fails. [Investigate](https://github.com/almeidajr/ProcessScope/issues/69) every missed target before shipping.
+
+## Run
+
+Use an unelevated x64 Developer PowerShell from the repository root with the [build prerequisites](../../README.md#build-and-run).
+
+```powershell
+git rev-parse HEAD
+Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' | Select-Object CurrentBuild, UBR, DisplayVersion
+(Get-CimInstance Win32_Processor).Name
+whoami /groups
+cmake --preset x64-release && cmake --build --preset x64-release --target ProcessScope
+cl /nologo /O2 /MD /EHsc /std:c++23 /W4 /WX /permissive- /utf-8 /DNOMINMAX /DUNICODE /D_UNICODE /DWIN32_LEAN_AND_MEAN /Isrc /Iout/build/x64-release/vcpkg_installed/x64-windows/include docs/research/overhead.cpp out/build/x64-release/snapshot.lib advapi32.lib mincore.lib /Foout/overhead.obj /Feout/overhead.exe
+```
+
+Pause other work and run one command at a time. Do not start or close programs during the sustained run. The output has no process names.
+
+| Command | Duration | Measures |
+| --- | ---: | --- |
+| `./out/overhead.exe overhead 180` | 19 min | Engine and console processor use at 100, 500 and 1,000 ms |
+| `./out/overhead.exe latency 200` | 10 min | Capture and handoff at the same intervals |
+| `./out/overhead.exe stop 100` | 2 min | Stops while idle, during capture and during delivery |
+| `./out/overhead.exe stall 30 10` | 5 min | Ten 30-second display stalls in each of three scenarios |
+| `./out/overhead.exe sustained 300 3600` | 65 min | Private Bytes and handles |
+| `./out/overhead.exe sleep-trial` | 20 s | The sleep check itself, with a simulated sleep |
+| `./out/overhead.exe sleep 600` | up to 10 min | A real sleep and resume, which needs a person |
+
+Smaller numbers give a quick trial of any mode, but not a result for the record.
+
+## Method
+
+**Overhead.** The probe runs the engine alone with a consumer that discards each observation. It then runs `ProcessScope.exe --monitor` in a console of its own with a hidden window and measures that process and its console host. Console overhead is the command minus the engine, plus the console host. It excludes drawing a visible window.
+
+Two counters measure the same period:
+
+- [`QueryProcessCycleTime`](https://learn.microsoft.com/en-us/windows/win32/api/realtimeapiset/nf-realtimeapiset-queryprocesscycletime) counts the cycles of every thread exactly. The probe converts them to time with the highest rate seen on a busy thread. This assumes that the count advances at one constant rate, as it does on processors with an invariant time-stamp counter.
+- `GetProcessTimes` needs no conversion, but advances in whole clock ticks of 15.625 ms. A capture takes a few milliseconds and starts when a clock tick ends the wait, so the counter can miss most of the work or overstate it, however long the run is.
+
+The larger value of the two has to meet the target. At 180 seconds and 16 logical processors, one tick is 0.0005% of the machine.
+
+**Latency.** Capture is the duration of `collect_processes()` inside the running engine. Handoff runs from the engine's call to its consumer until the waiting display thread holds the observation. The display keeps only the newest pending observation. All percentiles use the nearest rank.
+
+**Stop.** Every repetition is a new session. Latency runs from the request until the engine's thread has ended. Idle stops are spread over 20 to 920 ms after the first observation. A stop during capture comes just before the collector runs, so it includes a full capture. The number of captures and callbacks must match exactly.
+
+**Stalled display.** Three independent engines run at the same time at 100 ms:
+
+- *Healthy* stalls after each display. The next display must show the newest observation, a gap in the numbers and a comparison with the preceding capture. An added process whose CPU time grows by a different step in every capture shows which two captures were compared.
+- *Interrupted* also replaces captures with failures and then with Tool Help fallbacks during the middle third of each stall. The next display must show current native data and a summary with the exact counts, two warnings and one recovery. The summary has a fixed size.
+- *Stopped* stops the engine halfway through a stall and discards the pending observation. The display must find nothing when it wakes up.
+
+**Sustained run.** The probe runs the shipping `--monitor` command without its output, which covers the engine, the formatting and the Ctrl+C handler. Once per second, before a capture, it reads its own Private Bytes and handle count into memory reserved before the warmup. It prints the medians of ten equal parts and fits a line through all samples. Growth is the larger of the difference between the first and last samples and that between the first and last medians. A slope of 16 bytes per capture, about 560 KiB per hour, counts as an upward trend because the heap cannot leak less than that in every capture. The slope also has to exceed three standard errors, which matters only in short trials. The median handle count must not rise.
+
+**Sleep.** Engines at 1 second and 60 seconds observe a real sleep. The first observation after the resume must have no CPU Usage and no changes, and come within 2 seconds awake, even though the 60-second engine was not due. The next one at 1 second must have CPU Usage again. The probe finds the resume by reading the Windows clocks itself every 10 ms. The trial first simulates a sleep that the engine notices, and then one that it misses, which the check has to reject.
+
+## Results
+
+**Pending.** Only short trials have run.
