@@ -6,6 +6,7 @@
 #include "table.h"
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cstddef>
@@ -14,7 +15,10 @@
 #ifdef _DEBUG
 #include <crtdbg.h>
 #endif
+#include <functional>
 #include <memory>
+#include <optional>
+#include <ranges>
 #include <span>
 #include <winternl.h>
 
@@ -36,6 +40,65 @@ TEST(native_capture, owns_exact_counters_and_names_after_source_is_cleared)
               "       PID  Working Set (MiB)  Private Bytes (MiB)  Executable\n"
               "         0               0.00                 0.00  [System Process]\n"
               "4294967295  17592186044416.00                <0.01  é漢🌍\u{fffd}\\u0009\u{fffd}.exe\n");
+}
+
+TEST(native_capture, reads_each_creation_time_and_withholds_only_invalid_ones)
+{
+    constexpr std::array<std::int64_t, 5> raw{INT64_MAX, 0, 1, -1, INT64_MIN};
+    constexpr std::size_t creation_time_offset = 32;
+    std::array<test_record, raw.size()> source{};
+    for (auto&& [record, value] : std::views::zip(source, raw))
+    {
+        record.header.NextEntryOffset = sizeof(test_record);
+        populate(record, 4, L"same.exe");
+        record.header.WorkingSetSize = 1;
+        set_reserved<creation_time_offset>(record, value);
+    }
+    source.back().header.NextEntryOffset = 0;
+    const auto result = collection_detail::interpret_processes(std::as_bytes(std::span(source)), sizeof(source));
+    ASSERT_TRUE(result);
+    source = {};
+    constexpr std::array<std::optional<std::int64_t>, raw.size()> expected{INT64_MAX, std::nullopt, 1, std::nullopt,
+                                                                           std::nullopt};
+    EXPECT_TRUE(std::ranges::equal(*result, expected, {}, &measured_process::creation_time, std::identity{}));
+    for (const auto& row : *result)
+    {
+        EXPECT_EQ(row.info.executable, "same.exe");
+        EXPECT_EQ(row.memory.working_set, 1U);
+    }
+}
+
+TEST(native_capture, reads_cpu_times_and_withholds_only_negative_ones)
+{
+    constexpr std::size_t creation_time_offset = 32;
+    constexpr std::size_t user_time_offset = 40;
+    constexpr std::size_t kernel_time_offset = 48;
+    std::array<test_record, 3> source{};
+    for (auto& record : source)
+    {
+        record.header.NextEntryOffset = sizeof(test_record);
+        populate(record, 4, L"same.exe");
+        record.header.WorkingSetSize = 1;
+        set_reserved<creation_time_offset>(record, 1);
+    }
+    source.back().header.NextEntryOffset = 0;
+    set_reserved<user_time_offset>(source.at(0), INT64_MAX);
+    set_reserved<kernel_time_offset>(source.at(0), 0);
+    set_reserved<user_time_offset>(source.at(1), -1);
+    set_reserved<kernel_time_offset>(source.at(1), 2);
+    set_reserved<user_time_offset>(source.at(2), 3);
+    set_reserved<kernel_time_offset>(source.at(2), INT64_MIN);
+    const auto result = collection_detail::interpret_processes(std::as_bytes(std::span(source)), sizeof(source));
+    ASSERT_TRUE(result);
+    source = {};
+    using times = std::array<std::optional<std::int64_t>, 3>;
+    constexpr times user{INT64_MAX, std::nullopt, 3};
+    constexpr times kernel{0, 2, std::nullopt};
+    EXPECT_TRUE(std::ranges::equal(*result, user, {}, &measured_process::user_time, std::identity{}));
+    EXPECT_TRUE(std::ranges::equal(*result, kernel, {}, &measured_process::kernel_time, std::identity{}));
+    EXPECT_TRUE(std::ranges::all_of(
+        *result, [](const auto& row) { return row.creation_time == 1 && row.memory.working_set == 1; },
+        std::identity{}));
 }
 
 static void expect_invalid(std::span<const std::byte> buffer, std::size_t used, validation_error reason)

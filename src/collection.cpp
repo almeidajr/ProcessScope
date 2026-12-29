@@ -3,14 +3,20 @@
 #include "collection_detail.h"
 #include "snapshot.h"
 #include <TlHelp32.h>
+#include <WinBase.h>
 #include <algorithm>
+#include <array>
 #include <bit>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <expected>
 #include <iterator>
 #include <memory>
+#include <optional>
+#include <ratio>
+#include <realtimeapiset.h>
 #include <span>
 #include <string>
 #include <string_view>
@@ -150,6 +156,25 @@ static auto is_valid_name(UNICODE_STRING name, std::span<const std::byte> storag
            name.MaximumLength <= storage.size() && address - first <= storage.size() - name.MaximumLength;
 }
 
+namespace
+{
+// The layout behind SYSTEM_PROCESS_INFORMATION::Reserved1, which Windows does not document.
+struct reserved_fields
+{
+    std::array<std::int64_t, 3> unused;
+    std::int64_t creation_time;
+    std::int64_t user_time;
+    std::int64_t kernel_time;
+};
+} // namespace
+static_assert(offsetof(SYSTEM_PROCESS_INFORMATION, Reserved1) + offsetof(reserved_fields, creation_time) ==
+              4 * sizeof(std::int64_t));
+
+static auto at_least(std::int64_t minimum, std::int64_t value) -> std::optional<std::int64_t>
+{
+    return value >= minimum ? std::optional{value} : std::nullopt;
+}
+
 auto interpret_processes(std::span<const std::byte> buffer, std::size_t used)
     -> std::expected<measured_processes, capture_failure>
 {
@@ -195,8 +220,12 @@ auto interpret_processes(std::span<const std::byte> buffer, std::size_t used)
         {
             return std::unexpected(info.error());
         }
+        const auto times = std::bit_cast<reserved_fields>(record.Reserved1);
         rows.push_back({.info = std::move(*info),
-                        .memory = {.working_set = record.WorkingSetSize, .private_bytes = record.PrivatePageCount}});
+                        .memory = {.working_set = record.WorkingSetSize, .private_bytes = record.PrivatePageCount},
+                        .creation_time = at_least(1, times.creation_time),
+                        .user_time = at_least(0, times.user_time),
+                        .kernel_time = at_least(0, times.kernel_time)});
         if (record.NextEntryOffset == 0)
         {
             return rows;
@@ -209,4 +238,38 @@ auto interpret_processes(std::span<const std::byte> buffer, std::size_t used)
 auto collect_processes() -> collection_result
 {
     return collection_detail::collect_processes({});
+}
+
+auto active_processor_count() -> std::optional<std::uint32_t>
+{
+    if (const auto count = GetActiveProcessorCount(ALL_PROCESSOR_GROUPS); count != 0)
+    {
+        return count;
+    }
+    return std::nullopt;
+}
+
+static auto awake_ticks() -> ULONGLONG
+{
+    ULONGLONG ticks = 0;
+    // Fails only for a null pointer.
+    QueryUnbiasedInterruptTime(&ticks);
+    return ticks;
+}
+
+auto time_asleep() -> std::chrono::steady_clock::duration
+{
+    using interrupt_ticks = std::chrono::duration<std::int64_t, std::ratio_multiply<std::hecto, std::nano>>;
+    while (true)
+    {
+        const auto awake = awake_ticks();
+        ULONGLONG total = 0;
+        QueryInterruptTime(&total);
+        // Both clocks advance on the same timer tick. Retry when one falls between the reads, so that a delay is not
+        // mistaken for sleep.
+        if (awake_ticks() == awake)
+        {
+            return interrupt_ticks{static_cast<std::int64_t>(total - awake)};
+        }
+    }
 }

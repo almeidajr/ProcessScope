@@ -12,9 +12,19 @@ endif()
 
 find_package(wil CONFIG REQUIRED)
 
-add_library(snapshot STATIC src/table.cpp src/command.cpp src/collection.cpp)
+add_library(snapshot STATIC
+    src/table.cpp
+    src/command.cpp
+    src/collection.cpp
+    src/monitoring.cpp
+    src/diagnostics.cpp
+    src/arguments.cpp
+    src/ctrl_c.cpp
+)
 add_executable(ProcessScope src/main.cpp)
 target_link_libraries(ProcessScope PRIVATE snapshot)
+# QueryInterruptTime is not in kernel32.lib.
+target_link_libraries(snapshot PRIVATE mincore)
 enable_testing()
 add_subdirectory(tests)
 

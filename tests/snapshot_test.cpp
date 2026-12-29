@@ -3,6 +3,7 @@
 #include "collection_detail.h"
 #include "command.h"
 #include "native_record.h"
+#include "redirected_stdout.h"
 #include "snapshot.h"
 #include "table.h"
 #include <gtest/gtest.h>
@@ -23,7 +24,6 @@
 #include <locale>
 #include <memory>
 #include <process.h>
-#include <stdio.h> // NOLINT(hicpp-deprecated-headers,modernize-deprecated-headers): declares the CRT extension _fileno.
 #include <string>
 #include <string_view>
 #include <sys/stat.h>
@@ -329,9 +329,6 @@ TEST(process_table, preserves_unicode_and_escapes_row_and_terminal_controls)
               "é漢🌍\\u0009\\u000d\\u000a\\u001b\\u001f\\u007f\\u0080\\u0085\\u009f\\u2028\\u2029.exe\n");
 }
 
-using unique_descriptor =
-    wil::unique_any<int, decltype(&_close), &_close, wil::details::pointer_access_all, int, int, -1, int>;
-
 static auto unicode_row(HANDLE /*snapshot*/, PROCESSENTRY32W* entry) -> BOOL
 {
     entry->th32ProcessID = 2;
@@ -375,22 +372,13 @@ static auto unicode_snapshot(bool has_measurements) -> collection_result
     return fallback_snapshot{std::move(rows), missing_export};
 }
 
-static void restore_stdout(int saved, int out)
-{
-    EXPECT_EQ(_dup2(saved, out), 0);
-}
-
 static void print_unicode(int destination, bool has_measurements)
 {
-    const int out = _fileno(stdout);
-    ASSERT_EQ(std::fflush(stdout), 0);
-    const unique_descriptor saved{_dup(out)};
-    ASSERT_TRUE(saved);
-    ASSERT_EQ(_dup2(destination, out), 0);
-    const auto restore = wil::scope_exit(std::bind_front(&restore_stdout, saved.get(), out));
-    testing::internal::CaptureStderr();
-    EXPECT_EQ(run_command(unicode_snapshot(has_measurements), {}), 0);
-    EXPECT_EQ(testing::internal::GetCapturedStderr(), has_measurements ? "" : warning);
+    with_stdout(destination, [has_measurements] {
+        testing::internal::CaptureStderr();
+        EXPECT_EQ(run_command(unicode_snapshot(has_measurements), {}), 0);
+        EXPECT_EQ(testing::internal::GetCapturedStderr(), has_measurements ? "" : warning);
+    });
 }
 
 static constexpr unsigned buffer_size = 4096;
