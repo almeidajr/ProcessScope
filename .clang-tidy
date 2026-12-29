@@ -18,5 +18,7 @@ WarningsAsErrors: '*'
 CheckOptions:
   # Include windows.h as required by the SDK instead of directly including its implementation headers.
   misc-include-cleaner.IgnoreHeaders: '.*[\\/](minwindef|windef|winnt|winerror|errhandlingapi|handleapi|synchapi|stringapiset|[Ww]in[Nn]ls)\.h'
+  # SonarQube rule S3574 rejects the lambda return types that this check would otherwise require.
+  modernize-use-trailing-return-type.TransformLambdas: none
   readability-identifier-naming.DefaultCase: lower_case
   readability-identifier-naming.MacroDefinitionCase: UPPER_CASE
