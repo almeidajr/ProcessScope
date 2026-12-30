@@ -6,6 +6,9 @@
 // use the first WM_USER numbers.
 inline constexpr UINT text_size_changed = WM_USER + 101;
 
+// Narrator does not set this flag.
+auto is_screen_reader_flag_set() -> bool;
+
 // Reads the Windows settings, and reports their changes to the window until it is destroyed.
 class system_theme
 {
