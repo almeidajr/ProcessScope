@@ -8,7 +8,7 @@ The intended scope includes exploring process details and hierarchy, monitoring 
 
 ## Current status
 
-Run ProcessScope without elevation to print a fresh Process Snapshot sorted by numeric PID. Each row shows the PID, two current memory measurements and the full executable name. Control characters appear as visible escapes. Files and pipes receive UTF-8 without a byte order mark.
+Run ProcessScope without elevation to print a fresh Process Snapshot sorted by numeric PID. Each row shows the PID, two current memory measurements and the full executable name. Control and text direction characters appear as visible escapes. Files and pipes receive UTF-8 without a byte order mark.
 
 - **Working Set** counts pageable memory resident in RAM. Shared pages can appear in multiple rows.
 - **Private Bytes** counts private committed memory, including memory outside the Working Set. It does not measure pagefile use.
@@ -88,9 +88,12 @@ cmake --preset x64-debug
 cmake --build --preset x64-debug
 ctest --test-dir out/build/x64-debug --output-on-failure
 ./out/build/x64-debug/ProcessScope.exe
+./out/build/x64-debug/ProcessScopeGui.exe
 ```
 
-Use `x64-release` for a Release build. In Visual Studio, select the matching preset and run the `ProcessScope` target. The IDE also needs to use CMake 4.5 or newer.
+`ProcessScope.exe` is the console program described above. `ProcessScopeGui.exe` opens a window that monitors the same values continuously. It follows the Windows light, dark and contrast settings, and needs no options.
+
+Use `x64-release` for a Release build. In Visual Studio, select the matching preset and run the `ProcessScope` or `ProcessScopeGui` target. The IDE also needs to use CMake 4.5 or newer.
 
 The shared `x64-debug` and `x64-release` presets require `VCPKG_ROOT` to point to a vcpkg installation. Machine-specific settings can be placed in the gitignored `CMakeUserPresets.json`; the local presets on this machine use Visual Studio's bundled vcpkg.
 

@@ -1,7 +1,7 @@
 #include "table.h"
+#include "formatting.h"
 #include "snapshot.h"
 #include <algorithm>
-#include <cmath>
 #include <cstdint>
 #include <format>
 #include <optional>
@@ -10,35 +10,6 @@
 #include <string_view>
 #include <utility>
 #include <vector>
-
-static void append_name(std::string& table, std::string_view name)
-{
-    while (!name.empty())
-    {
-        constexpr auto first_c1 = "\u{80}";
-        constexpr auto last_c1 = "\u{9f}";
-        if (const auto byte = static_cast<unsigned char>(name.front()); byte < ' ' || byte == '\x{7f}')
-        {
-            table += std::format("\\u{:04x}", byte);
-        }
-        else if (const auto pair = name.substr(0, 2); pair >= first_c1 && pair <= last_c1)
-        {
-            // UTF-8 encodes C1 as 0xC2 followed by the control's code point.
-            table += std::format("\\u{:04x}", static_cast<unsigned char>(pair.back()));
-            name.remove_prefix(1);
-        }
-        else if (name.starts_with("\u{2028}") || name.starts_with("\u{2029}"))
-        {
-            table += name.starts_with("\u{2028}") ? "\\u2028" : "\\u2029";
-            name.remove_prefix(2);
-        }
-        else
-        {
-            table += name.front();
-        }
-        name.remove_prefix(1);
-    }
-}
 
 static auto mib(std::uint64_t bytes) -> std::string
 {
@@ -52,22 +23,6 @@ static auto mib(std::uint64_t bytes) -> std::string
     return std::format("{}.{:02}", (bytes / unit) + (fraction / scale), fraction % scale);
 }
 
-static auto percentage(std::optional<double> value) -> std::string
-{
-    constexpr auto smallest_shown = 0.1;
-    if (!value.has_value())
-    {
-        return "N/A";
-    }
-    if (*value > 0 && *value < smallest_shown)
-    {
-        return "<0.1%";
-    }
-    // Rounds ties up before formatting, which would round the binary value just below or above a tie.
-    constexpr auto tenths = 10;
-    return std::format("{:.1f}%", std::round(*value * tenths) / tenths);
-}
-
 // Even UINT64_MAX rounds to 17 characters, so these headings cover every value.
 static constexpr std::string_view memory_headings = "Working Set (MiB)  Private Bytes (MiB)  ";
 
@@ -76,7 +31,7 @@ static void append_row(std::string& table, const process_info& info, const std::
 {
     table += std::format("{:10}  {}{:>17}  {:>19}  ", info.pid, cpu_column, memory ? mib(memory->working_set) : "N/A",
                          memory ? mib(memory->private_bytes) : "N/A");
-    append_name(table, info.executable);
+    table += escaped_name(info.executable);
     table += '\n';
 }
 
@@ -113,7 +68,7 @@ auto monitoring_table(std::span<const observed_process> processes, std::span<con
     const auto add_line = [&lines](std::string_view change, const process_info& info,
                                    const std::optional<process_memory>& memory, std::optional<double> cpu_usage) {
         auto line = std::format("{:<6}  ", change);
-        append_row(line, info, memory, std::format("{:>6}  ", percentage(cpu_usage)));
+        append_row(line, info, memory, std::format("{:>6}  ", cpu_usage_text(cpu_usage)));
         lines.emplace_back(info.pid, std::move(line));
     };
     for (const auto& departure : departures)

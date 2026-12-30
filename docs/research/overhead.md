@@ -1,6 +1,6 @@
 # Measure monitoring overhead, latency and long runs on Windows x64
 
-Run these manual checks before the first monitoring release and after changes to collection, the engine, its clock or its schedule. Keep them outside CI. The [probe](overhead.cpp) runs the shipping [monitoring engine](../../src/monitoring.h) and collector. It needs a standard user, refuses to run elevated and exits nonzero when a requirement fails. [Investigate](https://github.com/almeidajr/ProcessScope/issues/69) every missed target before shipping.
+Run these manual checks before the first monitoring release and after changes to collection, the engine, its clock or its schedule. Keep them outside CI. The [probe](overhead.cpp) runs the shipping [monitoring engine](../../src/monitoring.h) and collector. Its `gui-` modes measure the real window program from outside. It needs a standard user, refuses to run elevated and exits nonzero when a requirement fails. [Investigate](https://github.com/almeidajr/ProcessScope/issues/69) every missed target before shipping.
 
 ## Run
 
@@ -11,8 +11,8 @@ git rev-parse HEAD
 Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' | Select-Object CurrentBuild, UBR, DisplayVersion
 (Get-CimInstance Win32_Processor).Name
 whoami /groups
-cmake --preset x64-release && cmake --build --preset x64-release --target ProcessScope
-cl /nologo /O2 /MD /EHsc /std:c++23 /W4 /WX /permissive- /utf-8 /DNOMINMAX /DUNICODE /D_UNICODE /DWIN32_LEAN_AND_MEAN /Isrc /Iout/build/x64-release/vcpkg_installed/x64-windows/include docs/research/overhead.cpp out/build/x64-release/snapshot.lib advapi32.lib mincore.lib /Foout/overhead.obj /Feout/overhead.exe
+cmake --preset x64-release && cmake --build --preset x64-release --target ProcessScope ProcessScopeGui
+cl /nologo /O2 /MD /EHsc /std:c++23 /W4 /WX /permissive- /utf-8 /DNOMINMAX /DUNICODE /D_UNICODE /DWIN32_LEAN_AND_MEAN /Isrc /Iout/build/x64-release/vcpkg_installed/x64-windows/include docs/research/overhead.cpp out/build/x64-release/snapshot.lib advapi32.lib mincore.lib user32.lib /Foout/overhead.obj /Feout/overhead.exe
 ```
 
 Pause other work and run one command at a time. Do not start or close programs during the sustained run. The output has no process names.
@@ -26,8 +26,14 @@ Pause other work and run one command at a time. Do not start or close programs d
 | `./out/overhead.exe sustained 300 3600` | 65 min | Private Bytes and handles |
 | `./out/overhead.exe sleep-trial` | 20 s | The sleep check itself, with a simulated sleep |
 | `./out/overhead.exe sleep 600` | up to 10 min | A real sleep and resume, which needs a person |
+| `./out/overhead.exe gui-overhead 180` | 6 min | Processor use of the GUI at 1 and 0.5 seconds |
+| `./out/overhead.exe gui-response 600 100` | 10 min | How long the window takes to answer, also during 100 pause/resume cycles |
+| `./out/overhead.exe gui-sustained 300 3600` | 65 min | Memory, handles, GDI objects and user objects of the GUI |
+| `./out/overhead.exe gui-close 100` | 2 min | Closing the GUI |
 
-Smaller numbers give a quick trial of any mode, but not a result for the record.
+Smaller numbers give a quick trial of any mode, but not a result for the record. A trial shows that a mode works. It is too short to judge the limits, and other work on the computer can make it miss one.
+
+The `gui-` modes open `ProcessScopeGui.exe` without taking the foreground and close it at the end. Sign in, leave the session unlocked, and do not touch, cover or minimize the window. Build the probe and the GUI from the same commit, because the probe uses the command numbers of the GUI.
 
 ## Method
 
@@ -53,6 +59,23 @@ The larger value of the two has to meet the target. At 180 seconds and 16 logica
 **Sustained run.** The probe runs the shipping `--monitor` command without its output, which covers the engine, the formatting and the Ctrl+C handler. Once per second, before a capture, it reads its own Private Bytes and handle count into memory reserved before the warmup. It prints the medians of ten equal parts and fits a line through all samples. Growth is the larger of the difference between the first and last samples and that between the first and last medians. A slope of 16 bytes per capture, about 560 KiB per hour, counts as an upward trend because the heap cannot leak less than that in every capture. The slope also has to exceed three standard errors, which matters only in short trials. The median handle count must not rise.
 
 **Sleep.** Engines at 1 second and 60 seconds observe a real sleep. The first observation after the resume must have no CPU Usage and no changes, and come within 2 seconds awake, even though the 60-second engine was not due. The next one at 1 second must have CPU Usage again. The probe finds the resume by reading the Windows clocks itself every 10 ms. The trial first simulates a sleep that the engine notices, and then one that it misses, which the check has to reject.
+
+**GUI processor use.** The probe opens the window, measures it at the default interval of 1 second, chooses 0.5 seconds through the window's menu command and measures again. It counts the whole process, captures included, with the same two counters as the overhead mode. The larger value has to stay within 0.25% of the machine at 1 second and 0.5% at 0.5 seconds.
+
+**GUI response.** At 0.5 seconds, the probe sends an empty message, waits for the answer, pauses for 10 ms and repeats. It keeps the longest wait in each period of 0.5 seconds. Of these, 95% have to be at most 25 ms and none above 100 ms. Then it pauses and resumes monitoring through the window's command, up to 100 ms apart at random. Each command is handled just before the next empty message, so that wait includes it. None may be above 100 ms.
+
+**GUI long run.** At 0.5 seconds, the probe reads the counters of the GUI once per second. The moment within the second is random, so that the samples do not all fall into a capture. Private Bytes and handles have the limits of the sustained run, with two captures per second: a slope of 16 bytes per capture is about 112 KiB per hour. The median counts of GDI objects and user objects must not rise either. Total memory is printed without a limit. The process counts are the rows in the table, which include ended processes that are still shown.
+
+**GUI closing.** Every repetition starts the program, waits for its window and up to 1 second more at random, and then asks the window to close. The time runs until the process has ended. Of the closes, 95% have to take at most 250 ms and none more than 1 second, and each exit code has to be 0.
+
+**What the `gui-` modes cannot see:**
+
+- The work that Windows does in its own processes to show the window, such as `dwm.exe`, `csrss.exe` and the graphics driver. It is in no number here.
+- When something appears on the screen. The response mode shows only that the window's thread answers.
+- Where a wait comes from. It includes the time until Windows runs the probe and the window's thread, so other work on the computer makes it longer. A delay that begins and ends between two messages is missed.
+- Failed or degraded captures. The probe checks only that the window still shows processes at the end.
+- Real mouse and keyboard input, scrolling, open menus and screen readers. The commands arrive as messages.
+- Rare moments when closing. A capture takes a few milliseconds of each second, so 100 random closes hit about one. The automated tests cover closing during a capture and during delivery.
 
 ## Results at f432065
 

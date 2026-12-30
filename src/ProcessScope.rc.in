@@ -1,0 +1,37 @@
+// The code page keeps the accented letters in the copyright line.
+#pragma code_page(65001)
+#include <winver.h>
+
+// To make the icon file again after changing the drawing, run in this folder:
+// magick -background none -density 512 ProcessScope.svg -define icon:auto-resize=256,96,80,72,64,60,48,40,36,32,30,24,20,16 ProcessScope.ico
+app_icon ICON "@CMAKE_CURRENT_SOURCE_DIR@/src/ProcessScope.ico"
+
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION @PROJECT_VERSION_MAJOR@,@PROJECT_VERSION_MINOR@,@PROJECT_VERSION_PATCH@,0
+PRODUCTVERSION @PROJECT_VERSION_MAJOR@,@PROJECT_VERSION_MINOR@,@PROJECT_VERSION_PATCH@,0
+FILEFLAGSMASK VS_FFI_FILEFLAGSMASK
+#ifdef _DEBUG
+FILEFLAGS VS_FF_DEBUG
+#endif
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName", "almeidajr"
+            VALUE "FileDescription", "ProcessScope"
+            VALUE "FileVersion", "@PROJECT_VERSION@"
+            VALUE "InternalName", "@target@"
+            VALUE "LegalCopyright", "Copyright (c) 2026 José Rogério de Almeida Júnior"
+            VALUE "OriginalFilename", "@target@.exe"
+            VALUE "ProductName", "ProcessScope"
+            VALUE "ProductVersion", "@PROJECT_VERSION@"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END

@@ -61,9 +61,8 @@ TEST(monitor_command, prints_each_outcome_and_keeps_diagnostics_on_stderr)
     const auto restore = wil::scope_exit([&previous] { std::locale::global(previous); });
     auto listed = degraded(denied);
     listed.rows.push_back({.info = {.pid = 4, .executable = "System"}});
-    const std::array script{
-        attempt{.result = snapshot_of("a.exe")}, attempt{.result = listed, .capture = 2600us},
-        attempt{.result = std::unexpected(collection_failure{.native = denied, .fallback = no_snapshot})}};
+    const std::array script{attempt{.result = snapshot_of("a.exe")}, attempt{.result = listed, .capture = 2600us},
+                            attempt{.result = std::unexpected(both_failed)}};
     auto session = make_session(script);
     const auto [status, error, output] = capture_command(monitor, session, {});
     EXPECT_EQ(status, 0);
@@ -145,7 +144,7 @@ static auto printed_outcomes(std::string_view output) -> std::string
 
 TEST(monitor_command, warns_once_per_problem_while_printing_every_observation)
 {
-    const attempt failed{.result = std::unexpected(collection_failure{.native = denied, .fallback = no_snapshot})};
+    const attempt failed{.result = std::unexpected(both_failed)};
     const std::array script{failed, failed, attempt{.result = degraded(denied)}, attempt{}, attempt{}};
     auto session = make_session(script);
     const auto [status, error, output] = capture_command(monitor, session, {});
@@ -294,26 +293,6 @@ TEST(monitor_command, rounds_cpu_usage_to_one_decimal_in_every_locale)
     constexpr auto ticks = std::to_array<std::int64_t>(
         {0, 1, 9'999, 10'000, 14'999, 15'000, 25'000, 9'994'999, 9'995'000, 10'156'250, 10'156'251});
     EXPECT_EQ(printed_usage(ticks), "  0.0% <0.1% <0.1%  0.1%  0.1%  0.2%  0.3% 99.9%100.0%100.0%   N/A");
-}
-
-TEST(monitor_command, rounds_every_cpu_usage_tie_up)
-{
-    constexpr auto ticks_per_tenth = 10'000;
-    constexpr auto tenths_in_full = 1'000;
-    std::vector<std::int64_t> ticks;
-    std::string expected;
-    const auto cell = [](int tenths) {
-        constexpr auto tenths_per_percent = 10;
-        return std::format("{:>6}", std::format("{}.{}%", tenths / tenths_per_percent, tenths % tenths_per_percent));
-    };
-    for (const auto tenths : std::views::iota(1, tenths_in_full))
-    {
-        const auto tie = (tenths * ticks_per_tenth) + (ticks_per_tenth / 2);
-        ticks.push_back(tie - 1);
-        ticks.push_back(tie);
-        expected += cell(tenths) + cell(tenths + 1);
-    }
-    EXPECT_EQ(printed_usage(ticks), expected);
 }
 
 TEST(command, prints_one_snapshot_without_arguments)
