@@ -2,9 +2,9 @@
 #include <Windows.h>
 #include <memory>
 
-// Posted to the window when the Windows text size changes, with the new percentage as WPARAM. The number is private to
-// the window's class.
-inline constexpr UINT text_size_changed = WM_USER;
+// Posted to the window when the Windows text size changes, with the new percentage as WPARAM. Dialog functions
+// use the first WM_USER numbers.
+inline constexpr UINT text_size_changed = WM_USER + 101;
 
 // Reads the Windows settings, and reports their changes to the window until it is destroyed.
 class system_theme

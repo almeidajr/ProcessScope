@@ -32,6 +32,11 @@
 static constexpr auto class_name = L"ProcessScope";
 // Posted without data when the worker has an update.
 static constexpr UINT update_ready = WM_APP;
+// Sent for each input in the table, with its message and LPARAM. Dialog functions use the first WM_USER numbers.
+static constexpr UINT table_input = WM_USER + 100;
+// Commands. The first numbers belong to standard buttons.
+static constexpr WORD update_row_order = 100;
+static constexpr UINT_PTR input_reporter = 1;
 
 // Invalid text becomes replacement characters.
 static auto to_utf16(std::string_view text) -> std::wstring
@@ -46,6 +51,22 @@ static auto to_utf16(std::string_view text) -> std::wstring
                                          static_cast<int>(result.size()));
     THROW_LAST_ERROR_IF(size == 0);
     result.resize(static_cast<std::size_t>(size), L'\0');
+    return result;
+}
+
+// Invalid text becomes replacement characters.
+static auto to_utf8(std::wstring_view text) -> std::string
+{
+    if (text.empty())
+    {
+        return {};
+    }
+    constexpr std::size_t max_bytes_per_unit = 3;
+    std::string result(text.size() * max_bytes_per_unit, '\0');
+    const int size = WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), result.data(),
+                                         static_cast<int>(result.size()), nullptr, nullptr);
+    THROW_LAST_ERROR_IF(size == 0);
+    result.resize(static_cast<std::size_t>(size), '\0');
     return result;
 }
 
@@ -94,12 +115,18 @@ auto main_window::handle() const -> HWND
 
 void main_window::run(int show_command)
 {
+    ACCEL update_key{.fVirt = FVIRTKEY, .key = VK_F5, .cmd = update_row_order};
+    const wil::unique_haccel shortcuts{CreateAcceleratorTableW(&update_key, 1)};
+    THROW_LAST_ERROR_IF_NULL(shortcuts);
     ShowWindow(window, show_command);
     MSG message{};
     while (GetMessageW(&message, nullptr, 0, 0) > 0)
     {
-        TranslateMessage(&message);
-        DispatchMessageW(&message);
+        if (TranslateAcceleratorW(window, shortcuts.get(), &message) == 0)
+        {
+            TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
     }
     if (failure)
     {
@@ -200,6 +227,17 @@ auto main_window::handle_message(UINT message, WPARAM wparam, LPARAM lparam) -> 
         return 0;
     case WM_NOTIFY:
         return handle_notification(lparam);
+    case WM_COMMAND:
+        if (LOWORD(wparam) != update_row_order)
+        {
+            return std::nullopt;
+        }
+        view.move_rows(std::chrono::steady_clock::now());
+        show_rows();
+        return 0;
+    case table_input:
+        handle_table_input(static_cast<UINT>(wparam), lparam);
+        return 0;
     case update_ready:
         show_update();
         return 0;
@@ -238,19 +276,93 @@ static auto draw_cell(const NMLVCUSTOMDRAW& drawing, HFONT text, HFONT numbers) 
     }
 }
 
-auto main_window::handle_notification(LPARAM lparam) const -> std::optional<LRESULT>
+// Stands for no row in a result, and for all rows when setting a state.
+static constexpr LRESULT no_row = -1;
+
+static auto find_typed_name(const monitoring_view& view, const NMLVFINDITEMW& search) -> LRESULT
+{
+    constexpr UINT by_text = LVFI_STRING | LVFI_PARTIAL;
+    if ((search.lvfi.flags & by_text) == 0)
+    {
+        return no_row;
+    }
+    const auto row = view.find_name(to_utf8(search.lvfi.psz), static_cast<std::size_t>(std::max(search.iStart, 0)));
+    return row ? static_cast<LRESULT>(*row) : no_row;
+}
+
+static auto row_with(HWND table, UINT state) -> std::optional<std::size_t>
+{
+    const auto row = SendMessageW(table, LVM_GETNEXTITEM, static_cast<WPARAM>(no_row), state);
+    return row == no_row ? std::nullopt : std::optional{static_cast<std::size_t>(row)};
+}
+
+static auto position_in(HWND table) -> table_position
+{
+    return {.selected = row_with(table, LVNI_SELECTED), .focused = row_with(table, LVNI_FOCUSED)};
+}
+
+auto main_window::handle_notification(LPARAM lparam) -> std::optional<LRESULT>
 {
     const auto& header = *std::bit_cast<const NMHDR*>(lparam);
-    if (header.hwndFrom == table && header.code == LVN_GETDISPINFOW)
+    if (header.hwndFrom != table)
     {
+        return std::nullopt;
+    }
+    switch (header.code)
+    {
+    case LVN_GETDISPINFOW:
         fill_cell(view.rows(), std::bit_cast<NMLVDISPINFOW*>(lparam)->item);
         return 0;
-    }
-    if (header.hwndFrom == table && header.code == NM_CUSTOMDRAW)
-    {
+    case NM_CUSTOMDRAW:
         return draw_cell(*std::bit_cast<const NMLVCUSTOMDRAW*>(lparam), text_font.get(), number_font.get());
+    case LVN_COLUMNCLICK:
+        view.sort_by(static_cast<table_column>(std::bit_cast<const NMLISTVIEW*>(lparam)->iSubItem),
+                     std::chrono::steady_clock::now());
+        show_rows();
+        show_sorting();
+        return 0;
+    case LVN_ITEMCHANGED:
+        view.set_position(position_in(table));
+        return 0;
+    case LVN_ODFINDITEMW:
+        return find_typed_name(view, *std::bit_cast<const NMLVFINDITEMW*>(lparam));
+    default:
+        return std::nullopt;
     }
-    return std::nullopt;
+}
+
+void main_window::handle_table_input(UINT message, LPARAM lparam)
+{
+    // Windows also sends this when something changes below a pointer at rest, as when the window opens.
+    if (message == WM_MOUSEMOVE && std::exchange(last_pointer, lparam).value_or(lparam) == lparam)
+    {
+        return;
+    }
+    if (view.hold_rows(std::chrono::steady_clock::now()))
+    {
+        show_status();
+    }
+}
+
+static auto is_input(UINT message) -> bool
+{
+    return (message >= WM_KEYFIRST && message <= WM_KEYLAST) || (message >= WM_MOUSEFIRST && message <= WM_MOUSELAST) ||
+           message == WM_VSCROLL || message == WM_HSCROLL;
+}
+
+// For the table and its header. Unlike the message loop, it also sees input while a scroll bar is dragged.
+static auto CALLBACK report_input(HWND control, UINT message, WPARAM wparam, LPARAM lparam, UINT_PTR /*id*/,
+                                  DWORD_PTR /*data*/) noexcept -> LRESULT
+{
+    if (is_input(message))
+    {
+        SendMessageW(GetAncestor(control, GA_ROOT), table_input, message, lparam);
+    }
+    if (message == WM_NCDESTROY)
+    {
+        RemoveWindowSubclass(control, &report_input, input_reporter);
+    }
+    return DefSubclassProc(control, message, wparam, lparam);
 }
 
 static auto create_control(HWND parent, const wchar_t* type, DWORD style) -> HWND
@@ -259,15 +371,23 @@ static auto create_control(HWND parent, const wchar_t* type, DWORD style) -> HWN
                                                     nullptr, wil::GetModuleInstanceHandle(), nullptr));
 }
 
+static auto table_header(HWND table) -> HWND
+{
+    return std::bit_cast<HWND>(SendMessageW(table, LVM_GETHEADER, 0, 0));
+}
+
 void main_window::create_controls()
 {
     constexpr INITCOMMONCONTROLSEX classes{.dwSize = sizeof(classes), .dwICC = ICC_LISTVIEW_CLASSES | ICC_BAR_CLASSES};
     THROW_IF_WIN32_BOOL_FALSE(InitCommonControlsEx(&classes));
+    // Screen readers take the name of the table from the text control created just before it.
+    table_label = create_control(window, WC_STATICW, 0);
+    ShowWindow(table_label, SW_HIDE);
     table = create_control(window, WC_LISTVIEWW,
                            WS_TABSTOP | LVS_REPORT | LVS_OWNERDATA | LVS_SHOWSELALWAYS | LVS_SINGLESEL);
     SendMessageW(table, LVM_SETEXTENDEDLISTVIEWSTYLE, 0, LVS_EX_DOUBLEBUFFER | LVS_EX_FULLROWSELECT);
     status_line = create_control(window, STATUSCLASSNAMEW, SBARS_SIZEGRIP);
-    SetWindowTextW(status_line, to_utf16(view.status_text()).c_str());
+    show_status();
 
     for (std::size_t index = 0; index < table_headings.size(); ++index)
     {
@@ -279,6 +399,11 @@ void main_window::create_controls()
         column.cx = style.column_widths.at(index);
         column.pszText = text.data();
         THROW_LAST_ERROR_IF(SendMessageW(table, LVM_INSERTCOLUMNW, index, std::bit_cast<LPARAM>(&column)) == -1);
+    }
+    show_sorting();
+    for (auto* const control : {table, table_header(table)})
+    {
+        THROW_IF_WIN32_BOOL_FALSE(SetWindowSubclass(control, &report_input, input_reporter, 0));
     }
 }
 
@@ -383,11 +508,33 @@ void main_window::show_update()
     {
         view.observe(std::move(*update.observation), std::chrono::steady_clock::now());
         show_rows();
-        SetWindowTextW(status_line, to_utf16(view.status_text()).c_str());
+        show_status();
     }
     if (update.failure)
     {
         THROW_WIN32(ERROR_UNHANDLED_EXCEPTION);
+    }
+}
+
+static void move_state(HWND table, UINT state, std::optional<std::size_t> row)
+{
+    LVITEMW item{};
+    item.state = row ? state : 0;
+    item.stateMask = state;
+    SendMessageW(table, LVM_SETITEMSTATE, row.value_or(static_cast<std::size_t>(no_row)), std::bit_cast<LPARAM>(&item));
+}
+
+// Changes only what differs, because each change raises an event for screen readers.
+static void move_position(HWND table, table_position target)
+{
+    const auto current = position_in(table);
+    if (current.selected != target.selected)
+    {
+        move_state(table, LVIS_SELECTED, target.selected);
+    }
+    if (current.focused != target.focused)
+    {
+        move_state(table, LVIS_FOCUSED, target.focused);
     }
 }
 
@@ -396,20 +543,44 @@ void main_window::show_rows() const
     const auto count = view.rows().size();
     const auto shown = static_cast<std::size_t>(SendMessageW(table, LVM_GETITEMCOUNT, 0, 0));
     // LVM_SETITEMCOUNT would raise a focus event. Only one of the loops has work to do.
-    for (const auto row : std::views::iota(count, std::max(count, shown)) | std::views::reverse)
-    {
-        SendMessageW(table, LVM_DELETEITEM, row, 0);
-    }
     for (const auto row : std::views::iota(std::min(count, shown), count))
     {
         LVITEMW item{};
         item.iItem = static_cast<int>(row);
         THROW_LAST_ERROR_IF(SendMessageW(table, LVM_INSERTITEMW, 0, std::bit_cast<LPARAM>(&item)) == -1);
     }
+    // Before deleting, which would move the focus from a deleted row to another one.
+    move_position(table, view.position());
+    for (const auto row : std::views::iota(count, std::max(count, shown)) | std::views::reverse)
+    {
+        SendMessageW(table, LVM_DELETEITEM, row, 0);
+    }
     if (count > 0)
     {
         SendMessageW(table, LVM_REDRAWITEMS, 0, static_cast<LPARAM>(count - 1));
     }
+}
+
+void main_window::show_sorting() const
+{
+    SetWindowTextW(table_label, to_utf16(view.table_name()).c_str());
+    const auto& [sorted, is_descending] = view.sorting();
+    auto* const header = table_header(table);
+    for (std::size_t index = 0; index < table_headings.size(); ++index)
+    {
+        HDITEMW item{};
+        item.mask = HDI_FORMAT;
+        SendMessageW(header, HDM_GETITEMW, index, std::bit_cast<LPARAM>(&item));
+        const unsigned arrow = is_descending ? HDF_SORTDOWN : HDF_SORTUP;
+        const auto without_arrow = static_cast<unsigned>(item.fmt) & ~unsigned{HDF_SORTDOWN | HDF_SORTUP};
+        item.fmt = static_cast<int>(index == std::to_underlying(sorted) ? without_arrow | arrow : without_arrow);
+        SendMessageW(header, HDM_SETITEMW, index, std::bit_cast<LPARAM>(&item));
+    }
+}
+
+void main_window::show_status() const
+{
+    SetWindowTextW(status_line, to_utf16(view.status_text()).c_str());
 }
 
 static auto error_code(const std::exception_ptr& failure) noexcept -> HRESULT
