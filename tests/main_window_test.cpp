@@ -160,16 +160,29 @@ TEST(main_window, shows_the_icon_of_the_program)
     });
 }
 
+// Needs COM on the calling thread, which must not be the window's.
+static auto element_of(HWND window) -> wil::com_ptr<IUIAutomationElement>
+{
+    const auto automation = wil::CoCreateInstance<CUIAutomation8, IUIAutomation>(CLSCTX_INPROC_SERVER);
+    wil::com_ptr<IUIAutomationElement> element;
+    THROW_IF_FAILED(automation->ElementFromHandle(window, &element));
+    return element;
+}
+
+static auto accessible_name(HWND window) -> wil::unique_bstr
+{
+    wil::unique_bstr name;
+    THROW_IF_FAILED(element_of(window)->get_CurrentName(&name));
+    return name;
+}
+
 TEST(main_window, has_a_name_and_role_for_screen_readers)
 {
     main_window window{quiet_api(), {}};
     run_with(window, [](HWND handle) {
         const auto com = wil::CoInitializeEx(COINIT_MULTITHREADED);
-        const auto automation = wil::CoCreateInstance<CUIAutomation8, IUIAutomation>(CLSCTX_INPROC_SERVER);
-        wil::com_ptr<IUIAutomationElement> element;
-        THROW_IF_FAILED(automation->ElementFromHandle(handle, &element));
-        wil::unique_bstr name;
-        THROW_IF_FAILED(element->get_CurrentName(&name));
+        const auto element = element_of(handle);
+        const auto name = accessible_name(handle);
         CONTROLTYPEID role = 0;
         THROW_IF_FAILED(element->get_CurrentControlType(&role));
         std::println("UI Automation name: {}, control type: {}",
@@ -369,6 +382,14 @@ TEST(main_window, shows_each_observation_in_the_table_and_the_status_line)
     run_with(target.window, [&target](HWND window) { use_table_and_status_line(target, window); });
 }
 
+// The list and the shortcuts read Ctrl and Shift from here.
+static void clear_key_state()
+{
+    constexpr std::size_t key_count = 256;
+    std::array<BYTE, key_count> keys{};
+    THROW_IF_WIN32_BOOL_FALSE(SetKeyboardState(keys.data()));
+}
+
 // The selected and the focused row, or -1.
 static auto position(HWND table) -> std::pair<int, int>
 {
@@ -438,7 +459,10 @@ static void type_and_update(stepped_window& target, HWND window)
     EXPECT_GT(top, 0);
     // One process joins, and the values of the others change.
     step(target.engine);
+    // Typing holds the rows.
+    PostMessageW(table, WM_KEYDOWN, VK_F5, 0);
     wait_until_shown(target);
+    EXPECT_EQ(SendMessageW(table, LVM_GETITEMCOUNT, 0, 0), 101);
     EXPECT_EQ(cell(table, {51, 2}), L"0.0%");
     EXPECT_EQ(position(table), (std::pair{51, 51}));
     EXPECT_EQ(SendMessageW(table, LVM_GETTOPINDEX, 0, 0), top);
@@ -456,11 +480,132 @@ TEST(main_window, finds_a_typed_name_and_keeps_the_scroll_position)
     auto after = before;
     after.rows.push_back(process(last, "n200", 0));
     stepped_window target{.engine = {.results = vector_of<collection_result>({before, after})}};
-    // The list reads Ctrl and Shift from here.
-    constexpr std::size_t key_count = 256;
-    std::array<BYTE, key_count> released{};
-    THROW_IF_WIN32_BOOL_FALSE(SetKeyboardState(released.data()));
+    clear_key_state();
     run_with(target.window, [&target](HWND window) { type_and_update(target, window); });
+}
+
+static auto pids(HWND table) -> std::vector<std::wstring>
+{
+    std::vector<std::wstring> result;
+    for (const auto& row : cells(table))
+    {
+        result.push_back(row.at(1));
+    }
+    return result;
+}
+
+// The arrow of each column: 1 for ascending, -1 for descending and 0 for none.
+static auto sort_arrows(HWND table) -> std::vector<int>
+{
+    auto* const header = std::bit_cast<HWND>(SendMessageW(table, LVM_GETHEADER, 0, 0));
+    std::vector<int> result;
+    for (const int column : columns)
+    {
+        HDITEMW item{};
+        item.mask = HDI_FORMAT;
+        SendMessageW(header, HDM_GETITEMW, static_cast<WPARAM>(column), std::bit_cast<LPARAM>(&item));
+        const auto format = static_cast<unsigned>(item.fmt);
+        const int ascending = (format & unsigned{HDF_SORTUP}) != 0 ? 1 : 0;
+        const int descending = (format & unsigned{HDF_SORTDOWN}) != 0 ? 1 : 0;
+        result.push_back(ascending - descending);
+    }
+    return result;
+}
+
+// The name of the table for screen readers, the arrows and the order of the rows.
+static auto sorting_of(HWND table) -> std::tuple<std::wstring, std::vector<int>, std::vector<std::wstring>>
+{
+    const auto com = wil::CoInitializeEx(COINIT_MULTITHREADED);
+    return {accessible_name(table).get(), sort_arrows(table), pids(table)};
+}
+
+static void click_first_header(HWND table)
+{
+    auto* const header = std::bit_cast<HWND>(SendMessageW(table, LVM_GETHEADER, 0, 0));
+    constexpr LPARAM inside = MAKELPARAM(40, 8);
+    SendMessageW(header, WM_LBUTTONDOWN, MK_LBUTTON, inside);
+    SendMessageW(header, WM_LBUTTONUP, 0, inside);
+}
+
+static auto is_order_held(HWND window) -> bool
+{
+    return text_of(child(window, STATUSCLASSNAMEW)).contains(L"Order held while you use the table");
+}
+
+static void sort_by_header(stepped_window& target, HWND window)
+{
+    auto* const table = child(window, WC_LISTVIEWW);
+    ASSERT_TRUE(is_signalled(target.engine.idle));
+    wait_until_shown(target);
+    EXPECT_EQ(sorting_of(table), (std::tuple{L"Processes, sorted by CPU, descending", vector_of({0, 0, -1, 0, 0}),
+                                             vector_of<std::wstring>({L"1", L"2", L"3"})}));
+    select(table, 0);
+    click_first_header(table);
+    EXPECT_TRUE(is_order_held(window));
+    EXPECT_EQ(position(table), (std::pair{2, 2}));
+    EXPECT_EQ(sorting_of(table), (std::tuple{L"Processes, sorted by Name, ascending", vector_of({1, 0, 0, 0, 0}),
+                                             vector_of<std::wstring>({L"2", L"3", L"1"})}));
+    click_first_header(table);
+    EXPECT_EQ(sorting_of(table), (std::tuple{L"Processes, sorted by Name, descending", vector_of({-1, 0, 0, 0, 0}),
+                                             vector_of<std::wstring>({L"1", L"3", L"2"})}));
+}
+
+TEST(main_window, sorts_by_a_clicked_header_and_names_the_table_after_it)
+{
+    stepped_window target{.engine = {.results = vector_of<collection_result>(
+                                         {snapshot_of({process(1, "c", 0), process(2, "a", 0), process(3, "b", 0)})})}};
+    run_with(target.window, [&target](HWND window) { sort_by_header(target, window); });
+}
+
+static void hold_and_update_order(stepped_window& target, HWND window)
+{
+    auto* const table = child(window, WC_LISTVIEWW);
+    ASSERT_TRUE(is_signalled(target.engine.idle));
+    wait_until_shown(target);
+    // Windows repeats this message for a pointer at rest.
+    constexpr LPARAM pointer = MAKELPARAM(5, 50);
+    SendMessageW(table, WM_MOUSEMOVE, 0, pointer);
+    SendMessageW(table, WM_MOUSEMOVE, 0, pointer);
+    EXPECT_FALSE(is_order_held(window));
+    SendMessageW(table, WM_MOUSEMOVE, 0, pointer + 1);
+    EXPECT_TRUE(is_order_held(window));
+    step(target.engine);
+    wait_until_shown(target);
+    EXPECT_EQ(pids(table), vector_of<std::wstring>({L"1", L"2"}));
+    PostMessageW(table, WM_KEYDOWN, VK_F5, 0);
+    wait_until_shown(target);
+    EXPECT_EQ(pids(table), vector_of<std::wstring>({L"2", L"1", L"3"}));
+    EXPECT_EQ(target.engine.captures, 2U);
+}
+
+TEST(main_window, holds_the_rows_while_the_table_is_in_use_until_f5)
+{
+    // Of one processor in one second.
+    constexpr std::int64_t quarter = 2'500'000;
+    clear_key_state();
+    stepped_window target{
+        .engine = {.results = vector_of<collection_result>(
+                       {snapshot_of({process(1, "a", 0), process(2, "b", 0)}),
+                        snapshot_of({process(1, "a", 0), process(2, "b", quarter), process(3, "c", 0)})})}};
+    run_with(target.window, [&target](HWND window) { hold_and_update_order(target, window); });
+}
+
+TEST(main_window, counts_keys_and_scrolling_as_use_of_the_table)
+{
+    clear_key_state();
+    const auto inputs = {std::pair{WM_KEYDOWN, WPARAM{VK_DOWN}}, std::pair{WM_MOUSEWHEEL, WPARAM{0}},
+                         std::pair{WM_VSCROLL, WPARAM{SB_LINEDOWN}}};
+    for (const auto& [message, value] : inputs)
+    {
+        stepped_window target{.engine = {.results = vector_of<collection_result>({snapshot_of({})})}};
+        run_with(target.window, [&target, message, value](HWND window) {
+            ASSERT_TRUE(is_signalled(target.engine.idle));
+            wait_until_shown(target);
+            EXPECT_FALSE(is_order_held(window));
+            SendMessageW(child(window, WC_LISTVIEWW), message, value, 0);
+            EXPECT_TRUE(is_order_held(window));
+        });
+    }
 }
 
 static void CALLBACK report_focus_event(HWINEVENTHOOK /*hook*/, DWORD /*event*/, HWND window, LONG /*object*/,

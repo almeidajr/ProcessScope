@@ -36,19 +36,26 @@ class main_window
     auto try_handle(UINT message, WPARAM wparam, LPARAM lparam) noexcept -> std::optional<LRESULT>;
     auto handle_message(UINT message, WPARAM wparam, LPARAM lparam) -> std::optional<LRESULT>;
     auto handle_notification(LPARAM lparam) -> std::optional<LRESULT>;
+    void handle_table_input(UINT message, LPARAM lparam);
 
     void create_controls();
     void lay_out() const;
     void start_monitoring();
     void show_update();
     void show_rows() const;
+    void show_sorting() const;
+    void show_status() const;
 
     monitoring_api api;
     message_handler handler;
     monitoring_view view;
     HWND window = nullptr;
+    // Hidden. Its text is the accessible name of the table.
+    HWND table_label = nullptr;
     HWND table = nullptr;
     HWND status_line = nullptr;
+    // In the table or its header.
+    std::optional<LPARAM> last_pointer;
     // Exists from the end of WM_CREATE until WM_DESTROY.
     std::unique_ptr<monitoring_worker> worker;
     std::exception_ptr failure;
