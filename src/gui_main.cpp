@@ -1,4 +1,5 @@
 #include "main_window.h"
+#include "monitoring.h"
 #include <Windows.h>
 #include <cstdlib>
 #include <exception>
@@ -6,7 +7,7 @@
 auto WINAPI wWinMain(HINSTANCE /*instance*/, HINSTANCE /*previous*/, LPWSTR /*arguments*/, int /*show_command*/) -> int
 try
 {
-    main_window window{{}};
+    main_window window{monitoring_api{}, {}};
     // The way the program was asked to show its window.
     window.run(SW_SHOWDEFAULT);
     return EXIT_SUCCESS;

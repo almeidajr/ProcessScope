@@ -1,0 +1,293 @@
+#include "collection.h"
+#include "monitoring.h"
+#include "monitoring_view.h"
+#include "scripted_monitoring.h"
+#include "snapshot.h"
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cstdint>
+#include <expected>
+#include <initializer_list>
+#include <iterator>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
+using namespace std::chrono_literals;
+
+static constexpr std::uint64_t mib = 1048576;
+// Rows move at most once in this time.
+static constexpr auto move_interval = 5s;
+static constexpr auto skipped_display_time = 5s;
+
+static auto make_view() -> monitoring_view
+{
+    // Always three hours behind UTC.
+    return monitoring_view{*std::chrono::locate_zone("America/Fortaleza")};
+}
+
+// Without CPU Usage, as in the first observation.
+static auto process(std::uint32_t pid, std::string name) -> observed_process
+{
+    return {.row = {.info = {.pid = pid, .executable = std::move(name)},
+                    .memory = process_memory{.working_set = mib, .private_bytes = 2 * mib},
+                    .creation_time = pid},
+            .cpu_usage = std::nullopt};
+}
+
+static auto process(std::uint32_t pid, std::string name, double cpu_usage) -> observed_process
+{
+    auto result = process(pid, std::move(name));
+    result.cpu_usage = cpu_usage;
+    return result;
+}
+
+// As in a degraded capture.
+static auto bare_process(std::uint32_t pid, std::string name) -> observed_process
+{
+    return {.row = {.info = {.pid = pid, .executable = std::move(name)}}, .cpu_usage = std::nullopt};
+}
+
+// The time also gives the number of the observation, because one completes every second.
+static void show_outcome(monitoring_view& view, std::chrono::seconds time,
+                         std::expected<observed_snapshot, collection_failure> outcome)
+{
+    view.observe({.number = static_cast<std::uint64_t>(time.count()) + 1,
+                  .completed_at = session_wall_start + time,
+                  .since_previous = std::nullopt,
+                  .notice = {},
+                  .outcome = std::move(outcome)},
+                 session_start + time);
+}
+
+static void show(monitoring_view& view, std::chrono::seconds time, std::initializer_list<observed_process> processes)
+{
+    show_outcome(view, time,
+                 observed_snapshot{.processes = vector_of(processes), .departures = {}, .cause = std::nullopt});
+}
+
+static void show_degraded(monitoring_view& view, std::chrono::seconds time,
+                          std::initializer_list<observed_process> processes)
+{
+    show_outcome(view, time, observed_snapshot{.processes = vector_of(processes), .departures = {}, .cause = denied});
+}
+
+static void show_failed(monitoring_view& view, std::chrono::seconds time)
+{
+    show_outcome(view, time, std::unexpected(collection_failure{.native = denied, .fallback = no_snapshot}));
+}
+
+static auto column(const monitoring_view& view, table_column shown) -> std::vector<std::string>
+{
+    std::vector<std::string> cells;
+    std::ranges::transform(view.rows(), std::back_inserter(cells),
+                           [shown](const auto& row) { return row.cells.at(std::to_underlying(shown)); }, {});
+    return cells;
+}
+
+static auto pids(const monitoring_view& view) -> std::vector<std::string>
+{
+    return column(view, table_column::pid);
+}
+
+static auto cpu_usages(const monitoring_view& view) -> std::vector<std::string>
+{
+    return column(view, table_column::cpu_usage);
+}
+
+static auto texts(std::initializer_list<std::string> values) -> std::vector<std::string>
+{
+    return vector_of(values);
+}
+
+TEST(monitoring_view, shows_the_values_of_each_process_as_text)
+{
+    auto view = make_view();
+    constexpr double tie = 1.25;
+    auto one = process(1, "a\tb.exe", tie);
+    one.row.memory = process_memory{.working_set = (3 * mib) + (mib / 4), .private_bytes = 1};
+    show(view, 0s, {one});
+    ASSERT_EQ(view.rows().size(), 1U);
+    EXPECT_EQ(view.rows().front().cells, (std::array<std::string, 5>{"a\\u0009b.exe", "1", "1.3%", "3.3", "<0.1"}));
+}
+
+TEST(monitoring_view, shows_unavailable_values)
+{
+    auto view = make_view();
+    show_degraded(view, 0s, {bare_process(1, "a.exe")});
+    ASSERT_EQ(view.rows().size(), 1U);
+    EXPECT_EQ(view.rows().front().cells, (std::array<std::string, 5>{"a.exe", "1", "N/A", "N/A", "N/A"}));
+}
+
+TEST(monitoring_view, fills_from_the_first_observation_and_sorts_once_cpu_usage_exists)
+{
+    auto view = make_view();
+    EXPECT_TRUE(view.rows().empty());
+    show(view, 0s, {process(1, "a"), process(2, "b"), process(3, "c")});
+    EXPECT_EQ(pids(view), texts({"1", "2", "3"}));
+    show(view, 1s, {process(1, "a", 1), process(3, "c", 3), process(4, "d", 2)});
+    EXPECT_EQ(pids(view), texts({"3", "4", "1"}));
+    // The next move is due five seconds after the first sort, not after the first observation.
+    show(view, move_interval, {process(1, "a", 4), process(3, "c", 3), process(4, "d", 2)});
+    EXPECT_EQ(pids(view), texts({"3", "4", "1"}));
+    show(view, move_interval + 1s, {process(1, "a", 4), process(3, "c", 3), process(4, "d", 2)});
+    EXPECT_EQ(pids(view), texts({"1", "3", "4"}));
+}
+
+TEST(monitoring_view, updates_values_in_place_between_moves)
+{
+    auto view = make_view();
+    show(view, 0s, {process(1, "a", 3), process(2, "b", 2), process(3, "c", 1)});
+    show(view, 4s, {process(4, "d", 4), process(3, "c", 3), process(1, "a", 2)});
+    EXPECT_EQ(pids(view), texts({"1", "2", "3"}));
+    // The process that ended has no values, and the new one waits.
+    EXPECT_EQ(cpu_usages(view), texts({"2.0%", "", "3.0%"}));
+    EXPECT_EQ(column(view, table_column::name), texts({"a", "b", "c"}));
+    EXPECT_EQ(column(view, table_column::working_set), texts({"1.0", "", "1.0"}));
+}
+
+TEST(monitoring_view, adds_and_removes_rows_only_when_they_move)
+{
+    auto view = make_view();
+    show(view, 0s, {process(1, "a", 3), process(2, "b", 2)});
+    show(view, 4s, {process(1, "a", 3), process(3, "c", 4)});
+    EXPECT_EQ(pids(view), texts({"1", "2"}));
+    show(view, move_interval, {process(1, "a", 3), process(3, "c", 4)});
+    EXPECT_EQ(pids(view), texts({"3", "1"}));
+    show(view, move_interval + 4s, {process(1, "a", 3)});
+    EXPECT_EQ(pids(view), texts({"3", "1"}));
+    show(view, 2 * move_interval, {process(1, "a", 3)});
+    EXPECT_EQ(pids(view), texts({"1"}));
+}
+
+TEST(monitoring_view, forgets_a_process_that_ended_before_it_could_join)
+{
+    auto view = make_view();
+    show(view, 0s, {process(1, "a", 1)});
+    show(view, 3s, {process(1, "a", 1), process(2, "b", 1)});
+    show(view, move_interval, {process(1, "a", 1)});
+    EXPECT_EQ(pids(view), texts({"1"}));
+}
+
+TEST(monitoring_view, does_not_give_a_row_to_another_process_with_the_same_pid)
+{
+    auto view = make_view();
+    auto reused = process(1, "a", 2);
+    reused.row.creation_time = 2;
+    show(view, 0s, {process(1, "a", 1)});
+    show(view, 1s, {reused});
+    EXPECT_EQ(cpu_usages(view), texts({""}));
+    // The PID and name match again, but the process of this row has ended.
+    show_degraded(view, 2s, {bare_process(1, "a")});
+    EXPECT_EQ(cpu_usages(view), texts({""}));
+    show(view, move_interval, {reused});
+    EXPECT_EQ(cpu_usages(view), texts({"2.0%"}));
+}
+
+TEST(monitoring_view, matches_by_name_when_a_creation_time_is_missing)
+{
+    auto view = make_view();
+    show(view, 0s, {process(1, "a", 2), process(2, "b", 1)});
+    show_degraded(view, 1s, {bare_process(1, "a"), bare_process(2, "c")});
+    EXPECT_EQ(cpu_usages(view), texts({"N/A", ""}));
+}
+
+TEST(monitoring_view, shows_two_processes_with_the_same_pid_in_one_snapshot)
+{
+    auto view = make_view();
+    show_degraded(view, 0s, {bare_process(1, "a"), bare_process(1, "a")});
+    show_degraded(view, 1s, {bare_process(1, "a")});
+    EXPECT_EQ(cpu_usages(view), texts({"N/A", ""}));
+}
+
+TEST(monitoring_view, orders_by_cpu_usage_with_unavailable_values_last)
+{
+    auto view = make_view();
+    show(view, 0s, {process(1, "a"), process(2, "b", 0), process(3, "c", 2), process(4, "d", 100.0)});
+    EXPECT_EQ(pids(view), texts({"4", "3", "2", "1"}));
+}
+
+TEST(monitoring_view, treats_cpu_usages_that_look_equal_as_ties)
+{
+    auto view = make_view();
+    constexpr double shown_as_two = 1.96;
+    constexpr double tiny = 0.01;
+    constexpr double larger_but_still_tiny = 0.09;
+    show(view, 0s,
+         {process(1, "b", 2), process(2, "a", shown_as_two), process(3, "b", larger_but_still_tiny),
+          process(4, "a", tiny)});
+    EXPECT_EQ(pids(view), texts({"2", "1", "4", "3"}));
+    EXPECT_EQ(cpu_usages(view), texts({"2.0%", "2.0%", "<0.1%", "<0.1%"}));
+}
+
+TEST(monitoring_view, orders_ties_by_name_ignoring_the_case_of_a_to_z_and_then_by_pid)
+{
+    auto view = make_view();
+    const auto processes = {process(8, "b", 1),      process(7, "B", 1),      process(6, "b", 1), process(5, "Z", 1),
+                            process(4, "\u00e9", 1), process(3, "\u00c9", 1), process(2, "a", 1)};
+    show(view, 0s, processes);
+    EXPECT_EQ(pids(view), texts({"2", "6", "7", "8", "5", "3", "4"}));
+}
+
+TEST(monitoring_view, sorts_by_the_original_name)
+{
+    auto view = make_view();
+    show(view, 0s, {process(1, "a", 1), process(2, "\t", 1), process(3, "[", 1)});
+    EXPECT_EQ(column(view, table_column::name), texts({"\\u0009", "[", "a"}));
+}
+
+TEST(monitoring_view, keeps_the_order_while_no_process_has_cpu_usage)
+{
+    auto view = make_view();
+    show(view, 0s, {process(3, "c", 1), process(2, "b", 2), process(1, "a", 3)});
+    show_degraded(view, move_interval, {bare_process(4, "a"), bare_process(3, "c"), bare_process(1, "a")});
+    EXPECT_EQ(pids(view), texts({"1", "3", "4"}));
+}
+
+TEST(monitoring_view, keeps_the_table_after_a_failed_observation)
+{
+    auto view = make_view();
+    show(view, 0s, {process(1, "a", 2), process(2, "b", 1)});
+    const auto status = view.status_text();
+    show_failed(view, 1s);
+    EXPECT_EQ(cpu_usages(view), texts({"2.0%", "1.0%"}));
+    EXPECT_EQ(view.status_text(), status);
+}
+
+TEST(monitoring_view, describes_the_last_observation_in_the_status_line)
+{
+    auto view = make_view();
+    EXPECT_EQ(view.status_text(), "Reading processes\u2026");
+    show_failed(view, 0s);
+    EXPECT_EQ(view.status_text(), "Reading processes\u2026");
+    show(view, 1s, {process(1, "a"), process(2, "b")});
+    EXPECT_EQ(view.status_text(),
+              "Processes: 2  \u2022  Updated: 11:00:01  \u2022  CPU Usage appears after the next observation");
+    // The table still shows the row of the process that ended.
+    show(view, 2s, {process(1, "a", 1)});
+    EXPECT_EQ(view.status_text(), "Processes: 1  \u2022  Updated: 11:00:02");
+    // The next observation can be degraded too, so nothing is promised.
+    show_degraded(view, 3s, {bare_process(1, "a")});
+    EXPECT_EQ(view.status_text(), "Processes: 1  \u2022  Updated: 11:00:03");
+}
+
+TEST(monitoring_view, counts_skipped_observations_for_five_seconds)
+{
+    auto view = make_view();
+    const auto one = process(1, "a", 1);
+    show(view, 0s, {one});
+    show(view, 3s, {one});
+    EXPECT_EQ(view.status_text(), "Processes: 1  \u2022  Updated: 11:00:03  \u2022  Skipped observations: 2");
+    const auto times = {4s, 5s, 6s, 7s};
+    for (const auto time : times)
+    {
+        show(view, time, {one});
+        EXPECT_TRUE(view.status_text().ends_with("Skipped observations: 2"));
+    }
+    show(view, 3s + skipped_display_time, {one});
+    EXPECT_EQ(view.status_text(), "Processes: 1  \u2022  Updated: 11:00:08");
+}
