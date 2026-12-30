@@ -21,16 +21,31 @@ struct font_style
     int size = 0;
 };
 
+struct message_style
+{
+    // A character of the icon font.
+    std::string_view icon;
+    std::uint32_t icon_color = 0;
+    std::uint32_t background = 0;
+};
+
 // Sizes in pixels, and colors as 0xRRGGBB.
 struct window_style
 {
     font_style text;
     font_style numbers;
+    font_style icons;
     int button_height = 0;
     // On each side of a button.
     int button_margin = 0;
     int pause_button_width = 0;
     int interval_button_width = 0;
+    // At the left and right of the message bar.
+    int message_margin = 0;
+    // Between its icon and its text.
+    int message_gap = 0;
+    // Above and below its text.
+    int message_padding = 0;
     int status_line_height = 0;
     // The default widths, indexed by table_column.
     std::array<int, table_headings.size()> column_widths{};
@@ -39,6 +54,8 @@ struct window_style
     std::uint32_t arrived_background = 0;
     std::uint32_t ended_background = 0;
     std::uint32_t ended_text = 0;
+    // Indexed by message_kind.
+    std::array<message_style, 3> messages{};
 };
 
 auto choose_style(const style_settings& settings) -> window_style;
