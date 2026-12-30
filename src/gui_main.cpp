@@ -1,0 +1,18 @@
+#include "main_window.h"
+#include <cstdlib>
+#include <exception>
+#include <windows.h>
+
+auto WINAPI wWinMain(HINSTANCE /*instance*/, HINSTANCE /*previous*/, LPWSTR /*arguments*/, int /*show_command*/) -> int
+try
+{
+    main_window window{{}};
+    // The way the program was asked to show its window.
+    window.run(SW_SHOWDEFAULT);
+    return EXIT_SUCCESS;
+}
+catch (...)
+{
+    MessageBoxW(nullptr, describe_failure(std::current_exception()).c_str(), L"ProcessScope", MB_ICONERROR);
+    return EXIT_FAILURE;
+}
