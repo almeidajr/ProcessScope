@@ -299,22 +299,41 @@ TEST(monitoring_worker, stops_while_idle)
     EXPECT_EQ(destroy(worker).done.wait_for(deadline), std::future_status::ready);
 }
 
+static void destroy_during_capture(std::optional<monitoring_worker>& worker, held_capture& held,
+                                   const std::stop_token& session)
+{
+    std::counting_semaphore<> stopping{0};
+    const std::stop_callback on_stop{session, [&stopping] { stopping.release(1); }};
+    const auto stopped = destroy(worker);
+    ASSERT_TRUE(is_signalled(stopping));
+    EXPECT_EQ(stopped.done.wait_for(0s), std::future_status::timeout);
+    held.release.release(1);
+    EXPECT_EQ(stopped.done.wait_for(deadline), std::future_status::ready);
+}
+
 TEST(monitoring_worker, stops_only_after_a_held_capture_returns)
 {
     stepped_engine engine;
     held_capture held;
+    std::stop_token session;
     auto api = stepped_api(engine);
     api.capture = [&held] { return capture_and_hold(held); };
+    api.clock.wait = [&session, wait = api.clock.wait](const std::stop_token& stop, auto time) {
+        session = stop;
+        wait(stop, time);
+    };
     fake_window window;
     std::optional<monitoring_worker> worker{std::in_place, wake_function_of(window), api};
     worker->start(second);
     ASSERT_TRUE(is_signalled(held.started));
-    const auto stopped = destroy(worker);
-    EXPECT_EQ(stopped.done.wait_for(20ms), std::future_status::timeout);
     held.release.release(1);
-    EXPECT_EQ(stopped.done.wait_for(deadline), std::future_status::ready);
-    EXPECT_EQ(held.finished, 1U);
-    EXPECT_TRUE(window.attempts.empty());
+    ASSERT_TRUE(is_signalled(engine.idle));
+    EXPECT_EQ(taken_pid(*worker), 1U);
+    engine.due.release(1);
+    ASSERT_TRUE(is_signalled(held.started));
+    destroy_during_capture(worker, held, session);
+    EXPECT_EQ(held.finished, 2U);
+    EXPECT_EQ(window.attempts.size(), 1U);
 }
 
 TEST(monitoring_worker, stops_during_a_delivery)
