@@ -8,7 +8,7 @@ The intended scope includes exploring process details and hierarchy, monitoring 
 
 ## Current status
 
-Run ProcessScope without elevation to print a fresh Process Snapshot sorted by numeric PID. Each row shows the PID, two current memory measurements and the full executable name. Control characters appear as visible escapes. Files and pipes receive UTF-8 without a byte order mark.
+Run ProcessScope without elevation to print a fresh Process Snapshot sorted by numeric PID. Each row shows the PID, two current memory measurements and the full executable name. Control and text direction characters appear as visible escapes. Files and pipes receive UTF-8 without a byte order mark.
 
 - **Working Set** counts pageable memory resident in RAM. Shared pages can appear in multiple rows.
 - **Private Bytes** counts private committed memory, including memory outside the Working Set. It does not measure pagefile use.
