@@ -8,6 +8,7 @@
 #include <compare>
 #include <cstdint>
 #include <format>
+#include <optional>
 #include <ranges>
 #include <string>
 #include <string_view>
@@ -16,6 +17,7 @@
 
 static constexpr std::chrono::seconds move_interval{5};
 static constexpr std::chrono::seconds skipped_display_time{5};
+static constexpr std::chrono::seconds hold_time{3};
 
 static auto make_row(observed_process process) -> table_row
 {
@@ -52,23 +54,46 @@ static auto compare_names(std::string_view left, std::string_view right) -> std:
                                                   [&fold](char one, char other) { return fold(one) <=> fold(other); });
 }
 
-static auto has_cpu_usage(const table_row& row) -> bool
+// Empty if the value is unavailable.
+static auto number_in(table_column column, const observed_process& process) -> std::optional<double>
 {
-    return row.process.cpu_usage.has_value();
+    const auto& memory = process.row.memory;
+    switch (column)
+    {
+    case table_column::name:
+        // Names are always available, and compared as text.
+        return 0;
+    case table_column::pid:
+        return process.row.info.pid;
+    case table_column::cpu_usage:
+        return process.cpu_usage;
+    case table_column::working_set:
+        return memory.transform([](const auto& sizes) { return static_cast<double>(sizes.working_set); });
+    case table_column::private_bytes:
+        return memory.transform([](const auto& sizes) { return static_cast<double>(sizes.private_bytes); });
+    }
+    std::unreachable();
 }
 
-static auto is_before(const table_row& left, const table_row& right) -> bool
+static auto is_before(const table_row& left, const table_row& right, const table_sorting& sorting) -> bool
 {
-    constexpr auto cpu_usage = std::to_underlying(table_column::cpu_usage);
-    // Values that look equal are ties.
-    if (left.cells.at(cpu_usage) != right.cells.at(cpu_usage))
-    {
-        // An unavailable value is lower than any other.
-        return left.process.cpu_usage > right.process.cpu_usage;
-    }
+    const auto& [column, is_descending] = sorting;
     const auto& before = left.process.row.info;
     const auto& after = right.process.row.info;
     const auto names = compare_names(before.executable, after.executable);
+    if (column == table_column::name && names != std::strong_ordering::equal)
+    {
+        return is_descending ? names > 0 : names < 0;
+    }
+    const auto shown = std::to_underlying(column);
+    // Values that look equal are ties.
+    if (column != table_column::name && left.cells.at(shown) != right.cells.at(shown))
+    {
+        const auto one = number_in(column, left.process);
+        const auto other = number_in(column, right.process);
+        // An unavailable value is lower than any other, but last in both directions.
+        return is_descending || !one || !other ? one > other : one < other;
+    }
     return names == std::strong_ordering::equal ? before.pid < after.pid : names < 0;
 }
 
@@ -77,19 +102,26 @@ monitoring_view::monitoring_view(const std::chrono::time_zone& local_zone) : zon
 void monitoring_view::observe(monitoring_observation observation, std::chrono::steady_clock::time_point now)
 {
     count_skipped(observation.number, now);
+    if (last_input && now - *last_input >= hold_time)
+    {
+        last_input.reset();
+    }
     if (!observation.outcome)
     {
         return;
     }
     auto& processes = observation.outcome->processes;
-    const bool can_sort =
-        std::ranges::any_of(processes, [](const auto& process) { return process.cpu_usage.has_value(); }, {});
+    const auto has_values_in = [&processes](table_column column) {
+        return std::ranges::any_of(
+            processes, [column](const auto& process) { return number_in(column, process).has_value(); }, {});
+    };
+    const bool is_first_sort = !was_sorted && has_values_in(current_sorting.column);
     last_snapshot = {.process_count = processes.size(),
                      .completed_at = observation.completed_at,
-                     .is_awaiting_cpu_usage = !can_sort && !observation.outcome->cause};
+                     .is_awaiting_cpu_usage = !has_values_in(table_column::cpu_usage) && !observation.outcome->cause};
     update_values(std::move(processes));
-    if (const bool is_first_sort = can_sort && !was_sorted;
-        !last_move || is_first_sort || now - *last_move >= move_interval)
+    const bool is_due = is_first_sort || now - last_move >= move_interval;
+    if (shown.empty() || (is_due && !last_input))
     {
         move_rows(now);
     }
@@ -147,12 +179,50 @@ void monitoring_view::move_rows(std::chrono::steady_clock::time_point now)
         shown.push_back(make_row(std::move(process)));
     }
     waiting.clear();
-    if (std::ranges::any_of(shown, &has_cpu_usage, {}))
+    if (std::ranges::any_of(
+            shown, [this](const auto& row) { return number_in(current_sorting.column, row.process).has_value(); }, {}))
     {
-        std::ranges::stable_sort(shown, &is_before, {});
+        sort_rows();
         was_sorted = true;
     }
     last_move = now;
+}
+
+void monitoring_view::sort_rows()
+{
+    std::ranges::stable_sort(
+        shown, [this](const auto& left, const auto& right) { return is_before(left, right, current_sorting); }, {});
+}
+
+void monitoring_view::sort_by(table_column column, std::chrono::steady_clock::time_point now)
+{
+    current_sorting = {.column = column,
+                       .is_descending = column == current_sorting.column && !current_sorting.is_descending};
+    was_sorted = false;
+    move_rows(now);
+    if (!was_sorted)
+    {
+        sort_rows();
+    }
+}
+
+auto monitoring_view::hold_rows(std::chrono::steady_clock::time_point now) -> bool
+{
+    const bool was_held = last_input.has_value();
+    last_input = now;
+    return !was_held;
+}
+
+auto monitoring_view::sorting() const -> const table_sorting&
+{
+    return current_sorting;
+}
+
+auto monitoring_view::table_name() const -> std::string
+{
+    return std::format("Processes, sorted by {}, {}",
+                       table_headings.at(std::to_underlying(current_sorting.column)).text,
+                       current_sorting.is_descending ? "descending" : "ascending");
 }
 
 auto monitoring_view::rows() const -> const std::vector<table_row>&
@@ -171,6 +241,10 @@ auto monitoring_view::status_text() const -> std::string
     if (last_snapshot->is_awaiting_cpu_usage)
     {
         text += "  \u2022  CPU Usage appears after the next observation";
+    }
+    if (last_input)
+    {
+        text += "  \u2022  Order held while you use the table";
     }
     if (skipped)
     {

@@ -35,6 +35,12 @@ inline constexpr std::array table_headings{
     column_heading{.text = "Private Bytes (MiB)", .is_right_aligned = true},
 };
 
+struct table_sorting
+{
+    table_column column;
+    bool is_descending;
+};
+
 struct table_row
 {
     observed_process process;
@@ -53,6 +59,16 @@ class monitoring_view
 
     void observe(monitoring_observation observation, std::chrono::steady_clock::time_point now);
 
+    // Choosing the current column again reverses the direction.
+    void sort_by(table_column column, std::chrono::steady_clock::time_point now);
+    // Also adds the waiting processes. Works even while the rows are held.
+    void move_rows(std::chrono::steady_clock::time_point now);
+    // For mouse or keyboard input in the table. Returns whether this changes the status line.
+    auto hold_rows(std::chrono::steady_clock::time_point now) -> bool;
+
+    [[nodiscard]] auto sorting() const -> const table_sorting&;
+    // For screen readers.
+    [[nodiscard]] auto table_name() const -> std::string;
     [[nodiscard]] auto rows() const -> const std::vector<table_row>&;
     [[nodiscard]] auto status_text() const -> std::string;
 
@@ -73,13 +89,17 @@ class monitoring_view
     void count_skipped(std::uint64_t number, std::chrono::steady_clock::time_point now);
     void update_values(std::vector<observed_process> processes);
     void update_row(table_row& row);
-    void move_rows(std::chrono::steady_clock::time_point now);
+    void sort_rows();
 
     const std::chrono::time_zone* zone;
     std::vector<table_row> shown;
     // Processes by PID that join the table when the rows next move.
     std::multimap<std::uint32_t, observed_process> waiting;
-    std::optional<std::chrono::steady_clock::time_point> last_move;
+    std::chrono::steady_clock::time_point last_move;
+    // Empty once the input no longer holds the rows.
+    std::optional<std::chrono::steady_clock::time_point> last_input;
+    table_sorting current_sorting{.column = table_column::cpu_usage, .is_descending = true};
+    // By values of the current column.
     bool was_sorted = false;
     std::optional<snapshot_summary> last_snapshot;
     std::uint64_t last_number = 0;
