@@ -31,6 +31,8 @@ class main_window
     // Creates the window hidden and starts monitoring. The handler, if any, gets each message except WM_DESTROY first.
     // Throws if the window cannot start.
     main_window(monitoring_api api, message_handler handler);
+    // The last function reads the screen reader flag of Windows.
+    main_window(monitoring_api api, message_handler handler, std::function<bool()> read_screen_reader_flag);
     main_window(const main_window&) = delete;
     main_window(main_window&&) = delete;
     auto operator=(const main_window&) -> main_window& = delete;
@@ -72,6 +74,7 @@ class main_window
     wil::unique_couninitialize_call com = wil::CoInitializeEx(COINIT_APARTMENTTHREADED);
     monitoring_api api;
     message_handler handler;
+    std::function<bool()> read_screen_reader_flag;
     monitoring_view view{*std::chrono::current_zone()};
     HWND window = nullptr;
     HWND pause_button = nullptr;

@@ -22,6 +22,12 @@ static auto open_settings() -> view_management::UISettings
     return winrt::get_activation_factory(name).ActivateInstance<view_management::UISettings>();
 }
 
+auto is_screen_reader_flag_set() -> bool
+{
+    BOOL is_set = FALSE;
+    return SystemParametersInfoW(SPI_GETSCREENREADER, 0, &is_set, 0) != FALSE && is_set != FALSE;
+}
+
 class system_theme::listener
 {
   public:

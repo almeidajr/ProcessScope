@@ -22,6 +22,7 @@
 #include <cstdlib>
 #include <exception>
 #include <format>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <ranges>
@@ -78,7 +79,13 @@ static auto to_utf8(std::wstring_view text) -> std::string
     return result;
 }
 
-main_window::main_window(monitoring_api api, message_handler handler) : api{std::move(api)}, handler{std::move(handler)}
+main_window::main_window(monitoring_api api, message_handler handler)
+    : main_window{std::move(api), std::move(handler), &is_screen_reader_flag_set}
+{
+}
+
+main_window::main_window(monitoring_api api, message_handler handler, std::function<bool()> read_screen_reader_flag)
+    : api{std::move(api)}, handler{std::move(handler)}, read_screen_reader_flag{std::move(read_screen_reader_flag)}
 {
     auto* const instance = wil::GetModuleInstanceHandle();
     WNDCLASSEXW window_class{};
@@ -643,7 +650,7 @@ void main_window::show_update()
     auto update = worker->take();
     if (update.observation)
     {
-        view.observe(std::move(*update.observation), std::chrono::steady_clock::now());
+        view.observe(std::move(*update.observation), read_screen_reader_flag(), std::chrono::steady_clock::now());
         show_rows();
         show_status();
     }
