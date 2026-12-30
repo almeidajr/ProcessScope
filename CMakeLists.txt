@@ -21,15 +21,18 @@ add_library(snapshot STATIC
     src/diagnostics.cpp
     src/arguments.cpp
     src/ctrl_c.cpp
+    src/main_window.cpp
 )
 add_executable(ProcessScope src/main.cpp)
 target_link_libraries(ProcessScope PRIVATE snapshot)
+add_executable(ProcessScopeGui WIN32 src/gui_main.cpp src/ProcessScope.manifest)
+target_link_libraries(ProcessScopeGui PRIVATE snapshot)
 # QueryInterruptTime is not in kernel32.lib.
 target_link_libraries(snapshot PRIVATE mincore)
 enable_testing()
 add_subdirectory(tests)
 
-foreach(target IN ITEMS ProcessScope ProcessScopeTests snapshot)
+foreach(target IN ITEMS ProcessScope ProcessScopeGui ProcessScopeTests snapshot)
     target_compile_features(${target}
         PRIVATE cxx_std_23
     )
