@@ -3,7 +3,6 @@
 #include "collection_detail.h"
 #include "native_record.h"
 #include "snapshot.h"
-#include "table.h"
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -22,16 +21,6 @@
 #include <span>
 #include <winternl.h>
 
-static auto working_set_of(const process_row& row) -> std::optional<std::uint64_t>
-{
-    return row.memory.transform([](const auto& memory) { return memory.working_set; });
-}
-
-static auto private_bytes_of(const process_row& row) -> std::optional<std::uint64_t>
-{
-    return row.memory.transform([](const auto& memory) { return memory.private_bytes; });
-}
-
 TEST(native_capture, owns_exact_counters_and_names_after_source_is_cleared)
 {
     std::array<test_record, 2> source{};
@@ -46,10 +35,12 @@ TEST(native_capture, owns_exact_counters_and_names_after_source_is_cleared)
     ASSERT_EQ(result->size(), 2U);
     EXPECT_EQ(working_set_of(result->front()), UINT64_MAX);
     EXPECT_EQ(private_bytes_of(result->front()), 1U);
-    EXPECT_EQ(process_table(*result),
-              "       PID  Working Set (MiB)  Private Bytes (MiB)  Executable\n"
-              "         0               0.00                 0.00  [System Process]\n"
-              "4294967295  17592186044416.00                <0.01  é漢🌍\u{fffd}\\u0009\u{fffd}.exe\n");
+    EXPECT_EQ(result->front().info.pid, UINT32_MAX);
+    EXPECT_EQ(result->front().info.executable, "é漢🌍\u{fffd}\t\u{fffd}.exe");
+    EXPECT_EQ(working_set_of(result->back()), 0U);
+    EXPECT_EQ(private_bytes_of(result->back()), 0U);
+    EXPECT_EQ(result->back().info.pid, 0U);
+    EXPECT_EQ(result->back().info.executable, "[System Process]");
 }
 
 TEST(native_capture, reads_each_creation_time_and_withholds_only_invalid_ones)
@@ -241,6 +232,15 @@ static auto reused_pid_query(HMODULE /*ntdll*/) -> collection_detail::native_que
     };
 }
 
+static void expect_only_brief(const process_rows& rows, process_memory memory)
+{
+    ASSERT_EQ(rows.size(), 1U);
+    EXPECT_EQ(rows.front().info.pid, 2U);
+    EXPECT_EQ(rows.front().info.executable, "brief.exe");
+    EXPECT_EQ(working_set_of(rows.front()), memory.working_set);
+    EXPECT_EQ(private_bytes_of(rows.front()), memory.private_bytes);
+}
+
 TEST(collection, keeps_original_counters_after_exit_and_same_name_pid_reuse)
 {
     script() = {};
@@ -250,10 +250,8 @@ TEST(collection, keeps_original_counters_after_exit_and_same_name_pid_reuse)
     EXPECT_EQ(script().attempts, 1U);
     const auto replacement = collection_detail::collect_processes(api);
     ASSERT_TRUE(original && replacement);
-    EXPECT_TRUE(
-        process_table(replacement->rows).ends_with("         2               0.00                <0.01  brief.exe\n"));
-    EXPECT_TRUE(
-        process_table(original->rows).ends_with("         2              <0.01                 0.00  brief.exe\n"));
+    expect_only_brief(replacement->rows, {.working_set = 0, .private_bytes = 1});
+    expect_only_brief(original->rows, {.working_set = 1, .private_bytes = 0});
     EXPECT_EQ(script().attempts, 2U);
     EXPECT_EQ(script().fallbacks, 0U);
 }
