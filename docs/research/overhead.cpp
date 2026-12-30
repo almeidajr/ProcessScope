@@ -2,13 +2,17 @@
 #include "clock.h"
 #include "collection.h"
 #include "command.h"
+#include "main_window.h"
 #include "monitoring.h"
+#include "monitoring_view.h"
 #include "snapshot.h"
 #include <Windows.h>
 
+#include <CommCtrl.h>
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <charconv>
 #include <chrono>
 #include <cmath>
@@ -29,6 +33,7 @@
 #include <optional>
 #include <print>
 #include <psapi.h>
+#include <random>
 #include <ratio>
 #include <realtimeapiset.h>
 #include <semaphore>
@@ -238,32 +243,33 @@ void print_share(std::string_view name, processor_share share)
     std::println("  {}: {:.4f}% by cycles, {:.4f}% by process times", name, share.by_cycles, share.by_times);
 }
 
-struct console_command
+struct started_program
 {
-    // Closing the job ends the command, however the probe ends.
+    // Closing the job ends the program, however the probe ends.
     wil::unique_handle job;
     wil::unique_handle process;
     DWORD pid = 0;
 };
 
-auto start_command(std::chrono::milliseconds interval) -> console_command
+// Takes the name of a program in the Release build, its arguments and how to show its window.
+auto start_program(const std::wstring& name, const std::wstring& arguments, DWORD flags, WORD show) -> started_program
 {
-    console_command command{.job = wil::unique_handle{CreateJobObjectW(nullptr, nullptr)}};
-    require(!!command.job, "CreateJobObject");
+    started_program program{.job = wil::unique_handle{CreateJobObjectW(nullptr, nullptr)}};
+    require(!!program.job, "CreateJobObject");
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
     limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-    require(SetInformationJobObject(command.job.get(), JobObjectExtendedLimitInformation, &limits, sizeof(limits)) !=
+    require(SetInformationJobObject(program.job.get(), JobObjectExtendedLimitInformation, &limits, sizeof(limits)) !=
                 FALSE,
             "SetInformationJobObject");
     const auto path = std::filesystem::path{wil::GetModuleFileNameW<std::wstring>()}.parent_path() /
-                      "build/x64-release/ProcessScope.exe";
-    auto line = L"ProcessScope --monitor --interval " + std::to_wstring(interval.count());
-    STARTUPINFOW startup{.cb = sizeof(startup), .dwFlags = STARTF_USESHOWWINDOW, .wShowWindow = SW_HIDE};
+                      "build/x64-release" / (name + L".exe");
+    auto line = name + arguments;
+    STARTUPINFOW startup{.cb = sizeof(startup), .dwFlags = STARTF_USESHOWWINDOW, .wShowWindow = show};
     wil::unique_process_information info;
-    require(CreateProcessW(path.c_str(), line.data(), nullptr, nullptr, FALSE, CREATE_SUSPENDED | CREATE_NEW_CONSOLE,
-                           nullptr, nullptr, &startup, &info) != FALSE,
-            "CreateProcess for out/build/x64-release/ProcessScope.exe");
-    if (AssignProcessToJobObject(command.job.get(), info.hProcess) == FALSE)
+    require(CreateProcessW(path.c_str(), line.data(), nullptr, nullptr, FALSE, CREATE_SUSPENDED | flags, nullptr,
+                           nullptr, &startup, &info) != FALSE,
+            "CreateProcess for a program in out/build/x64-release");
+    if (AssignProcessToJobObject(program.job.get(), info.hProcess) == FALSE)
     {
         const auto error = GetLastError();
         TerminateProcess(info.hProcess, 1);
@@ -271,9 +277,9 @@ auto start_command(std::chrono::milliseconds interval) -> console_command
         require(false, "AssignProcessToJobObject");
     }
     require(ResumeThread(info.hThread) != static_cast<DWORD>(-1), "ResumeThread");
-    command.process.reset(std::exchange(info.hProcess, nullptr));
-    command.pid = info.dwProcessId;
-    return command;
+    program.process.reset(std::exchange(info.hProcess, nullptr));
+    program.pid = info.dwProcessId;
+    return program;
 }
 
 // Windows starts the console host as a child of the process that owns the console.
@@ -323,7 +329,9 @@ auto check_overhead(std::chrono::seconds duration) -> bool
             // Every other thread sleeps, so the counters of the process are those of the engine.
             engine_share = measure_shares(std::array{GetCurrentProcess()}, duration, cycle_rate).front();
         }
-        const auto command = start_command(interval);
+        const auto command =
+            start_program(L"ProcessScope", L" --monitor --interval " + std::to_wstring(interval.count()),
+                          CREATE_NEW_CONSOLE, SW_HIDE);
         std::this_thread::sleep_for(settling_time);
         const auto host = open_console_host(command.pid);
         const auto console_shares = measure_shares(std::array{command.process.get(), host.get()}, duration, cycle_rate);
@@ -576,25 +584,40 @@ struct memory_sample
 {
     std::uint64_t private_bytes;
     DWORD handles;
+    DWORD gdi_objects;
+    DWORD user_objects;
     std::size_t processes;
 };
 
-auto read_memory(std::size_t processes) -> memory_sample
+auto read_memory_counters(HANDLE process) -> PROCESS_MEMORY_COUNTERS_EX
 {
     PROCESS_MEMORY_COUNTERS_EX memory{};
-    require(GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&memory),
-                                 sizeof(memory)) != FALSE,
+    require(GetProcessMemoryInfo(process, reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&memory), sizeof(memory)) != FALSE,
             "GetProcessMemoryInfo");
+    return memory;
+}
+
+auto read_memory(HANDLE process, std::size_t processes) -> memory_sample
+{
     DWORD handles = 0;
-    require(GetProcessHandleCount(GetCurrentProcess(), &handles) != FALSE, "GetProcessHandleCount");
-    return {.private_bytes = memory.PrivateUsage, .handles = handles, .processes = processes};
+    require(GetProcessHandleCount(process, &handles) != FALSE, "GetProcessHandleCount");
+    return {.private_bytes = read_memory_counters(process).PrivateUsage,
+            .handles = handles,
+            .gdi_objects = GetGuiResources(process, GR_GDIOBJECTS),
+            .user_objects = GetGuiResources(process, GR_USEROBJECTS),
+            .processes = processes};
 }
 
 struct memory_part
 {
     double private_bytes;
     double handles;
+    double gdi_objects;
+    double user_objects;
 };
+
+constexpr std::string_view memory_headings = "samples | median Private Bytes | range | median handles | range | "
+                                             "median GDI objects | median user objects | processes";
 
 auto summarize(std::span<const memory_sample> samples) -> memory_part
 {
@@ -610,14 +633,19 @@ auto summarize(std::span<const memory_sample> samples) -> memory_part
     const auto bytes = values(&memory_sample::private_bytes);
     const auto handles = values(&memory_sample::handles);
     const auto processes = values(&memory_sample::processes);
-    const memory_part medians{.private_bytes = bytes[bytes.size() / 2], .handles = handles[handles.size() / 2]};
-    std::println("{} | {:.0f} | {:.0f}..{:.0f} | {:.0f} | {:.0f}..{:.0f} | {:.0f}..{:.0f}", samples.size(),
-                 medians.private_bytes, bytes.front(), bytes.back(), medians.handles, handles.front(), handles.back(),
-                 processes.front(), processes.back());
+    const auto middle = samples.size() / 2;
+    const memory_part medians{.private_bytes = bytes[middle],
+                              .handles = handles[middle],
+                              .gdi_objects = values(&memory_sample::gdi_objects)[middle],
+                              .user_objects = values(&memory_sample::user_objects)[middle]};
+    std::println("{} | {:.0f} | {:.0f}..{:.0f} | {:.0f} | {:.0f}..{:.0f} | {:.0f} | {:.0f} | {:.0f}..{:.0f}",
+                 samples.size(), medians.private_bytes, bytes.front(), bytes.back(), medians.handles, handles.front(),
+                 handles.back(), medians.gdi_objects, medians.user_objects, processes.front(), processes.back());
     return medians;
 }
 
-auto report_memory(std::span<const memory_sample> samples, const memory_part& first, const memory_part& last) -> bool
+auto report_memory(std::span<const memory_sample> samples, const memory_part& first, const memory_part& last,
+                   int captures_per_second) -> bool
 {
     std::vector<double> bytes;
     std::vector<double> handles;
@@ -628,7 +656,6 @@ auto report_memory(std::span<const memory_sample> samples, const memory_part& fi
     }
     constexpr auto kibibyte = 1024.0;
     constexpr auto seconds_per_hour = 3600;
-    constexpr auto captures_per_second = 10;
     const auto bytes_line = fit_line(bytes);
     const auto bytes_per_capture = bytes_line.slope / captures_per_second;
     const auto error_per_capture = bytes_line.standard_error / captures_per_second;
@@ -646,7 +673,10 @@ auto report_memory(std::span<const memory_sample> samples, const memory_part& fi
     has_passed = check(bytes_per_capture < 16 || bytes_per_capture < 3 * error_per_capture,
                        "no upward trend in Private Bytes") &&
                  has_passed;
-    return check(last.handles <= first.handles, "no accumulating handles") && has_passed;
+    has_passed = check(last.handles <= first.handles, "no accumulating handles") && has_passed;
+    return check(last.gdi_objects <= first.gdi_objects && last.user_objects <= first.user_objects,
+                 "no accumulating GDI or user objects") &&
+           has_passed;
 }
 
 auto check_sustained(std::chrono::seconds warmup, std::chrono::seconds duration) -> bool
@@ -665,13 +695,13 @@ auto check_sustained(std::chrono::seconds warmup, std::chrono::seconds duration)
     auto next = steady::now() + warmup;
 
     std::println("Warmup {}, then {} at 100 ms", warmup, duration);
-    std::println("samples | median Private Bytes | range | median handles | range | processes");
+    std::println("{}", memory_headings);
     monitoring_api api;
     // Before a capture, the engine holds only its baseline.
     api.capture = [&samples, &taken, &summaries, &processes, &process_count, &stop, &next, part_size] {
         if (steady::now() >= next && taken < samples.size())
         {
-            samples[taken] = read_memory(process_count);
+            samples[taken] = read_memory(GetCurrentProcess(), process_count);
             ++taken;
             next += 1s;
             if (taken % part_size == 0 && summaries.size() < parts)
@@ -696,7 +726,235 @@ auto check_sustained(std::chrono::seconds warmup, std::chrono::seconds duration)
         return false;
     }
     const bool is_native = processes.report();
-    return report_memory(samples, summaries.front(), summaries.back()) && is_native;
+    return report_memory(samples, summaries.front(), summaries.back(), 10) && is_native;
+}
+
+struct gui_program
+{
+    started_program program;
+    HWND window;
+};
+
+// Null until the program shows its window.
+auto find_window(DWORD pid) -> HWND
+{
+    HWND window = nullptr;
+    while ((window = FindWindowExW(nullptr, window, L"ProcessScope", nullptr)) != nullptr)
+    {
+        DWORD owner = 0;
+        GetWindowThreadProcessId(window, &owner);
+        if (owner == pid && IsWindowVisible(window) != FALSE)
+        {
+            return window;
+        }
+    }
+    return nullptr;
+}
+
+// Does not take the foreground.
+auto start_gui() -> gui_program
+{
+    gui_program gui{.program = start_program(L"ProcessScopeGui", {}, 0, SW_SHOWNOACTIVATE), .window = nullptr};
+    const auto deadline = steady::now() + 10s;
+    while ((gui.window = find_window(gui.program.pid)) == nullptr)
+    {
+        if (steady::now() > deadline)
+        {
+            SetLastError(ERROR_TIMEOUT);
+            require(false, "Waiting for the window");
+        }
+        std::this_thread::sleep_for(1ms);
+    }
+    return gui;
+}
+
+auto count_rows(HWND window) -> std::size_t
+{
+    auto* const table = FindWindowExW(window, nullptr, WC_LISTVIEWW, nullptr);
+    return static_cast<std::size_t>(SendMessageW(table, LVM_GETITEMCOUNT, 0, 0));
+}
+
+auto check_window(HWND window) -> bool
+{
+    const auto rows = count_rows(window);
+    std::println("  {} rows in the table", rows);
+    return check(rows > 0 && IsWindowVisible(window) != FALSE && IsIconic(window) == FALSE,
+                 "the window still shows processes");
+}
+
+void choose_half_second(HWND window)
+{
+    const auto choice = std::ranges::find(interval_choices, 500ms, &interval_choice::length);
+    SendMessageW(window, WM_COMMAND, static_cast<WPARAM>(first_interval_command + (choice - interval_choices.begin())),
+                 0);
+    // Otherwise a command that no longer works would measure the default interval.
+    const std::wstring expected(choice->text.begin(), choice->text.end());
+    HWND button = nullptr;
+    while ((button = FindWindowExW(window, button, WC_BUTTONW, nullptr)) != nullptr)
+    {
+        std::array<wchar_t, 64> text{};
+        SendMessageW(button, WM_GETTEXT, text.size(), std::bit_cast<LPARAM>(text.data()));
+        if (std::wstring_view{text.data()}.contains(expected))
+        {
+            return;
+        }
+    }
+    SetLastError(ERROR_INVALID_DATA);
+    require(false, "Choosing 0.5 seconds");
+}
+
+constexpr auto gui_settling_time = 2s;
+
+auto check_gui_overhead(std::chrono::seconds duration) -> bool
+{
+    const auto cycle_rate = measure_cycle_rate();
+    std::println("Cycle count of a running thread: {:.1f} MHz", cycle_rate / 1e6);
+    const auto gui = start_gui();
+    const auto measure = [&gui, duration, cycle_rate](std::string_view interval, double limit) {
+        std::this_thread::sleep_for(gui_settling_time);
+        const auto share = measure_shares(std::array{gui.program.process.get()}, duration, cycle_rate).front();
+        std::println("Interval {}, {}", interval, duration);
+        print_share("ProcessScopeGui.exe", share);
+        const bool is_shown = check_window(gui.window);
+        return check(std::max(share.by_cycles, share.by_times) <= limit,
+                     std::format("the program uses at most {}% of the machine by either measure", limit)) &&
+               is_shown;
+    };
+    static_assert(interval_choices.at(1).length == 1s);
+    const bool has_passed = measure("1 second, the default", 0.25);
+    choose_half_second(gui.window);
+    return measure("0.5 seconds", 0.5) && has_passed;
+}
+
+// Sends an empty message about every 10 ms, and at least one. Returns how long the window took to answer each.
+auto send_messages(HWND window, steady::time_point end) -> std::vector<milliseconds>
+{
+    // A normal sleep can take a whole clock tick of 15.6 ms.
+    const wil::unique_handle timer{
+        CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS)};
+    require(!!timer, "CreateWaitableTimerEx");
+    std::vector<milliseconds> waits;
+    do
+    {
+        const auto start = steady::now();
+        require(SendMessageTimeoutW(window, WM_NULL, 0, 0, SMTO_NORMAL, 10'000, nullptr) != 0, "SendMessageTimeout");
+        waits.emplace_back(steady::now() - start);
+        // In units of 100 ns. Negative means from now.
+        constexpr LARGE_INTEGER pause{.QuadPart = -100'000};
+        require(SetWaitableTimer(timer.get(), &pause, 0, nullptr, nullptr, FALSE) != FALSE, "SetWaitableTimer");
+        require(WaitForSingleObject(timer.get(), INFINITE) == WAIT_OBJECT_0, "WaitForSingleObject");
+    } while (steady::now() < end);
+    return waits;
+}
+
+auto random_time(milliseconds longest) -> steady::duration
+{
+    static std::mt19937 generator{std::random_device{}()};
+    return std::chrono::duration_cast<steady::duration>(longest * std::uniform_real_distribution{0.0, 1.0}(generator));
+}
+
+auto is_paused(HWND window) -> bool
+{
+    std::array<wchar_t, 64> title{};
+    GetWindowTextW(window, title.data(), static_cast<int>(title.size()));
+    return std::wstring_view{title.data()}.starts_with(L"Paused");
+}
+
+auto check_gui_response(std::chrono::seconds duration, int cycles) -> bool
+{
+    constexpr auto interval = 500ms;
+    const auto gui = start_gui();
+    choose_half_second(gui.window);
+    std::this_thread::sleep_for(gui_settling_time);
+
+    std::size_t messages = 0;
+    std::vector<milliseconds> longest;
+    const auto start = steady::now();
+    for (auto end = start + interval; end <= start + duration; end += interval)
+    {
+        const auto waits = send_messages(gui.window, end);
+        messages += waits.size();
+        longest.push_back(std::ranges::max(waits));
+    }
+    std::println("Interval 0.5 seconds, {}, {} messages, one every {:.1f} ms", duration, messages,
+                 milliseconds{steady::now() - start}.count() / static_cast<double>(messages));
+    print_times("longest wait in each interval", longest);
+    bool has_passed = check(percentile(longest, 95) <= 25ms, "p95 is at most 25 ms");
+    has_passed = check(percentile(longest, 100) <= 100ms, "no wait is above 100 ms") && has_passed;
+
+    std::vector<milliseconds> waits;
+    int missed = 0;
+    for (int i = 0; i < 2 * cycles; ++i)
+    {
+        // Handled before the next empty message, whose wait therefore includes it.
+        require(SendNotifyMessageW(gui.window, WM_COMMAND, pause_or_resume_command, 0) != FALSE, "SendNotifyMessage");
+        waits.append_range(send_messages(gui.window, steady::now() + random_time(100ms)));
+        missed += is_paused(gui.window) == (i % 2 == 0) ? 0 : 1;
+    }
+    std::println("{} pause/resume cycles, {} messages", cycles, waits.size());
+    print_times("wait", waits);
+    has_passed = check(missed == 0, "the window paused and resumed every time") && has_passed;
+    has_passed = check(percentile(waits, 100) <= 100ms, "no wait is above 100 ms") && has_passed;
+    std::this_thread::sleep_for(gui_settling_time);
+    return check_window(gui.window) && has_passed;
+}
+
+auto check_gui_sustained(std::chrono::seconds warmup, std::chrono::seconds duration) -> bool
+{
+    constexpr std::size_t parts = 10;
+    const auto expected = static_cast<std::size_t>(duration.count());
+    const auto part_size = expected / parts;
+    const auto gui = start_gui();
+    auto* const process = gui.program.process.get();
+    choose_half_second(gui.window);
+    std::println("Warmup {}, then {} at 0.5 seconds", warmup, duration);
+    std::println("{}", memory_headings);
+    std::vector<memory_sample> samples;
+    std::vector<memory_part> summaries;
+    for (auto next = steady::now() + warmup; samples.size() < expected; next += 1s)
+    {
+        // At a fixed time, every sample could fall into a capture, which needs more memory.
+        std::this_thread::sleep_until(next + random_time(500ms));
+        require(WaitForSingleObject(process, 0) == WAIT_TIMEOUT, "The program stopped early");
+        samples.push_back(read_memory(process, count_rows(gui.window)));
+        if (samples.size() % part_size == 0 && summaries.size() < parts)
+        {
+            summaries.push_back(summarize(std::span{samples}.last(part_size)));
+        }
+    }
+    const auto memory = read_memory_counters(process);
+    constexpr auto mebibyte = 1024.0 * 1024;
+    std::println("  total memory at the end: Private Bytes {:.1f} MiB (peak {:.1f}), Working Set {:.1f} MiB (peak "
+                 "{:.1f})",
+                 static_cast<double>(memory.PrivateUsage) / mebibyte,
+                 static_cast<double>(memory.PeakPagefileUsage) / mebibyte,
+                 static_cast<double>(memory.WorkingSetSize) / mebibyte,
+                 static_cast<double>(memory.PeakWorkingSetSize) / mebibyte);
+    const bool is_shown = check_window(gui.window);
+    return report_memory(samples, summaries.front(), summaries.back(), 2) && is_shown;
+}
+
+auto check_gui_closing(int repetitions) -> bool
+{
+    std::vector<milliseconds> latencies;
+    int failed = 0;
+    for (int i = 0; i < repetitions; ++i)
+    {
+        const auto gui = start_gui();
+        // The default interval, so that a close can fall into any part of it.
+        std::this_thread::sleep_for(random_time(1s));
+        const auto start = steady::now();
+        require(PostMessageW(gui.window, WM_CLOSE, 0, 0) != FALSE, "PostMessage");
+        const bool has_ended = WaitForSingleObject(gui.program.process.get(), 10'000) == WAIT_OBJECT_0;
+        latencies.emplace_back(steady::now() - start);
+        DWORD exit_code = EXIT_FAILURE;
+        GetExitCodeProcess(gui.program.process.get(), &exit_code);
+        failed += has_ended && exit_code == EXIT_SUCCESS ? 0 : 1;
+    }
+    print_times("close", latencies);
+    bool has_passed = check(failed == 0, "every program ended with exit code 0");
+    has_passed = check(percentile(latencies, 95) <= 250ms, "p95 is at most 250 ms") && has_passed;
+    return check(percentile(latencies, 100) <= 1s, "none is above 1 second") && has_passed;
 }
 
 // An added process that uses a different amount of processor time in every capture, so that its CPU Usage shows which
@@ -1082,8 +1340,8 @@ auto run_check(std::span<const std::string_view> arguments) -> std::optional<boo
     {
         return check_sleep(length(0));
     }
-    // An idle sleep would interrupt every other measurement.
-    SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED);
+    // An idle sleep would interrupt every other measurement, and the window has to stay on a lit screen.
+    SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED);
     if (mode == "overhead" && numbers->size() == 1)
     {
         return check_overhead(length(0));
@@ -1103,6 +1361,22 @@ auto run_check(std::span<const std::string_view> arguments) -> std::optional<boo
     if (mode == "stall" && numbers->size() == 2)
     {
         return check_stalled_displays(length(0), numbers->back());
+    }
+    if (mode == "gui-overhead" && numbers->size() == 1)
+    {
+        return check_gui_overhead(length(0));
+    }
+    if (mode == "gui-response" && numbers->size() == 2)
+    {
+        return check_gui_response(length(0), numbers->back());
+    }
+    if (mode == "gui-sustained" && numbers->size() == 2 && length(1) >= 10s)
+    {
+        return check_gui_sustained(length(0), length(1));
+    }
+    if (mode == "gui-close" && numbers->size() == 1)
+    {
+        return check_gui_closing(numbers->front());
     }
     if (mode == "sleep-trial" && numbers->empty())
     {
@@ -1137,7 +1411,11 @@ try
                              "       overhead sustained <warmup seconds> <seconds, at least 10>\n"
                              "       overhead stall <seconds per stall, at least 3> <stalls>\n"
                              "       overhead sleep <seconds to wait>\n"
-                             "       overhead sleep-trial");
+                             "       overhead sleep-trial\n"
+                             "       overhead gui-overhead <seconds per interval>\n"
+                             "       overhead gui-response <seconds> <pause/resume cycles>\n"
+                             "       overhead gui-sustained <warmup seconds> <seconds, at least 10>\n"
+                             "       overhead gui-close <repetitions>");
         return EXIT_FAILURE;
     }
     population processes;
