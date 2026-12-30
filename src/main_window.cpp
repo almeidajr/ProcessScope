@@ -52,7 +52,6 @@ static constexpr UINT open_menu = WM_USER + 102;
 static constexpr WORD update_row_order = 100;
 static constexpr WORD choose_interval = 102;
 static constexpr WORD copy_selected_row = 120;
-// One for each column.
 static constexpr WORD first_sort_command = 130;
 static constexpr UINT_PTR input_reporter = 1;
 static constexpr UINT_PTR header_forwarder = 2;
@@ -94,13 +93,14 @@ main_window::main_window(monitoring_api source, message_handler first_handler)
 {
 }
 
-main_window::main_window(monitoring_api api, message_handler handler, std::function<bool()> read_screen_reader_flag)
-    : api{std::move(api)}, handler{std::move(handler)}, read_screen_reader_flag{std::move(read_screen_reader_flag)}
+main_window::main_window(monitoring_api source, message_handler first_handler, std::function<bool()> flag_reader)
+    : api{std::move(source)}, handler{std::move(first_handler)}, read_screen_reader_flag{std::move(flag_reader)}
 {
     auto* const instance = wil::GetModuleInstanceHandle();
     WNDCLASSEXW window_class{};
     window_class.cbSize = sizeof(window_class);
     window_class.lpfnWndProc = &procedure;
+    window_class.cbWndExtra = sizeof(LONG_PTR);
     window_class.hInstance = instance;
     // Windows also takes the small icon from this resource.
     window_class.hIcon = LoadIconW(instance, L"app_icon");
@@ -253,6 +253,21 @@ static auto table_header(HWND table) -> HWND
     return std::bit_cast<HWND>(SendMessageW(table, LVM_GETHEADER, 0, 0));
 }
 
+// Uses the extra bytes of the window. While the window becomes active, its controls do not have the focus yet.
+static void remember_focus(HWND window)
+{
+    if (auto* const focus = GetFocus(); IsChild(window, focus) != FALSE)
+    {
+        SetWindowLongPtrW(window, 0, std::bit_cast<LONG_PTR>(focus));
+    }
+}
+
+static void restore_focus(HWND window, HWND first)
+{
+    auto* const last = std::bit_cast<HWND>(GetWindowLongPtrW(window, 0));
+    SetFocus(last != nullptr ? last : first);
+}
+
 auto main_window::handle_message(UINT message, WPARAM wparam, LPARAM lparam) -> std::optional<LRESULT>
 {
     if (message == WM_DESTROY)
@@ -322,8 +337,11 @@ auto main_window::handle_message(UINT message, WPARAM wparam, LPARAM lparam) -> 
             PostMessageW(window, colors_outdated, 0, 0);
         }
         return std::nullopt;
+    case WM_ACTIVATE:
+        remember_focus(window);
+        return std::nullopt;
     case WM_SETFOCUS:
-        SetFocus(table);
+        restore_focus(window, table);
         return 0;
     case WM_ERASEBKGND:
         fill_background(window, std::bit_cast<HDC>(wparam), background_of(style));
@@ -1134,24 +1152,48 @@ void main_window::show_interval() const
     SetWindowTextW(interval_button, (with_access_key(text) + L"  \u{25be}").c_str());
 }
 
-static auto error_code(const std::exception_ptr& failure) noexcept -> HRESULT
+namespace
 {
+struct failure_cause
+{
+    HRESULT code;
+    // UTF-8, because the manifest makes that the code page of the process.
+    std::string text;
+};
+} // namespace
+
+static auto cause_of(const std::exception_ptr& failure) noexcept -> failure_cause
+{
+    const auto describe_code = [](HRESULT code) -> failure_cause {
+        return {.code = code, .text = std::system_category().message(code)};
+    };
     try
     {
         std::rethrow_exception(failure);
     }
     catch (const std::system_error& error)
     {
-        return HRESULT_FROM_WIN32(static_cast<DWORD>(error.code().value()));
+        return {.code = HRESULT_FROM_WIN32(static_cast<DWORD>(error.code().value())), .text = error.what()};
+    }
+    catch (const wil::ResultException& error)
+    {
+        // Its own text is for a log, with source files and addresses.
+        return describe_code(error.GetErrorCode());
+    }
+    catch (const std::exception& error)
+    {
+        return {.code = wil::ResultFromCaughtException(), .text = error.what()};
     }
     catch (...)
     {
-        return wil::ResultFromCaughtException();
+        return describe_code(wil::ResultFromCaughtException());
     }
 }
 
-auto describe_failure(const std::exception_ptr& failure) -> std::wstring
+auto describe_failure(const std::exception_ptr& failure, bool has_started) -> std::wstring
 {
-    return std::format(L"ProcessScope has to close because of an error.\n\nError code: {:#010x}",
-                       static_cast<std::uint32_t>(error_code(failure)));
+    const auto [code, text] = cause_of(failure);
+    return std::format(L"ProcessScope {}.\n\nCause: {}\nError code: {:#010x}",
+                       has_started ? L"has to close because of an error" : L"could not start", to_utf16(text),
+                       static_cast<std::uint32_t>(code));
 }

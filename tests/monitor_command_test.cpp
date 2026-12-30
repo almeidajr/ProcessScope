@@ -61,9 +61,8 @@ TEST(monitor_command, prints_each_outcome_and_keeps_diagnostics_on_stderr)
     const auto restore = wil::scope_exit([&previous] { std::locale::global(previous); });
     auto listed = degraded(denied);
     listed.rows.push_back({.info = {.pid = 4, .executable = "System"}});
-    const std::array script{
-        attempt{.result = snapshot_of("a.exe")}, attempt{.result = listed, .capture = 2600us},
-        attempt{.result = std::unexpected(collection_failure{.native = denied, .fallback = no_snapshot})}};
+    const std::array script{attempt{.result = snapshot_of("a.exe")}, attempt{.result = listed, .capture = 2600us},
+                            attempt{.result = std::unexpected(both_failed)}};
     auto session = make_session(script);
     const auto [status, error, output] = capture_command(monitor, session, {});
     EXPECT_EQ(status, 0);
@@ -145,7 +144,7 @@ static auto printed_outcomes(std::string_view output) -> std::string
 
 TEST(monitor_command, warns_once_per_problem_while_printing_every_observation)
 {
-    const attempt failed{.result = std::unexpected(collection_failure{.native = denied, .fallback = no_snapshot})};
+    const attempt failed{.result = std::unexpected(both_failed)};
     const std::array script{failed, failed, attempt{.result = degraded(denied)}, attempt{}, attempt{}};
     auto session = make_session(script);
     const auto [status, error, output] = capture_command(monitor, session, {});

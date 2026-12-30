@@ -1,4 +1,3 @@
-#include "capture_failure.h"
 #include "captured_command.h"
 #include "collection.h"
 #include "command.h"
@@ -88,8 +87,6 @@ TEST(process_table, rounds_exact_bytes_in_both_columns_regardless_of_locale)
                                    "4294967295  17592186044416.00                 0.00  large\n");
 }
 
-static constexpr windows_failure missing_export{.operation = windows_operation::resolve_export,
-                                                .error = ERROR_PROC_NOT_FOUND};
 static constexpr auto warning = "warning: GetProcAddress(NtQuerySystemInformation) failed (Windows error 127). Tool "
                                 "Help supplied the process list without memory measurements.\n";
 
@@ -102,8 +99,7 @@ static auto capture_snapshot(collection_result result, output_failure failure) -
 
 TEST(command, prints_both_failures_when_no_process_list_is_available)
 {
-    const auto [status, error, output] =
-        capture_snapshot(std::unexpected(collection_failure{.native = denied, .fallback = no_snapshot}), {});
+    const auto [status, error, output] = capture_snapshot(std::unexpected(both_failed), {});
     EXPECT_NE(status, 0);
     EXPECT_TRUE(output.empty());
     EXPECT_EQ(error,

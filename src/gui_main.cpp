@@ -5,15 +5,20 @@
 #include <exception>
 
 auto WINAPI wWinMain(HINSTANCE /*instance*/, HINSTANCE /*previous*/, LPWSTR /*arguments*/, int /*show_command*/) -> int
-try
 {
-    main_window window{monitoring_api{}, {}};
-    // The way the program was asked to show its window.
-    window.run(SW_SHOWDEFAULT);
-    return EXIT_SUCCESS;
-}
-catch (...)
-{
-    MessageBoxW(nullptr, describe_failure(std::current_exception()).c_str(), L"ProcessScope", MB_ICONERROR);
-    return EXIT_FAILURE;
+    bool has_started = false;
+    try
+    {
+        main_window window{monitoring_api{}, {}};
+        has_started = true;
+        // The way the program was asked to show its window.
+        window.run(SW_SHOWDEFAULT);
+        return EXIT_SUCCESS;
+    }
+    catch (...)
+    {
+        const auto text = describe_failure(std::current_exception(), has_started);
+        MessageBoxW(nullptr, text.c_str(), L"ProcessScope", MB_ICONERROR);
+        return EXIT_FAILURE;
+    }
 }

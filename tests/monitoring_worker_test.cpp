@@ -96,7 +96,7 @@ TEST(monitoring_worker, keeps_the_latest_observation_and_wakes_once_until_it_is_
 
 TEST(monitoring_worker, reports_a_problem_that_a_later_observation_replaced)
 {
-    const collection_result failed = std::unexpected(collection_failure{.native = denied, .fallback = no_snapshot});
+    const collection_result failed = std::unexpected(both_failed);
     stepped_engine engine{.results = vector_of<collection_result>(
                               {failed, collected_snapshot{}, collected_snapshot{}, degraded(denied)})};
     fake_window window;

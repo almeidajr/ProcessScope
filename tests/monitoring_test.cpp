@@ -72,7 +72,7 @@ TEST(monitoring, delivers_every_outcome_and_retries_at_the_next_start)
     collected_snapshot measured;
     measured.rows.push_back(
         {.info = {.pid = 4, .executable = "System"}, .memory = process_memory{.working_set = 1, .private_bytes = 2}});
-    const attempt failed{.result = std::unexpected(collection_failure{.native = denied, .fallback = no_snapshot})};
+    const attempt failed{.result = std::unexpected(both_failed)};
     const std::array script{failed, attempt{.result = listed}, attempt{.result = measured}, failed};
     const auto session = run_script(script, second);
     EXPECT_EQ(session.capture_starts, vector_of({0ms, 1000ms, 2000ms, 3000ms}));

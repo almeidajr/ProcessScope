@@ -2,6 +2,7 @@
 #include "collection.h"
 #include "collection_detail.h"
 #include "native_record.h"
+#include "scripted_monitoring.h"
 #include "snapshot.h"
 #include <gtest/gtest.h>
 
@@ -29,9 +30,6 @@ static auto missing_query(HMODULE /*ntdll*/) -> collection_detail::native_query
     SetLastError(ERROR_PROC_NOT_FOUND);
     return nullptr;
 }
-
-static constexpr windows_failure missing_export{.operation = windows_operation::resolve_export,
-                                                .error = ERROR_PROC_NOT_FOUND};
 
 static auto event_name() -> std::wstring
 {
