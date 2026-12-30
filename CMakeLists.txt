@@ -34,6 +34,15 @@ target_link_libraries(snapshot PRIVATE mincore)
 enable_testing()
 add_subdirectory(tests)
 
+foreach(target IN ITEMS ProcessScopeGui ProcessScopeTests)
+    set(resource "${CMAKE_CURRENT_BINARY_DIR}/${target}.rc")
+    configure_file(src/ProcessScope.rc.in "${resource}" @ONLY)
+    # Without this, a changed icon does not trigger a rebuild.
+    set_source_files_properties("${resource}" TARGET_DIRECTORY ${target}
+        PROPERTIES OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/ProcessScope.ico")
+    target_sources(${target} PRIVATE "${resource}")
+endforeach()
+
 foreach(target IN ITEMS ProcessScope ProcessScopeGui ProcessScopeTests snapshot)
     target_compile_features(${target}
         PRIVATE cxx_std_23
