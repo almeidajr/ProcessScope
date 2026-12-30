@@ -28,12 +28,19 @@ using message_handler = std::function<std::optional<LRESULT>(UINT message, WPARA
 // The window sends itself this message when another program blocks the clipboard. The default handling plays a sound.
 inline constexpr UINT copy_failed = WM_USER + 103;
 
+struct window_fonts
+{
+    wil::unique_hfont text;
+    wil::unique_hfont numbers;
+    wil::unique_hfont icons;
+};
+
 class main_window
 {
   public:
     // Creates the window hidden and starts monitoring. The handler, if any, gets each message except WM_DESTROY first.
     // Throws if the window cannot start.
-    main_window(monitoring_api api, message_handler handler);
+    main_window(monitoring_api source, message_handler first_handler);
     // The last function reads the screen reader flag of Windows.
     main_window(monitoring_api api, message_handler handler, std::function<bool()> read_screen_reader_flag);
     main_window(const main_window&) = delete;
@@ -64,6 +71,8 @@ class main_window
     void create_controls();
     void open_at_default_size();
     void apply_style(const RECT& area);
+    void apply_colors() const;
+    void fill_background(HDC canvas) const;
     void limit_size(MINMAXINFO& limits) const;
     void lay_out() const;
     void draw_message(const DRAWITEMSTRUCT& drawing) const;
@@ -101,9 +110,7 @@ class main_window
     HWND message_bar = nullptr;
     style_settings settings;
     window_style style = choose_style(settings);
-    wil::unique_hfont text_font;
-    wil::unique_hfont number_font;
-    wil::unique_hfont icon_font;
+    window_fonts fonts;
     // Exists from WM_CREATE until WM_DESTROY.
     std::unique_ptr<system_theme> theme;
     // In the table or its header.

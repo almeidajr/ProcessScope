@@ -14,7 +14,6 @@
 #include <CommCtrl.h>
 #include <UIAutomationCore.h>
 #include <UIAutomationCoreApi.h>
-#include <Uxtheme.h>
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -23,6 +22,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <dwmapi.h>
 #include <exception>
 #include <format>
 #include <functional>
@@ -55,6 +55,7 @@ static constexpr WORD copy_selected_row = 120;
 // One for each column.
 static constexpr WORD first_sort_command = 130;
 static constexpr UINT_PTR input_reporter = 1;
+static constexpr UINT_PTR header_forwarder = 2;
 
 // Invalid text becomes replacement characters.
 static auto to_utf16(std::string_view text) -> std::wstring
@@ -88,8 +89,8 @@ static auto to_utf8(std::wstring_view text) -> std::string
     return result;
 }
 
-main_window::main_window(monitoring_api api, message_handler handler)
-    : main_window{std::move(api), std::move(handler), &is_screen_reader_flag_set}
+main_window::main_window(monitoring_api source, message_handler first_handler)
+    : main_window{std::move(source), std::move(first_handler), &is_screen_reader_flag_set}
 {
 }
 
@@ -105,7 +106,6 @@ main_window::main_window(monitoring_api api, message_handler handler, std::funct
     window_class.hIcon = LoadIconW(instance, L"app_icon");
     THROW_LAST_ERROR_IF_NULL(window_class.hIcon);
     window_class.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-    window_class.hbrBackground = GetSysColorBrush(COLOR_WINDOW);
     window_class.lpszClassName = class_name;
     THROW_LAST_ERROR_IF(RegisterClassExW(&window_class) == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS);
     if (CreateWindowExW(0, class_name, L"ProcessScope", WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT,
@@ -201,6 +201,29 @@ catch (...)
     return std::nullopt;
 }
 
+static auto to_colorref(std::uint32_t color) -> COLORREF
+{
+    constexpr unsigned unused_bits = 8;
+    return std::byteswap(color) >> unused_bits;
+}
+
+static auto background_of(const window_style& style) -> COLORREF
+{
+    return style.colors.background.has_value() ? to_colorref(*style.colors.background) : GetSysColor(COLOR_WINDOW);
+}
+
+static auto text_color_of(const window_style& style) -> COLORREF
+{
+    return style.colors.foreground.has_value() ? to_colorref(*style.colors.foreground) : GetSysColor(COLOR_WINDOWTEXT);
+}
+
+// Belongs to Windows, and keeps the color until the next call for the canvas.
+static auto brush_for(HDC canvas, COLORREF color) -> HBRUSH
+{
+    SetDCBrushColor(canvas, color);
+    return static_cast<HBRUSH>(GetStockObject(DC_BRUSH));
+}
+
 static auto area_of(HWND window) -> RECT
 {
     RECT area{};
@@ -257,12 +280,21 @@ auto main_window::handle_message(UINT message, WPARAM wparam, LPARAM lparam) -> 
         settings.text_percent = static_cast<unsigned>(wparam);
         apply_style(area_of(window));
         return 0;
+    case colors_changed:
+        settings.is_dark = wparam != 0;
+        settings.has_dark_theme = lparam != 0;
+        style = choose_style(settings);
+        apply_colors();
+        return 0;
     case WM_SETFOCUS:
         SetFocus(table);
         return 0;
+    case WM_ERASEBKGND:
+        fill_background(std::bit_cast<HDC>(wparam));
+        return TRUE;
     case WM_CTLCOLORBTN:
         // The background around the buttons.
-        return std::bit_cast<LRESULT>(GetSysColorBrush(COLOR_WINDOW));
+        return std::bit_cast<LRESULT>(brush_for(std::bit_cast<HDC>(wparam), background_of(style)));
     case WM_DRAWITEM:
         draw_message(*std::bit_cast<const DRAWITEMSTRUCT*>(lparam));
         return TRUE;
@@ -412,8 +444,8 @@ static auto try_copy(HWND owner, const std::wstring& text) -> bool
     wil::unique_hglobal memory{GlobalAlloc(GMEM_MOVEABLE, size)};
     THROW_LAST_ERROR_IF_NULL(memory);
     std::memcpy(wil::unique_hglobal_locked{memory.get()}.get(), text.c_str(), size);
-    const auto clipboard = wil::open_clipboard(owner);
-    if (!clipboard || EmptyClipboard() == FALSE || SetClipboardData(CF_UNICODETEXT, memory.get()) == nullptr)
+    if (const auto clipboard = wil::open_clipboard(owner);
+        !clipboard || EmptyClipboard() == FALSE || SetClipboardData(CF_UNICODETEXT, memory.get()) == nullptr)
     {
         return false;
     }
@@ -443,12 +475,6 @@ static void fill_cell(const std::vector<table_row>& rows, LVITEMW& item)
     std::ranges::copy_n(text.c_str(), std::ssize(text) + 1, item.pszText);
 }
 
-static auto to_colorref(std::uint32_t color) -> COLORREF
-{
-    constexpr unsigned unused_bits = 8;
-    return std::byteswap(color) >> unused_bits;
-}
-
 // Windows draws the selection over the background.
 static void color_row(const std::vector<table_row>& rows, const window_style& style, NMLVCUSTOMDRAW& drawing)
 {
@@ -459,13 +485,28 @@ static void color_row(const std::vector<table_row>& rows, const window_style& st
     }
     if (const auto mark = rows.at(row).mark; mark == process_mark::arrived)
     {
-        drawing.clrTextBk = to_colorref(style.arrived_background);
+        drawing.clrTextBk = to_colorref(style.colors.arrived_background);
     }
     else if (mark == process_mark::ended)
     {
-        drawing.clrTextBk = to_colorref(style.ended_background);
-        drawing.clrText = to_colorref(style.ended_text);
+        drawing.clrTextBk = to_colorref(style.colors.ended_background);
+        drawing.clrText = to_colorref(style.colors.ended_text);
     }
+}
+
+// The themes of Windows show the selection of a table without the focus only faintly.
+static void outline_selection(const NMCUSTOMDRAW& drawing, const window_style& style)
+{
+    auto* const table = drawing.hdr.hwndFrom;
+    if (drawing.dwDrawStage != CDDS_ITEMPOSTPAINT || GetFocus() == table ||
+        SendMessageW(table, LVM_GETITEMSTATE, drawing.dwItemSpec, LVIS_SELECTED) == 0)
+    {
+        return;
+    }
+    RECT row{};
+    row.left = LVIR_BOUNDS;
+    SendMessageW(table, LVM_GETITEMRECT, drawing.dwItemSpec, std::bit_cast<LPARAM>(&row));
+    FrameRect(drawing.hdc, &row, brush_for(drawing.hdc, to_colorref(style.colors.selection_outline)));
 }
 
 static auto draw_cell(const NMLVCUSTOMDRAW& drawing, HFONT text, HFONT numbers) -> LRESULT
@@ -473,9 +514,9 @@ static auto draw_cell(const NMLVCUSTOMDRAW& drawing, HFONT text, HFONT numbers) 
     switch (drawing.nmcd.dwDrawStage)
     {
     case CDDS_PREPAINT:
-    case CDDS_ITEMPREPAINT:
-        // Asks for the rows and then for their cells. CDRF_NOTIFYSUBITEMDRAW has the same value.
         return CDRF_NOTIFYITEMDRAW;
+    case CDDS_ITEMPREPAINT:
+        return CDRF_NOTIFYSUBITEMDRAW | CDRF_NOTIFYPOSTPAINT;
     case CDDS_ITEMPREPAINT | CDDS_SUBITEM:
         SelectObject(drawing.nmcd.hdc,
                      static_cast<table_column>(drawing.iSubItem) == table_column::name ? text : numbers);
@@ -483,6 +524,15 @@ static auto draw_cell(const NMLVCUSTOMDRAW& drawing, HFONT text, HFONT numbers) 
     default:
         return CDRF_DODEFAULT;
     }
+}
+
+static auto draw_heading(const NMCUSTOMDRAW& drawing, const window_style& style) -> LRESULT
+{
+    if (drawing.dwDrawStage == CDDS_ITEMPREPAINT)
+    {
+        SetTextColor(drawing.hdc, text_color_of(style));
+    }
+    return drawing.dwDrawStage == CDDS_PREPAINT ? CDRF_NOTIFYITEMDRAW : CDRF_DODEFAULT;
 }
 
 // Stands for no row in a result, and for all rows when setting a state.
@@ -512,6 +562,10 @@ static auto position_in(HWND table) -> table_position
 auto main_window::handle_notification(LPARAM lparam) -> std::optional<LRESULT>
 {
     const auto& header = *std::bit_cast<const NMHDR*>(lparam);
+    if (header.hwndFrom == table_header(table) && header.code == NM_CUSTOMDRAW && style.colors.is_dark)
+    {
+        return draw_heading(*std::bit_cast<const NMCUSTOMDRAW*>(lparam), style);
+    }
     if (header.hwndFrom != table)
     {
         return std::nullopt;
@@ -523,7 +577,8 @@ auto main_window::handle_notification(LPARAM lparam) -> std::optional<LRESULT>
         return 0;
     case NM_CUSTOMDRAW:
         color_row(view.rows(), style, *std::bit_cast<NMLVCUSTOMDRAW*>(lparam));
-        return draw_cell(*std::bit_cast<const NMLVCUSTOMDRAW*>(lparam), text_font.get(), number_font.get());
+        outline_selection(*std::bit_cast<const NMCUSTOMDRAW*>(lparam), style);
+        return draw_cell(*std::bit_cast<const NMLVCUSTOMDRAW*>(lparam), fonts.text.get(), fonts.numbers.get());
     case LVN_COLUMNCLICK:
         return handle_command(
             static_cast<WORD>(first_sort_command + std::bit_cast<const NMLISTVIEW*>(lparam)->iSubItem));
@@ -571,6 +626,25 @@ static auto CALLBACK report_input(HWND control, UINT message, WPARAM wparam, LPA
     return DefSubclassProc(control, message, wparam, lparam);
 }
 
+// Lets the window draw the header, which asks only the table.
+static auto CALLBACK forward_header_drawing(HWND table, UINT message, WPARAM wparam, LPARAM lparam, UINT_PTR /*id*/,
+                                            DWORD_PTR /*data*/) noexcept -> LRESULT
+{
+    if (message == WM_NOTIFY)
+    {
+        if (const auto& header = *std::bit_cast<const NMHDR*>(lparam);
+            header.code == NM_CUSTOMDRAW && header.hwndFrom == table_header(table))
+        {
+            return SendMessageW(GetParent(table), message, wparam, lparam);
+        }
+    }
+    if (message == WM_NCDESTROY)
+    {
+        RemoveWindowSubclass(table, &forward_header_drawing, header_forwarder);
+    }
+    return DefSubclassProc(table, message, wparam, lparam);
+}
+
 static auto create_control(HWND parent, const wchar_t* type, DWORD style) -> HWND
 {
     return THROW_LAST_ERROR_IF_NULL(CreateWindowExW(0, type, nullptr, WS_CHILD | WS_VISIBLE | style, 0, 0, 0, 0, parent,
@@ -598,8 +672,6 @@ void main_window::create_controls()
     ShowWindow(table_label, SW_HIDE);
     table = create_control(window, WC_LISTVIEWW,
                            WS_GROUP | WS_TABSTOP | LVS_REPORT | LVS_OWNERDATA | LVS_SHOWSELALWAYS | LVS_SINGLESEL);
-    // The default theme ignores the text color of a selected row.
-    THROW_IF_FAILED(SetWindowTheme(table, L"Explorer", nullptr));
     SendMessageW(table, LVM_SETEXTENDEDLISTVIEWSTYLE, 0, LVS_EX_DOUBLEBUFFER | LVS_EX_FULLROWSELECT);
     status_line = create_control(window, STATUSCLASSNAMEW, SBARS_SIZEGRIP);
     show_status();
@@ -626,11 +698,15 @@ void main_window::create_controls()
     {
         THROW_IF_WIN32_BOOL_FALSE(SetWindowSubclass(control, &report_input, input_reporter, 0));
     }
+    THROW_IF_WIN32_BOOL_FALSE(SetWindowSubclass(table, &forward_header_drawing, header_forwarder, 0));
 }
 
 void main_window::open_at_default_size()
 {
-    settings = {.display_dpi = GetDpiForWindow(window), .text_percent = theme->text_percent()};
+    settings = {.display_dpi = GetDpiForWindow(window),
+                .text_percent = theme->text_percent(),
+                .is_dark = theme->is_dark(),
+                .has_dark_theme = has_dark_theme()};
     const auto initial = choose_style(settings);
     MONITORINFO monitor{};
     monitor.cbSize = sizeof(monitor);
@@ -643,6 +719,7 @@ void main_window::open_at_default_size()
     area.right = std::min(area.left + initial.window_width, screen.right);
     area.bottom = std::min(area.top + initial.window_height, screen.bottom);
     apply_style(area);
+    apply_colors();
 }
 
 static auto create_font(const font_style& font) -> wil::unique_hfont
@@ -659,15 +736,15 @@ static auto create_font(const font_style& font) -> wil::unique_hfont
 void main_window::apply_style(const RECT& area)
 {
     const auto previous = std::exchange(style, choose_style(settings));
-    number_font = create_font(style.numbers);
-    icon_font = create_font(style.icons);
+    fonts.numbers = create_font(style.numbers);
+    fonts.icons = create_font(style.icons);
     auto font = create_font(style.text);
     for (auto* const control : {pause_button, interval_button, table, status_line})
     {
         SendMessageW(control, WM_SETFONT, std::bit_cast<WPARAM>(font.get()), TRUE);
     }
     // The controls have used the previous font until now.
-    text_font = std::move(font);
+    fonts.text = std::move(font);
     // The status line does not grow with its font.
     SendMessageW(status_line, SB_SETMINHEIGHT, static_cast<WPARAM>(style.status_line_height), 0);
     for (std::size_t index = 0; index < table_headings.size(); ++index)
@@ -681,6 +758,38 @@ void main_window::apply_style(const RECT& area)
     // Also makes the window larger if it is now below its smallest size.
     THROW_IF_WIN32_BOOL_FALSE(SetWindowPos(window, nullptr, area.left, area.top, area.right - area.left,
                                            area.bottom - area.top, SWP_NOZORDER | SWP_NOACTIVATE));
+}
+
+void main_window::apply_colors() const
+{
+    for (auto* const control : {pause_button, interval_button, table})
+    {
+        set_control_theme(control, style.colors.is_dark);
+    }
+    for (auto* const bar : {table_header(table), status_line})
+    {
+        set_bar_theme(bar, style.colors.is_dark);
+    }
+    set_menu_theme(style.colors.is_dark);
+    const BOOL has_dark_title = style.colors.is_dark ? TRUE : FALSE;
+    // Only the title bar keeps the other colors if this fails.
+    LOG_IF_FAILED(
+        DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE, &has_dark_title, sizeof(has_dark_title)));
+    for (const UINT message : {LVM_SETBKCOLOR, LVM_SETTEXTBKCOLOR})
+    {
+        SendMessageW(table, message, 0, static_cast<LPARAM>(background_of(style)));
+    }
+    SendMessageW(table, LVM_SETTEXTCOLOR, 0, static_cast<LPARAM>(text_color_of(style)));
+    // At once, so that no part keeps the other colors for longer.
+    constexpr UINT everything = RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW;
+    THROW_IF_WIN32_BOOL_FALSE(RedrawWindow(window, nullptr, nullptr, everything));
+}
+
+void main_window::fill_background(HDC canvas) const
+{
+    RECT area{};
+    THROW_IF_WIN32_BOOL_FALSE(GetClientRect(window, &area));
+    FillRect(canvas, &area, brush_for(canvas, background_of(style)));
 }
 
 static auto command_bar_height(const window_style& style) -> int
@@ -722,20 +831,19 @@ void main_window::draw_message(const DRAWITEMSTRUCT& drawing) const
     {
         return;
     }
-    const auto& look = style.messages.at(std::to_underlying(message->kind));
+    const auto& look = style.colors.messages.at(std::to_underlying(message->kind));
     auto* const canvas = drawing.hDC;
-    SetDCBrushColor(canvas, to_colorref(look.background));
-    FillRect(canvas, &drawing.rcItem, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+    FillRect(canvas, &drawing.rcItem, brush_for(canvas, to_colorref(look.background)));
     SetBkMode(canvas, TRANSPARENT);
 
     // The icon and the first line have the same center.
-    const auto line = line_height(text_font.get());
+    const auto line = line_height(fonts.text.get());
     const auto first_row = std::max(style.icons.size, line);
     RECT place{.left = style.message_margin,
                .top = style.message_padding,
                .right = message_text_left(style),
                .bottom = style.message_padding + first_row};
-    const auto previous = wil::SelectObject(canvas, icon_font.get());
+    const auto previous = wil::SelectObject(canvas, fonts.icons.get());
     SetTextColor(canvas, to_colorref(look.icon_color));
     DrawTextW(canvas, to_utf16(look.icon).c_str(), -1, &place, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
 
@@ -743,8 +851,8 @@ void main_window::draw_message(const DRAWITEMSTRUCT& drawing) const
              .top = style.message_padding + ((first_row - line) / 2),
              .right = drawing.rcItem.right - style.message_margin,
              .bottom = drawing.rcItem.bottom};
-    SelectObject(canvas, text_font.get());
-    SetTextColor(canvas, GetSysColor(COLOR_WINDOWTEXT));
+    SelectObject(canvas, fonts.text.get());
+    SetTextColor(canvas, text_color_of(style));
     DrawTextW(canvas, to_utf16(message->text).c_str(), -1, &place, message_format);
 }
 
@@ -757,7 +865,7 @@ void main_window::limit_size(MINMAXINFO& limits) const
     RECT frame{};
     frame.right = style.pause_button_width + style.interval_button_width + (4 * style.button_margin);
     frame.bottom = command_bar_height(style) + HIWORD(table_size) + status_area.bottom - status_area.top +
-                   message_bar_height(style, line_height(text_font.get()));
+                   message_bar_height(style, line_height(fonts.text.get()));
     THROW_IF_WIN32_BOOL_FALSE(AdjustWindowRectExForDpi(&frame, WS_OVERLAPPEDWINDOW, FALSE, 0, settings.display_dpi));
     limits.ptMinTrackSize.x = frame.right - frame.left;
     limits.ptMinTrackSize.y = frame.bottom - frame.top;
@@ -780,7 +888,7 @@ void main_window::lay_out() const
     if (const auto& message = view.message(); message.has_value())
     {
         const auto width = area.right - message_text_left(style) - style.message_margin;
-        const auto text = text_height(text_font.get(), to_utf16(message->text), width);
+        const auto text = text_height(fonts.text.get(), to_utf16(message->text), width);
         // A long message in a small window can need more than the space of the table.
         bar_height = std::min(message_bar_height(style, text), height);
     }

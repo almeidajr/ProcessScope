@@ -2,6 +2,7 @@
 #include "monitoring_view.h"
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <string_view>
 
 // 100% display scaling.
@@ -13,6 +14,9 @@ struct style_settings
 {
     unsigned display_dpi = base_dpi;
     unsigned text_percent = base_text_percent;
+    bool is_dark = false;
+    // Whether Windows has the theme that a dark window needs. Without it, the window stays light.
+    bool has_dark_theme = false;
 };
 
 struct font_style
@@ -29,7 +33,23 @@ struct message_style
     std::uint32_t background = 0;
 };
 
-// Sizes in pixels, and colors as 0xRRGGBB.
+// Colors as 0xRRGGBB.
+struct color_style
+{
+    bool is_dark = false;
+    // The system colors of a window if empty.
+    std::optional<std::uint32_t> background;
+    std::optional<std::uint32_t> foreground;
+    std::uint32_t arrived_background = 0;
+    std::uint32_t ended_background = 0;
+    std::uint32_t ended_text = 0;
+    // Around the selected row while the table does not have the focus.
+    std::uint32_t selection_outline = 0;
+    // Indexed by message_kind.
+    std::array<message_style, 4> messages{};
+};
+
+// Sizes in pixels.
 struct window_style
 {
     font_style text;
@@ -51,11 +71,7 @@ struct window_style
     std::array<int, table_headings.size()> column_widths{};
     int window_width = 0;
     int window_height = 0;
-    std::uint32_t arrived_background = 0;
-    std::uint32_t ended_background = 0;
-    std::uint32_t ended_text = 0;
-    // Indexed by message_kind.
-    std::array<message_style, 4> messages{};
+    color_style colors;
 };
 
 auto choose_style(const style_settings& settings) -> window_style;
