@@ -1,3 +1,6 @@
+// Before the other headers, so that they define PROPID_ACC_NAME. No library contains it.
+#include <initguid.h> // IWYU pragma: keep
+
 #include "main_window.h"
 #include "monitoring.h"
 #include "monitoring_view.h"
@@ -9,6 +12,7 @@
 #include <Windows.h>
 
 #include <CommCtrl.h>
+#include <OleAcc.h>
 #include <Uxtheme.h>
 #include <algorithm>
 #include <bit>
@@ -35,8 +39,12 @@ static constexpr auto class_name = L"ProcessScope";
 static constexpr UINT update_ready = WM_APP;
 // Sent for each input in the table, with its message and LPARAM. Dialog functions use the first WM_USER numbers.
 static constexpr UINT table_input = WM_USER + 100;
+// Posted to open the menu of the interval button.
+static constexpr UINT open_menu = WM_USER + 102;
 // Commands. The first numbers belong to standard buttons.
 static constexpr WORD update_row_order = 100;
+static constexpr WORD pause_or_resume = 101;
+static constexpr WORD choose_interval = 102;
 static constexpr UINT_PTR input_reporter = 1;
 
 // Invalid text becomes replacement characters.
@@ -122,7 +130,9 @@ void main_window::run(int show_command)
     MSG message{};
     while (GetMessageW(&message, nullptr, 0, 0) > 0)
     {
-        if (TranslateAcceleratorW(window, shortcuts.get(), &message) == 0)
+        // The second one handles Tab, Enter and the underlined characters of the buttons.
+        if (TranslateAcceleratorW(window, shortcuts.get(), &message) == 0 &&
+            IsDialogMessageW(window, &message) == FALSE)
         {
             TranslateMessage(&message);
             DispatchMessageW(&message);
@@ -189,6 +199,8 @@ auto main_window::handle_message(UINT message, WPARAM wparam, LPARAM lparam) -> 
         theme = nullptr;
         // Waits for a running capture.
         worker = nullptr;
+        accessible_names->ClearHwndProps(interval_button, static_cast<DWORD>(OBJID_CLIENT), CHILDID_SELF,
+                                         &PROPID_ACC_NAME, 1);
         PostQuitMessage(EXIT_SUCCESS);
         return 0;
     }
@@ -225,19 +237,21 @@ auto main_window::handle_message(UINT message, WPARAM wparam, LPARAM lparam) -> 
     case WM_SETFOCUS:
         SetFocus(table);
         return 0;
+    case WM_CTLCOLORBTN:
+        // The background around the buttons.
+        return std::bit_cast<LRESULT>(GetSysColorBrush(COLOR_WINDOW));
     case WM_NOTIFY:
         return handle_notification(lparam);
     case WM_COMMAND:
-        if (LOWORD(wparam) != update_row_order)
-        {
-            return std::nullopt;
-        }
-        view.move_rows(std::chrono::steady_clock::now());
-        show_rows();
-        show_status();
-        return 0;
+        return handle_command(LOWORD(wparam));
+    case DM_GETDEFID:
+        // Enter presses the button with this number.
+        return MAKELRESULT(GetDlgCtrlID(GetFocus()), DC_HASDEFID);
     case table_input:
         handle_table_input(static_cast<UINT>(wparam), lparam);
+        return 0;
+    case open_menu:
+        open_interval_menu();
         return 0;
     case update_ready:
         show_update();
@@ -245,6 +259,37 @@ auto main_window::handle_message(UINT message, WPARAM wparam, LPARAM lparam) -> 
     default:
         return std::nullopt;
     }
+}
+
+auto main_window::handle_command(WORD command) -> std::optional<LRESULT>
+{
+    switch (command)
+    {
+    case update_row_order:
+        view.move_rows(std::chrono::steady_clock::now());
+        show_rows();
+        show_status();
+        return 0;
+    case pause_or_resume:
+        change_session(view.pause_or_resume(std::chrono::steady_clock::now()));
+        show_state();
+        show_status();
+        return 0;
+    case choose_interval:
+        // The program that presses the button through UI Automation would otherwise wait for the menu to close.
+        THROW_IF_WIN32_BOOL_FALSE(PostMessageW(window, open_menu, 0, 0));
+        return 0;
+    default:
+        break;
+    }
+    if (command < first_interval_command || command >= first_interval_command + interval_choices.size())
+    {
+        return std::nullopt;
+    }
+    change_session(view.choose_interval(std::size_t{command} - first_interval_command));
+    show_interval();
+    show_status();
+    return 0;
 }
 
 static void fill_cell(const std::vector<table_row>& rows, LVITEMW& item)
@@ -398,6 +443,14 @@ static auto create_control(HWND parent, const wchar_t* type, DWORD style) -> HWN
                                                     nullptr, wil::GetModuleInstanceHandle(), nullptr));
 }
 
+static auto create_button(HWND parent, WORD command) -> HWND
+{
+    // In its own group, so that the arrow keys do not move the focus.
+    auto* const button = create_control(parent, WC_BUTTONW, WS_GROUP | WS_TABSTOP);
+    SetWindowLongPtrW(button, GWLP_ID, command);
+    return button;
+}
+
 static auto table_header(HWND table) -> HWND
 {
     return std::bit_cast<HWND>(SendMessageW(table, LVM_GETHEADER, 0, 0));
@@ -407,11 +460,15 @@ void main_window::create_controls()
 {
     constexpr INITCOMMONCONTROLSEX classes{.dwSize = sizeof(classes), .dwICC = ICC_LISTVIEW_CLASSES | ICC_BAR_CLASSES};
     THROW_IF_WIN32_BOOL_FALSE(InitCommonControlsEx(&classes));
+    pause_button = create_button(window, pause_or_resume);
+    interval_button = create_button(window, choose_interval);
+    show_state();
+    show_interval();
     // Screen readers take the name of the table from the text control created just before it.
     table_label = create_control(window, WC_STATICW, 0);
     ShowWindow(table_label, SW_HIDE);
     table = create_control(window, WC_LISTVIEWW,
-                           WS_TABSTOP | LVS_REPORT | LVS_OWNERDATA | LVS_SHOWSELALWAYS | LVS_SINGLESEL);
+                           WS_GROUP | WS_TABSTOP | LVS_REPORT | LVS_OWNERDATA | LVS_SHOWSELALWAYS | LVS_SINGLESEL);
     // The default theme ignores the text color of a selected row.
     THROW_IF_FAILED(SetWindowTheme(table, L"Explorer", nullptr));
     SendMessageW(table, LVM_SETEXTENDEDLISTVIEWSTYLE, 0, LVS_EX_DOUBLEBUFFER | LVS_EX_FULLROWSELECT);
@@ -469,7 +526,7 @@ void main_window::apply_style(const RECT& area)
     const auto previous = std::exchange(style, choose_style(settings));
     number_font = create_font(style.numbers);
     auto font = create_font(style.text);
-    for (auto* const control : {table, status_line})
+    for (auto* const control : {pause_button, interval_button, table, status_line})
     {
         SendMessageW(control, WM_SETFONT, std::bit_cast<WPARAM>(font.get()), TRUE);
     }
@@ -490,6 +547,11 @@ void main_window::apply_style(const RECT& area)
                                            area.bottom - area.top, SWP_NOZORDER | SWP_NOACTIVATE));
 }
 
+static auto command_bar_height(const window_style& style) -> int
+{
+    return style.button_height + (2 * style.button_margin);
+}
+
 void main_window::limit_size(MINMAXINFO& limits) const
 {
     // The list adds one row, which leaves room for a horizontal scroll bar.
@@ -497,8 +559,10 @@ void main_window::limit_size(MINMAXINFO& limits) const
     const auto table_size = SendMessageW(table, LVM_APPROXIMATEVIEWRECT, rows, MAKELPARAM(-1, -1));
     const auto status_area = area_of(status_line);
     RECT frame{};
-    frame.bottom = HIWORD(table_size) + status_area.bottom - status_area.top;
+    frame.right = style.pause_button_width + style.interval_button_width + (4 * style.button_margin);
+    frame.bottom = command_bar_height(style) + HIWORD(table_size) + status_area.bottom - status_area.top;
     THROW_IF_WIN32_BOOL_FALSE(AdjustWindowRectExForDpi(&frame, WS_OVERLAPPEDWINDOW, FALSE, 0, settings.display_dpi));
+    limits.ptMinTrackSize.x = frame.right - frame.left;
     limits.ptMinTrackSize.y = frame.bottom - frame.top;
 }
 
@@ -513,8 +577,15 @@ void main_window::lay_out() const
     const auto status_area = area_of(status_line);
     RECT area{};
     THROW_IF_WIN32_BOOL_FALSE(GetClientRect(window, &area));
-    const auto height = area.bottom - (status_area.bottom - status_area.top);
-    THROW_IF_WIN32_BOOL_FALSE(SetWindowPos(table, nullptr, 0, 0, area.right, height, SWP_NOZORDER | SWP_NOACTIVATE));
+    const auto top = command_bar_height(style);
+    const auto height = area.bottom - top - (status_area.bottom - status_area.top);
+    constexpr UINT flags = SWP_NOZORDER | SWP_NOACTIVATE;
+    THROW_IF_WIN32_BOOL_FALSE(SetWindowPos(table, nullptr, 0, top, area.right, height, flags));
+    const auto margin = style.button_margin;
+    THROW_IF_WIN32_BOOL_FALSE(
+        SetWindowPos(pause_button, nullptr, margin, margin, style.pause_button_width, style.button_height, flags));
+    THROW_IF_WIN32_BOOL_FALSE(SetWindowPos(interval_button, nullptr, style.pause_button_width + (3 * margin), margin,
+                                           style.interval_button_width, style.button_height, flags));
 }
 
 void main_window::start_monitoring()
@@ -525,9 +596,47 @@ void main_window::start_monitoring()
         FAIL_FAST_IF(!was_posted && attempt == wake_attempt::last);
         return was_posted;
     };
-    constexpr std::chrono::seconds interval{1};
     worker = std::make_unique<monitoring_worker>(wake, api);
-    worker->start(interval);
+    change_session(session_change::start);
+}
+
+void main_window::change_session(session_change change)
+{
+    switch (change)
+    {
+    case session_change::none:
+        break;
+    case session_change::start:
+        worker->start(interval_choices.at(view.chosen_interval()).length);
+        break;
+    case session_change::end:
+        worker->end_session();
+        break;
+    }
+}
+
+// Alt or the open menu chooses the first character.
+static auto with_access_key(std::string_view text) -> std::wstring
+{
+    return L"&" + to_utf16(text);
+}
+
+void main_window::open_interval_menu() const
+{
+    const wil::unique_hmenu menu{CreatePopupMenu()};
+    THROW_LAST_ERROR_IF_NULL(menu);
+    for (std::size_t index = 0; index < interval_choices.size(); ++index)
+    {
+        THROW_IF_WIN32_BOOL_FALSE(AppendMenuW(menu.get(), MF_STRING, first_interval_command + index,
+                                              with_access_key(interval_choices.at(index).text).c_str()));
+    }
+    const auto chosen = static_cast<UINT>(first_interval_command + view.chosen_interval());
+    constexpr auto last = static_cast<UINT>(first_interval_command + interval_choices.size() - 1);
+    THROW_IF_WIN32_BOOL_FALSE(CheckMenuRadioItem(menu.get(), first_interval_command, last, chosen, MF_BYCOMMAND));
+    const auto button = area_of(interval_button);
+    TPMPARAMS beside{.cbSize = sizeof(beside), .rcExclude = button};
+    // Returns after the menu has closed, and possibly also the window. Fails if a menu is already open.
+    TrackPopupMenuEx(menu.get(), TPM_VERTICAL, button.left, button.bottom, window, &beside);
 }
 
 void main_window::show_update()
@@ -610,6 +719,21 @@ void main_window::show_sorting() const
 void main_window::show_status() const
 {
     SetWindowTextW(status_line, to_utf16(view.status_text()).c_str());
+}
+
+void main_window::show_state() const
+{
+    SetWindowTextW(window, to_utf16(view.title()).c_str());
+    SetWindowTextW(pause_button, with_access_key(view.pause_command_text()).c_str());
+}
+
+void main_window::show_interval() const
+{
+    const auto text = view.interval_command_text();
+    // Before the text, whose change makes screen readers ask for the name.
+    THROW_IF_FAILED(accessible_names->SetHwndPropStr(interval_button, static_cast<DWORD>(OBJID_CLIENT), CHILDID_SELF,
+                                                     PROPID_ACC_NAME, to_utf16(text).c_str()));
+    SetWindowTextW(interval_button, (with_access_key(text) + L"  \u{25be}").c_str());
 }
 
 static auto error_code(const std::exception_ptr& failure) noexcept -> HRESULT

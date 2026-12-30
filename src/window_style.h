@@ -26,6 +26,11 @@ struct window_style
 {
     font_style text;
     font_style numbers;
+    int button_height = 0;
+    // On each side of a button.
+    int button_margin = 0;
+    int pause_button_width = 0;
+    int interval_button_width = 0;
     int status_line_height = 0;
     // The default widths, indexed by table_column.
     std::array<int, table_headings.size()> column_widths{};

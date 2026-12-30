@@ -1,6 +1,7 @@
 #include "collection.h"
 #include "main_window.h"
 #include "monitoring.h"
+#include "monitoring_view.h"
 #include "scripted_monitoring.h"
 #include "snapshot.h"
 #include "stepped_engine.h"
@@ -9,6 +10,7 @@
 
 // These headers do not include what they need.
 #include <Windows.h>
+#include <combaseapi.h>
 #include <objbase.h>
 
 #include <CommCtrl.h>
@@ -32,6 +34,7 @@
 #include <semaphore>
 #include <stop_token>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <thread>
 #include <tuple>
@@ -279,6 +282,16 @@ static auto child(HWND window, const wchar_t* type) -> HWND
     return THROW_LAST_ERROR_IF_NULL(FindWindowExW(window, nullptr, type, nullptr));
 }
 
+static auto pause_button(HWND window) -> HWND
+{
+    return child(window, WC_BUTTONW);
+}
+
+static auto interval_button(HWND window) -> HWND
+{
+    return THROW_LAST_ERROR_IF_NULL(FindWindowExW(window, pause_button(window), WC_BUTTONW, nullptr));
+}
+
 static constexpr std::size_t longest_text = 200;
 
 static auto text_of(HWND window) -> std::wstring
@@ -330,10 +343,11 @@ namespace
 struct stepped_window
 {
     stepped_engine engine;
+    monitoring_api api = stepped_api(engine);
     std::counting_semaphore<> handled{0};
     // Belongs to the window's thread.
     int focus_events = 0;
-    main_window window{stepped_api(engine), [this](UINT message, WPARAM, LPARAM) -> std::optional<LRESULT> {
+    main_window window{api, [this](UINT message, WPARAM, LPARAM) -> std::optional<LRESULT> {
                            if (message == test_message)
                            {
                                handled.release(1);
@@ -516,6 +530,30 @@ static auto visible_row_count(HWND window) -> LRESULT
     return SendMessageW(child(window, WC_LISTVIEWW), LVM_GETCOUNTPERPAGE, 0, 0);
 }
 
+static void expect_to_fit(HWND button)
+{
+    SIZE text{};
+    // Asks for the width too.
+    text.cx = 0;
+    EXPECT_EQ(SendMessageW(button, BCM_GETIDEALSIZE, 0, std::bit_cast<LPARAM>(&text)), TRUE);
+    const auto place = area_of(button);
+    EXPECT_LE(text.cx, place.right - place.left);
+    EXPECT_LE(text.cy, place.bottom - place.top);
+    const auto window = area_of(GetParent(button));
+    EXPECT_GT(place.left, window.left);
+    EXPECT_LT(place.right, window.right);
+}
+
+static void expect_both_buttons_to_fit(HWND window)
+{
+    for (const auto index : std::views::iota(0U, interval_choices.size()))
+    {
+        SendMessageW(window, WM_COMMAND, first_interval_command + index, 0);
+        expect_to_fit(pause_button(window));
+        expect_to_fit(interval_button(window));
+    }
+}
+
 // At this width, the table has a horizontal scroll bar.
 static void expect_three_rows_at_the_smallest_size(HWND window)
 {
@@ -524,9 +562,10 @@ static void expect_three_rows_at_the_smallest_size(HWND window)
     const auto rows = visible_row_count(window);
     EXPECT_GE(rows, 3);
     EXPECT_LE(rows, 4);
+    expect_both_buttons_to_fit(window);
 }
 
-TEST(main_window, always_has_room_for_three_rows)
+TEST(main_window, always_has_room_for_the_buttons_and_three_rows)
 {
     main_window window{quiet_api(), {}};
     run_with(window, [](HWND handle) {
@@ -560,7 +599,7 @@ TEST(main_window, opens_at_its_default_size_or_as_large_as_the_screen_allows)
     });
 }
 
-TEST(main_window, fills_the_window_with_the_table_and_the_status_line)
+TEST(main_window, fills_the_window_below_the_command_bar)
 {
     main_window window{quiet_api(), {}};
     run_with(window, [](HWND handle) {
@@ -572,6 +611,9 @@ TEST(main_window, fills_the_window_with_the_table_and_the_status_line)
         OffsetRect(&client, origin.x, origin.y);
         const auto table = area_of(child(handle, WC_LISTVIEWW));
         const auto status_line = area_of(child(handle, STATUSCLASSNAMEW));
+        // The command bar is 40 pixels high at 100%.
+        constexpr LONG command_bar_height = 80;
+        client.top += command_bar_height;
         RECT both{};
         UnionRect(&both, &table, &status_line);
         expect_area(both, client);
@@ -987,11 +1029,30 @@ static void change_row_count(stepped_window& target, HWND window)
     EXPECT_EQ(target.focus_events, before);
 }
 
+// Makes a desktop of its own the thread's, so that taking the focus does not disturb the user.
+static auto use_own_desktop() -> wil::unique_hdesk
+{
+    // Another test process on the same desktop would take the focus away.
+    const auto name = std::format(L"ProcessScopeTests{}", GetCurrentProcessId());
+    wil::unique_hdesk desktop{CreateDesktopW(name.c_str(), nullptr, nullptr, 0, GENERIC_ALL, nullptr)};
+    THROW_IF_WIN32_BOOL_FALSE(SetThreadDesktop(desktop.get()));
+    return desktop;
+}
+
+// Runs the window with the focus.
+static void run_on_own_desktop(stepped_window& target, const wil::unique_hdesk& desktop, const auto& action)
+{
+    // The window gives the focus to its table.
+    SetFocus(target.window.handle());
+    run_with(target.window, [&target, &desktop, &action](HWND window) {
+        THROW_IF_WIN32_BOOL_FALSE(SetThreadDesktop(desktop.get()));
+        action(target, window);
+    });
+}
+
 static void change_row_count_with_focus()
 {
-    // Its own desktop, so that taking the focus does not disturb the user.
-    const wil::unique_hdesk desktop{CreateDesktopW(L"ProcessScopeTests", nullptr, nullptr, 0, GENERIC_ALL, nullptr)};
-    THROW_IF_WIN32_BOOL_FALSE(SetThreadDesktop(desktop.get()));
+    const auto desktop = use_own_desktop();
     stepped_window target{.engine = {.results = vector_of<collection_result>(
                                          {snapshot_of({process(1, "a", 0), process(2, "b", 0), process(3, "c", 0)}),
                                           snapshot_of({process(1, "a", 0), process(2, "b", 0), process(3, "c", 0),
@@ -1000,24 +1061,328 @@ static void change_row_count_with_focus()
         SetWinEventHook(EVENT_OBJECT_FOCUS, EVENT_OBJECT_FOCUS, wil::GetModuleInstanceHandle(), &report_focus_event,
                         GetCurrentProcessId(), GetCurrentThreadId(), WINEVENT_INCONTEXT)};
     ASSERT_TRUE(hook);
-    // The window gives the focus to its table.
-    SetFocus(target.window.handle());
-    run_with(target.window, [&target, &desktop](HWND window) {
-        THROW_IF_WIN32_BOOL_FALSE(SetThreadDesktop(desktop.get()));
-        change_row_count(target, window);
-    });
+    run_on_own_desktop(target, desktop, change_row_count);
 }
 
-[[noreturn]] static void exit_after_changing_row_count()
+[[noreturn]] static void exit_after(const auto& test)
 {
-    change_row_count_with_focus();
+    test();
     std::quick_exit(testing::Test::HasFailure() ? EXIT_FAILURE : EXIT_SUCCESS);
 }
 
 TEST(main_window, raises_no_focus_event_when_processes_join_or_leave)
 {
     // In its own process, because the window class loses its icon when another desktop closes.
-    EXPECT_EXIT(exit_after_changing_row_count(), testing::ExitedWithCode(EXIT_SUCCESS), "");
+    EXPECT_EXIT(exit_after(change_row_count_with_focus), testing::ExitedWithCode(EXIT_SUCCESS), "");
+}
+
+static auto focus_of(HWND window) -> HWND
+{
+    GUITHREADINFO info{};
+    info.cbSize = sizeof(info);
+    THROW_IF_WIN32_BOOL_FALSE(GetGUIThreadInfo(GetWindowThreadProcessId(window, nullptr), &info));
+    return info.hwndFocus;
+}
+
+// Uses the control with the focus.
+static void press(stepped_window& target, WPARAM key, bool with_alt)
+{
+    auto* const focus = focus_of(target.window.handle());
+    constexpr LPARAM alt_is_down = 0x2000'0000;
+    PostMessageW(focus, with_alt ? WM_SYSKEYDOWN : WM_KEYDOWN, key, with_alt ? alt_is_down : 0);
+    wait_until_shown(target);
+    PostMessageW(focus, with_alt ? WM_SYSKEYUP : WM_KEYUP, key, with_alt ? alt_is_down : 0);
+    // The key posts a character, whose command can post another message.
+    wait_until_shown(target);
+    wait_until_shown(target);
+}
+
+static auto is_paused(HWND window) -> bool
+{
+    const bool result = text_of(window) == L"Paused - ProcessScope";
+    EXPECT_EQ(text_of(pause_button(window)), result ? L"&Resume" : L"&Pause");
+    EXPECT_EQ(text_of(child(window, STATUSCLASSNAMEW)).ends_with(L"Paused"), result);
+    return result;
+}
+
+// Null if no menu is open.
+static auto menu_window(HWND window) -> HWND
+{
+    HWND found = nullptr;
+    wil::for_each_thread_window(GetWindowThreadProcessId(window, nullptr), [&found](HWND candidate) {
+        constexpr int size = 16;
+        std::array<wchar_t, size> name{};
+        GetClassNameW(candidate, name.data(), size);
+        if (std::wstring_view{name.data()} == L"#32768" && IsWindowVisible(candidate) != FALSE)
+        {
+            found = candidate;
+        }
+    });
+    return found;
+}
+
+// The texts, and whether each item has a bullet.
+static auto menu_items(HWND menu_window) -> std::vector<std::pair<std::wstring, bool>>
+{
+    auto* const menu = std::bit_cast<HMENU>(SendMessageW(menu_window, MN_GETHMENU, 0, 0));
+    std::vector<std::pair<std::wstring, bool>> items;
+    for (const int index : std::views::iota(0, GetMenuItemCount(menu)))
+    {
+        std::wstring text(longest_text, L'\0');
+        MENUITEMINFOW item{};
+        item.cbSize = sizeof(item);
+        item.fMask = MIIM_STRING | MIIM_STATE | MIIM_FTYPE;
+        item.dwTypeData = text.data();
+        item.cch = static_cast<UINT>(longest_text);
+        THROW_IF_WIN32_BOOL_FALSE(GetMenuItemInfoW(menu, static_cast<UINT>(index), TRUE, &item));
+        items.emplace_back(text.c_str(), (item.fType & MFT_RADIOCHECK) != 0 && (item.fState & MFS_CHECKED) != 0);
+    }
+    return items;
+}
+
+static void choose_interval(stepped_window& target, WPARAM key)
+{
+    press(target, 'I', true);
+    EXPECT_NE(menu_window(target.window.handle()), nullptr);
+    press(target, key, false);
+    EXPECT_EQ(menu_window(target.window.handle()), nullptr);
+}
+
+static void expect_first_observation(stepped_window& target)
+{
+    ASSERT_TRUE(is_signalled(target.engine.idle));
+    wait_until_shown(target);
+    EXPECT_EQ(cell(child(target.window.handle(), WC_LISTVIEWW), {0, 2}), L"N/A");
+}
+
+static void expect_interval(stepped_window& target, std::chrono::milliseconds interval)
+{
+    const auto before = target.engine.now;
+    // The engine waits at most a second at a time.
+    const auto waits = std::chrono::ceil<std::chrono::seconds>(interval).count();
+    for ([[maybe_unused]] const auto wait : std::views::iota(0, waits))
+    {
+        step(target.engine);
+    }
+    EXPECT_EQ(target.engine.now - before, interval);
+    wait_until_shown(target);
+    EXPECT_EQ(cell(child(target.window.handle(), WC_LISTVIEWW), {0, 2}), L"0.0%");
+}
+
+static void choose_interval_while_paused(stepped_window& target, HWND window)
+{
+    press(target, 'P', true);
+    EXPECT_TRUE(is_paused(window));
+    EXPECT_EQ(cell(child(window, WC_LISTVIEWW), {0, 2}), L"0.0%");
+    choose_interval(target, '5');
+    EXPECT_TRUE(is_paused(window));
+    EXPECT_EQ(text_of(interval_button(window)), L"&Interval: 5 seconds  \u{25be}");
+    press(target, 'R', true);
+    EXPECT_FALSE(is_paused(window));
+}
+
+static void use_access_keys(stepped_window& target, HWND window)
+{
+    expect_first_observation(target);
+    expect_interval(target, 1s);
+    choose_interval_while_paused(target, window);
+    expect_first_observation(target);
+    constexpr auto longest = 5s;
+    expect_interval(target, longest);
+    for (const auto& [key, interval] : {std::pair{'0', 500ms}, std::pair{'1', 1000ms}, std::pair{'2', 2000ms}})
+    {
+        choose_interval(target, static_cast<WPARAM>(key));
+        expect_first_observation(target);
+        expect_interval(target, interval);
+    }
+    // The current one, which starts no new session.
+    choose_interval(target, '2');
+    EXPECT_EQ(cell(child(window, WC_LISTVIEWW), {0, 2}), L"0.0%");
+    EXPECT_EQ(focus_of(window), child(window, WC_LISTVIEWW));
+}
+
+// Each session gets two observations of one process.
+static void run_sessions_on_own_desktop(std::size_t sessions, const auto& action)
+{
+    clear_key_state();
+    const auto desktop = use_own_desktop();
+    std::vector<collection_result> results;
+    results.assign(sessions * 2, snapshot_of({process(1, "a", 0)}));
+    stepped_window target{.engine = {.results = std::move(results)}};
+    run_on_own_desktop(target, desktop, action);
+}
+
+static void use_access_keys_on_own_desktop()
+{
+    constexpr std::size_t sessions = 5;
+    run_sessions_on_own_desktop(sessions, use_access_keys);
+}
+
+TEST(main_window, pauses_resumes_and_chooses_the_interval_with_access_keys)
+{
+    EXPECT_EXIT(exit_after(use_access_keys_on_own_desktop), testing::ExitedWithCode(EXIT_SUCCESS), "");
+}
+
+static void move_focus_and_press(stepped_window& target, HWND window)
+{
+    auto* const table = child(window, WC_LISTVIEWW);
+    auto* const pause = pause_button(window);
+    auto* const interval = interval_button(window);
+    expect_first_observation(target);
+    EXPECT_EQ(focus_of(window), table);
+    // The control with the focus, whether monitoring is paused, and whether the menu is open.
+    using window_state = std::tuple<HWND, bool, bool>;
+    const auto steps = {std::pair{VK_TAB, window_state{pause, false, false}},
+                        std::pair{VK_RETURN, window_state{pause, true, false}},
+                        std::pair{VK_ESCAPE, window_state{pause, true, false}},
+                        std::pair{VK_SPACE, window_state{pause, false, false}},
+                        std::pair{VK_TAB, window_state{interval, false, false}},
+                        std::pair{VK_RETURN, window_state{interval, false, true}},
+                        std::pair{VK_ESCAPE, window_state{interval, false, false}},
+                        std::pair{VK_SPACE, window_state{interval, false, true}},
+                        std::pair{VK_ESCAPE, window_state{interval, false, false}},
+                        std::pair{VK_TAB, window_state{table, false, false}},
+                        std::pair{VK_RETURN, window_state{table, false, false}},
+                        std::pair{VK_ESCAPE, window_state{table, false, false}}};
+    for (const auto& [key, expected] : steps)
+    {
+        press(target, static_cast<WPARAM>(key), false);
+        EXPECT_EQ((window_state{focus_of(window), is_paused(window), menu_window(window) != nullptr}), expected);
+    }
+}
+
+static void move_focus_and_press_on_own_desktop()
+{
+    run_sessions_on_own_desktop(2, move_focus_and_press);
+}
+
+TEST(main_window, moves_between_the_buttons_and_the_table_with_tab)
+{
+    EXPECT_EXIT(exit_after(move_focus_and_press_on_own_desktop), testing::ExitedWithCode(EXIT_SUCCESS), "");
+}
+
+static void expect_button(HWND button, const wchar_t* name)
+{
+    CONTROLTYPEID role = 0;
+    THROW_IF_FAILED(element_of(button)->get_CurrentControlType(&role));
+    EXPECT_EQ(role, UIA_ButtonControlTypeId);
+    EXPECT_STREQ(accessible_name(button).get(), name);
+}
+
+static void open_menu_through_ui_automation(stepped_window& target, HWND window)
+{
+    const auto com = wil::CoInitializeEx(COINIT_MULTITHREADED);
+    expect_first_observation(target);
+    expect_button(pause_button(window), L"Pause");
+    expect_button(interval_button(window), L"Interval: 1 second");
+    wil::com_ptr<IUIAutomationInvokePattern> pattern;
+    THROW_IF_FAILED(
+        element_of(interval_button(window))->GetCurrentPatternAs(UIA_InvokePatternId, IID_PPV_ARGS(&pattern)));
+    THROW_IF_FAILED(pattern->Invoke());
+    // The first one handles the press, and the second one the message that opens the menu.
+    wait_until_shown(target);
+    wait_until_shown(target);
+    auto* const menu = menu_window(window);
+    ASSERT_NE(menu, nullptr);
+    const auto expected = vector_of<std::pair<std::wstring, bool>>(
+        {{L"&0.5 seconds", false}, {L"&1 second", true}, {L"&2 seconds", false}, {L"&5 seconds", false}});
+    EXPECT_EQ(menu_items(menu), expected);
+    press(target, '2', false);
+    expect_button(interval_button(window), L"Interval: 2 seconds");
+    // Closing the window also closes the menu.
+    press(target, 'I', true);
+    EXPECT_NE(menu_window(window), nullptr);
+}
+
+static void open_menu_on_own_desktop()
+{
+    run_sessions_on_own_desktop(2, open_menu_through_ui_automation);
+}
+
+TEST(main_window, opens_the_interval_menu_through_ui_automation)
+{
+    EXPECT_EXIT(exit_after(open_menu_on_own_desktop), testing::ExitedWithCode(EXIT_SUCCESS), "");
+}
+
+// Does the same as a press, without the focus.
+static void click(HWND button)
+{
+    SendMessageW(GetParent(button), WM_COMMAND, static_cast<WPARAM>(GetDlgCtrlID(button)),
+                 std::bit_cast<LPARAM>(button));
+}
+
+namespace
+{
+struct held_captures
+{
+    std::counting_semaphore<> started{0};
+    std::counting_semaphore<> finished{0};
+};
+} // namespace
+
+static void pause_and_resume_during_capture(stepped_window& target, held_captures& captures)
+{
+    auto* const window = target.window.handle();
+    const auto finish = wil::scope_exit([&captures] { captures.finished.release(2); });
+    ASSERT_TRUE(is_signalled(captures.started));
+    click(pause_button(window));
+    EXPECT_EQ(text_of(window), L"Paused - ProcessScope");
+    EXPECT_EQ(text_of(child(window, STATUSCLASSNAMEW)), L"Paused");
+    click(pause_button(window));
+    captures.finished.release(1);
+    // The second capture starts after the first one has returned.
+    ASSERT_TRUE(is_signalled(captures.started));
+    wait_until_shown(target);
+    EXPECT_EQ(cells(child(window, WC_LISTVIEWW)).size(), 0U);
+}
+
+TEST(main_window, pauses_at_once_and_discards_the_running_capture)
+{
+    held_captures captures;
+    const auto capture = [&captures] {
+        captures.started.release(1);
+        EXPECT_TRUE(is_signalled(captures.finished));
+        return snapshot_of({process(1, "a", 0)});
+    };
+    stepped_window target{.engine = {}, .api = {.capture = capture}};
+    run_with(target.window,
+             [&target, &captures](HWND /*window*/) { pause_and_resume_during_capture(target, captures); });
+}
+
+static void use_paused_table(stepped_window& target, HWND window)
+{
+    auto* const table = child(window, WC_LISTVIEWW);
+    ASSERT_TRUE(is_signalled(target.engine.idle));
+    wait_until_shown(target);
+    step(target.engine);
+    wait_until_shown(target);
+    step(target.engine);
+    wait_until_shown(target);
+    click(pause_button(window));
+    EXPECT_EQ(cell(table, {0, 1}), L"1");
+    SendMessageW(table, WM_VSCROLL, SB_BOTTOM, 0);
+    EXPECT_GT(SendMessageW(table, LVM_GETTOPINDEX, 0, 0), 0);
+    EXPECT_FALSE(is_order_held(window));
+    PostMessageW(table, WM_KEYDOWN, VK_F5, 0);
+    wait_until_shown(target);
+    EXPECT_EQ(cell(table, {0, 1}), L"100");
+    EXPECT_EQ(target.engine.captures, 3U);
+}
+
+TEST(main_window, scrolls_and_updates_the_row_order_while_paused)
+{
+    constexpr std::uint32_t last = 100;
+    constexpr std::int64_t ticks = 2'500'000;
+    collected_snapshot before;
+    for (const auto pid : std::views::iota(1U, last + 1))
+    {
+        before.rows.push_back(process(pid, "a", 0));
+    }
+    auto after = before;
+    after.rows.back().user_time = ticks;
+    stepped_window target{.engine = {.results = vector_of<collection_result>({before, before, after})}};
+    clear_key_state();
+    run_with(target.window, [&target](HWND window) { use_paused_table(target, window); });
 }
 
 TEST(main_window, closes_after_an_engine_error)
