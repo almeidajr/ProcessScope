@@ -22,6 +22,7 @@
 #include <cstdlib>
 #include <exception>
 #include <filesystem>
+#include <format>
 #include <initializer_list>
 #include <optional>
 #include <print>
@@ -381,6 +382,108 @@ TEST(main_window, shows_each_observation_in_the_table_and_the_status_line)
     run_with(target.window, [&target](HWND window) { use_table_and_status_line(target, window); });
 }
 
+// The list and the shortcuts read Ctrl and Shift from here.
+static void clear_key_state()
+{
+    constexpr std::size_t key_count = 256;
+    std::array<BYTE, key_count> keys{};
+    THROW_IF_WIN32_BOOL_FALSE(SetKeyboardState(keys.data()));
+}
+
+// The selected and the focused row, or -1.
+static auto position(HWND table) -> std::pair<int, int>
+{
+    constexpr auto before_first = static_cast<WPARAM>(-1);
+    return {static_cast<int>(SendMessageW(table, LVM_GETNEXTITEM, before_first, LVNI_SELECTED)),
+            static_cast<int>(SendMessageW(table, LVM_GETNEXTITEM, before_first, LVNI_FOCUSED))};
+}
+
+static void select(HWND table, int row)
+{
+    LVITEMW item{};
+    item.state = LVIS_FOCUSED | LVIS_SELECTED;
+    item.stateMask = LVIS_FOCUSED | LVIS_SELECTED;
+    SendMessageW(table, LVM_SETITEMSTATE, static_cast<WPARAM>(row), std::bit_cast<LPARAM>(&item));
+}
+
+// Selects a row, and returns the selected and the focused row after the next observation.
+static auto position_after_move(int row) -> std::pair<int, int>
+{
+    constexpr std::int64_t ticks = 2'500'000;
+    std::pair<int, int> result;
+    stepped_window target{
+        .engine = {.results = vector_of<collection_result>(
+                       {snapshot_of({process(1, "idle", 0), process(2, "gone", 0), process(3, "busy", 0)}),
+                        snapshot_of({process(1, "idle", 0), process(3, "busy", ticks)})})}};
+    run_with(target.window, [&target, &result, row](HWND window) {
+        auto* const table = child(window, WC_LISTVIEWW);
+        ASSERT_TRUE(is_signalled(target.engine.idle));
+        wait_until_shown(target);
+        select(table, row);
+        step(target.engine);
+        wait_until_shown(target);
+        EXPECT_EQ(cell(table, {0, 0}), L"busy");
+        EXPECT_EQ(cell(table, {1, 0}), L"idle");
+        result = position(table);
+    });
+    return result;
+}
+
+TEST(main_window, keeps_the_selection_and_focus_on_their_process)
+{
+    EXPECT_EQ(position_after_move(0), (std::pair{1, 1}));
+    // This row number no longer exists after the move.
+    EXPECT_EQ(position_after_move(2), (std::pair{0, 0}));
+    // The selected process has left the table.
+    EXPECT_EQ(position_after_move(1), (std::pair{-1, 1}));
+}
+
+static void type_name(HWND table)
+{
+    for (const auto character : {L'N', L'1', L'5', L'0'})
+    {
+        SendMessageW(table, WM_CHAR, static_cast<WPARAM>(character), 0);
+    }
+    EXPECT_EQ(position(table), (std::pair{50, 50}));
+    SendMessageW(table, WM_KEYDOWN, VK_DOWN, 0);
+    EXPECT_EQ(position(table), (std::pair{51, 51}));
+}
+
+static void type_and_update(stepped_window& target, HWND window)
+{
+    auto* const table = child(window, WC_LISTVIEWW);
+    ASSERT_TRUE(is_signalled(target.engine.idle));
+    wait_until_shown(target);
+    type_name(table);
+    const auto top = SendMessageW(table, LVM_GETTOPINDEX, 0, 0);
+    EXPECT_GT(top, 0);
+    // One process joins, and the values of the others change.
+    step(target.engine);
+    // Typing holds the rows.
+    PostMessageW(table, WM_KEYDOWN, VK_F5, 0);
+    wait_until_shown(target);
+    EXPECT_EQ(SendMessageW(table, LVM_GETITEMCOUNT, 0, 0), 101);
+    EXPECT_EQ(cell(table, {51, 2}), L"0.0%");
+    EXPECT_EQ(position(table), (std::pair{51, 51}));
+    EXPECT_EQ(SendMessageW(table, LVM_GETTOPINDEX, 0, 0), top);
+}
+
+TEST(main_window, finds_a_typed_name_and_keeps_the_scroll_position)
+{
+    constexpr std::uint32_t first = 100;
+    constexpr std::uint32_t last = 200;
+    collected_snapshot before;
+    for (const auto pid : std::views::iota(first, last))
+    {
+        before.rows.push_back(process(pid, std::format("n{}", pid), 0));
+    }
+    auto after = before;
+    after.rows.push_back(process(last, "n200", 0));
+    stepped_window target{.engine = {.results = vector_of<collection_result>({before, after})}};
+    clear_key_state();
+    run_with(target.window, [&target](HWND window) { type_and_update(target, window); });
+}
+
 static auto pids(HWND table) -> std::vector<std::wstring>
 {
     std::vector<std::wstring> result;
@@ -434,15 +537,17 @@ static void sort_by_header(stepped_window& target, HWND window)
     auto* const table = child(window, WC_LISTVIEWW);
     ASSERT_TRUE(is_signalled(target.engine.idle));
     wait_until_shown(target);
-    EXPECT_EQ(sorting_of(table), std::make_tuple(L"Processes, sorted by CPU, descending", vector_of({0, 0, -1, 0, 0}),
-                                                 vector_of<std::wstring>({L"1", L"2", L"3"})));
+    EXPECT_EQ(sorting_of(table), (std::tuple{L"Processes, sorted by CPU, descending", vector_of({0, 0, -1, 0, 0}),
+                                             vector_of<std::wstring>({L"1", L"2", L"3"})}));
+    select(table, 0);
     click_first_header(table);
     EXPECT_TRUE(is_order_held(window));
-    EXPECT_EQ(sorting_of(table), std::make_tuple(L"Processes, sorted by Name, ascending", vector_of({1, 0, 0, 0, 0}),
-                                                 vector_of<std::wstring>({L"2", L"3", L"1"})));
+    EXPECT_EQ(position(table), (std::pair{2, 2}));
+    EXPECT_EQ(sorting_of(table), (std::tuple{L"Processes, sorted by Name, ascending", vector_of({1, 0, 0, 0, 0}),
+                                             vector_of<std::wstring>({L"2", L"3", L"1"})}));
     click_first_header(table);
-    EXPECT_EQ(sorting_of(table), std::make_tuple(L"Processes, sorted by Name, descending", vector_of({-1, 0, 0, 0, 0}),
-                                                 vector_of<std::wstring>({L"1", L"3", L"2"})));
+    EXPECT_EQ(sorting_of(table), (std::tuple{L"Processes, sorted by Name, descending", vector_of({-1, 0, 0, 0, 0}),
+                                             vector_of<std::wstring>({L"1", L"3", L"2"})}));
 }
 
 TEST(main_window, sorts_by_a_clicked_header_and_names_the_table_after_it)
@@ -471,13 +576,6 @@ static void hold_and_update_order(stepped_window& target, HWND window)
     wait_until_shown(target);
     EXPECT_EQ(pids(table), vector_of<std::wstring>({L"2", L"1", L"3"}));
     EXPECT_EQ(target.engine.captures, 2U);
-}
-
-static void clear_key_state()
-{
-    constexpr std::size_t key_count = 256;
-    std::array<BYTE, key_count> keys{};
-    THROW_IF_WIN32_BOOL_FALSE(SetKeyboardState(keys.data()));
 }
 
 TEST(main_window, holds_the_rows_while_the_table_is_in_use_until_f5)
@@ -521,10 +619,7 @@ static void change_row_count(stepped_window& target, HWND window)
     auto* const table = child(window, WC_LISTVIEWW);
     ASSERT_TRUE(is_signalled(target.engine.idle));
     wait_until_shown(target);
-    LVITEMW item{};
-    item.state = LVIS_FOCUSED | LVIS_SELECTED;
-    item.stateMask = LVIS_FOCUSED | LVIS_SELECTED;
-    SendMessageW(table, LVM_SETITEMSTATE, 0, std::bit_cast<LPARAM>(&item));
+    select(table, 0);
     wait_until_shown(target);
     const int before = target.focus_events;
     EXPECT_GT(before, 0);

@@ -48,6 +48,15 @@ struct table_row
     std::array<std::string, table_headings.size()> cells;
     // A process that ended keeps its row until the rows move.
     bool has_ended = false;
+    bool is_selected = false;
+    bool is_focused = false;
+};
+
+// Where the user is in the table, as row indexes.
+struct table_position
+{
+    std::optional<std::size_t> selected;
+    std::optional<std::size_t> focused;
 };
 
 // Decides everything the window shows. All text is UTF-8.
@@ -65,11 +74,16 @@ class monitoring_view
     void move_rows(std::chrono::steady_clock::time_point now);
     // For mouse or keyboard input in the table. Returns whether this changes the status line.
     auto hold_rows(std::chrono::steady_clock::time_point now) -> bool;
+    // The selection and focus stay with their processes when rows move.
+    void set_position(table_position position);
 
     [[nodiscard]] auto sorting() const -> const table_sorting&;
     // For screen readers.
     [[nodiscard]] auto table_name() const -> std::string;
     [[nodiscard]] auto rows() const -> const std::vector<table_row>&;
+    [[nodiscard]] auto position() const -> table_position;
+    // The first row, from the given one and around the end, whose original name starts with the text.
+    [[nodiscard]] auto find_name(std::string_view text, std::size_t first) const -> std::optional<std::size_t>;
     [[nodiscard]] auto status_text() const -> std::string;
 
   private:

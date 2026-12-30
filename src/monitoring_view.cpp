@@ -6,6 +6,7 @@
 #include <array>
 #include <chrono>
 #include <compare>
+#include <cstddef>
 #include <cstdint>
 #include <format>
 #include <optional>
@@ -92,7 +93,7 @@ static auto is_before(const table_row& left, const table_row& right, const table
         const auto one = number_in(column, left.process);
         const auto other = number_in(column, right.process);
         // An unavailable value is lower than any other, but last in both directions.
-        return is_descending || !one || !other ? one > other : one < other;
+        return is_descending || !one.has_value() || !other.has_value() ? one > other : one < other;
     }
     return names == std::strong_ordering::equal ? before.pid < after.pid : names < 0;
 }
@@ -102,7 +103,7 @@ monitoring_view::monitoring_view(const std::chrono::time_zone& local_zone) : zon
 void monitoring_view::observe(monitoring_observation observation, std::chrono::steady_clock::time_point now)
 {
     count_skipped(observation.number, now);
-    if (last_input && now - *last_input >= hold_time)
+    if (last_input.has_value() && now - *last_input >= hold_time)
     {
         last_input.reset();
     }
@@ -120,8 +121,8 @@ void monitoring_view::observe(monitoring_observation observation, std::chrono::s
                      .completed_at = observation.completed_at,
                      .is_awaiting_cpu_usage = !has_values_in(table_column::cpu_usage) && !observation.outcome->cause};
     update_values(std::move(processes));
-    const bool is_due = is_first_sort || now - last_move >= move_interval;
-    if (shown.empty() || (is_due && !last_input))
+    if (const bool is_due = is_first_sort || now - last_move >= move_interval;
+        shown.empty() || (is_due && !last_input.has_value()))
     {
         move_rows(now);
     }
@@ -167,12 +168,21 @@ void monitoring_view::update_row(table_row& row)
         end_row(row);
         return;
     }
-    row = make_row(std::move(match->second));
+    auto& process = match->second;
+    if (!process.row.creation_time)
+    {
+        // Kept to check, after a degraded capture, whether this is still the same process.
+        process.row.creation_time = row.process.row.creation_time;
+    }
+    auto updated = make_row(std::move(process));
+    row.process = std::move(updated.process);
+    row.cells = std::move(updated.cells);
     waiting.erase(match);
 }
 
 void monitoring_view::move_rows(std::chrono::steady_clock::time_point now)
 {
+    const auto focused = position().focused;
     std::erase_if(shown, [](const auto& row) { return row.has_ended; });
     for (auto& [pid, process] : waiting)
     {
@@ -184,6 +194,11 @@ void monitoring_view::move_rows(std::chrono::steady_clock::time_point now)
     {
         sort_rows();
         was_sorted = true;
+    }
+    if (focused && !position().focused && !shown.empty())
+    {
+        // Without a focused row, the arrow keys would start again at the top.
+        shown.at(std::min(*focused, shown.size() - 1)).is_focused = true;
     }
     last_move = now;
 }
@@ -225,9 +240,42 @@ auto monitoring_view::table_name() const -> std::string
                        current_sorting.is_descending ? "descending" : "ascending");
 }
 
+void monitoring_view::set_position(table_position position)
+{
+    for (std::size_t index = 0; index < shown.size(); ++index)
+    {
+        auto& row = shown.at(index);
+        row.is_selected = position.selected == index;
+        row.is_focused = position.focused == index;
+    }
+}
+
 auto monitoring_view::rows() const -> const std::vector<table_row>&
 {
     return shown;
+}
+
+auto monitoring_view::position() const -> table_position
+{
+    const auto index_of = [this](bool table_row::* mark) -> std::optional<std::size_t> {
+        const auto found = std::ranges::find(shown, true, mark);
+        return found == shown.end() ? std::nullopt : std::optional{static_cast<std::size_t>(found - shown.begin())};
+    };
+    return {.selected = index_of(&table_row::is_selected), .focused = index_of(&table_row::is_focused)};
+}
+
+auto monitoring_view::find_name(std::string_view text, std::size_t first) const -> std::optional<std::size_t>
+{
+    for (std::size_t offset = 0; offset < shown.size(); ++offset)
+    {
+        const auto index = (first + offset) % shown.size();
+        const std::string_view name = shown.at(index).process.row.info.executable;
+        if (compare_names(name.substr(0, text.size()), text) == std::strong_ordering::equal)
+        {
+            return index;
+        }
+    }
+    return std::nullopt;
 }
 
 auto monitoring_view::status_text() const -> std::string
@@ -242,9 +290,9 @@ auto monitoring_view::status_text() const -> std::string
     {
         text += "  \u2022  CPU Usage appears after the next observation";
     }
-    if (last_input)
+    if (last_input.has_value())
     {
-        text += "  \u2022  Order held while you use the table";
+        text += "  \u{2022}  Order held while you use the table";
     }
     if (skipped)
     {
