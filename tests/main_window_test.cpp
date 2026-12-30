@@ -7,6 +7,7 @@
 #include <UIAutomationClient.h>
 #include <UIAutomationCore.h>
 #include <WTypesbase.h>
+#include <bit>
 #include <chrono>
 #include <cstdlib>
 #include <exception>
@@ -89,6 +90,31 @@ TEST(main_window, paints_when_shown_without_activation)
         std::println("WM_PAINT received, client pixel: {:#08x}", pixel);
         EXPECT_EQ(pixel, GetSysColor(COLOR_WINDOW));
     });
+}
+
+// A point beside the activity line, at the same place in every size of the icon.
+static auto tile_color(HICON icon) -> COLORREF
+{
+    ICONINFO parts{};
+    THROW_IF_WIN32_BOOL_FALSE(GetIconInfo(icon, &parts));
+    const wil::unique_hbitmap mask{parts.hbmMask};
+    const wil::unique_hbitmap color{parts.hbmColor};
+    const wil::unique_hdc memory{CreateCompatibleDC(nullptr)};
+    const auto selected = wil::SelectObject(memory.get(), color.get());
+    // The hot spot of an icon is its center.
+    return GetPixel(memory.get(), static_cast<int>(parts.xHotspot * 3 / 2), static_cast<int>(parts.yHotspot / 2));
+}
+
+TEST(main_window, shows_the_icon_of_the_program)
+{
+    constexpr COLORREF tile_blue = 0xD06F1F;
+    const main_window window{{}};
+    for (const auto size : {GCLP_HICON, GCLP_HICONSM})
+    {
+        auto* const icon = std::bit_cast<HICON>(GetClassLongPtrW(window.handle(), size));
+        ASSERT_NE(icon, nullptr);
+        EXPECT_EQ(tile_color(icon), tile_blue);
+    }
 }
 
 TEST(main_window, has_a_name_and_role_for_screen_readers)
