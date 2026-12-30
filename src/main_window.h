@@ -18,6 +18,7 @@
 #include <wil/com.h>
 #include <wil/resource.h>
 
+inline constexpr WORD pause_or_resume_command = 101;
 // The WM_COMMAND number of the first of interval_choices. The others follow in their order.
 inline constexpr WORD first_interval_command = 110;
 
