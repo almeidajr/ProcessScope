@@ -1029,6 +1029,8 @@ static void change_row_count(stepped_window& target, HWND window)
     step(target.engine);
     wait_until_shown(target);
     EXPECT_EQ(cells(table).size(), 4U);
+    // A late event would arrive before this returns.
+    wait_until_shown(target);
     EXPECT_EQ(target.focus_events, before);
 }
 
