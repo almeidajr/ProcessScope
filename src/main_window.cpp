@@ -234,6 +234,13 @@ static auto brush_for(HDC canvas, COLORREF color) -> HBRUSH
     return static_cast<HBRUSH>(GetStockObject(DC_BRUSH));
 }
 
+static void fill_background(HWND window, HDC canvas, COLORREF color)
+{
+    RECT area{};
+    THROW_IF_WIN32_BOOL_FALSE(GetClientRect(window, &area));
+    FillRect(canvas, &area, brush_for(canvas, color));
+}
+
 static auto area_of(HWND window) -> RECT
 {
     RECT area{};
@@ -319,7 +326,7 @@ auto main_window::handle_message(UINT message, WPARAM wparam, LPARAM lparam) -> 
         SetFocus(table);
         return 0;
     case WM_ERASEBKGND:
-        fill_background(std::bit_cast<HDC>(wparam));
+        fill_background(window, std::bit_cast<HDC>(wparam), background_of(style));
         return TRUE;
     case WM_CTLCOLORBTN:
         // The background around the buttons.
@@ -826,13 +833,6 @@ void main_window::apply_colors() const
     // At once, so that no part keeps the other colors for longer.
     constexpr UINT everything = RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW;
     THROW_IF_WIN32_BOOL_FALSE(RedrawWindow(window, nullptr, nullptr, everything));
-}
-
-void main_window::fill_background(HDC canvas) const
-{
-    RECT area{};
-    THROW_IF_WIN32_BOOL_FALSE(GetClientRect(window, &area));
-    FillRect(canvas, &area, brush_for(canvas, background_of(style)));
 }
 
 static auto command_bar_height(const window_style& style) -> int

@@ -7,7 +7,9 @@
 #include <vsstyle.h>
 #include <vssym32.h>
 
+#include <bit>
 #include <cmath>
+#include <cstdint>
 #include <memory>
 // Lets WIL read the error codes of C++/WinRT exceptions.
 #include <wil/cppwinrt.h> // IWYU pragma: keep
@@ -81,9 +83,8 @@ void set_bar_theme(HWND bar, bool is_dark)
 template <typename function> static auto find_unnamed_function(WORD number) -> function*
 {
     auto* const found = GetProcAddress(GetModuleHandleW(L"uxtheme.dll"), MAKEINTRESOURCEA(number));
-    // Windows gives every function the same type, and only this cast can restore the real one.
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
-    return reinterpret_cast<function*>(found);
+    // Windows gives every function the same type.
+    return std::bit_cast<function*>(std::bit_cast<std::uintptr_t>(found));
 }
 
 void set_menu_theme(bool is_dark)

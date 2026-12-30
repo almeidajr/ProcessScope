@@ -84,11 +84,12 @@ static auto quiet_api() -> monitoring_api
     return {.capture = [] { return snapshot_of({}); }};
 }
 
-// Real mouse input goes to whatever lies below, so that only simulated input reaches the window.
-static void ignore_real_mouse(HWND window)
+// Real mouse input goes to whatever lies below, and Windows does not activate the window when another one closes. So
+// only simulated input reaches the window.
+static void ignore_real_input(HWND window)
 {
     constexpr BYTE opaque = 255;
-    SetWindowLongPtrW(window, GWL_EXSTYLE, WS_EX_LAYERED | WS_EX_TRANSPARENT);
+    SetWindowLongPtrW(window, GWL_EXSTYLE, WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE);
     THROW_IF_WIN32_BOOL_FALSE(SetLayeredWindowAttributes(window, 0, opaque, LWA_ALPHA));
 }
 
@@ -96,7 +97,7 @@ static void ignore_real_mouse(HWND window)
 static void run_with(main_window& window, const auto& action)
 {
     auto* const handle = window.handle();
-    ignore_real_mouse(handle);
+    ignore_real_input(handle);
     const std::jthread user{[handle, &action] {
         const auto close = wil::scope_exit([handle] { PostMessageW(handle, WM_CLOSE, 0, 0); });
         try
@@ -1131,7 +1132,7 @@ static void expect_darkness(HWND window, bool is_dark)
                                return POINT{.x = place.second.x - whole.left, .y = place.second.y - whole.top};
                            },
                            {});
-    for (const auto& [place, color] : std::views::zip(places, pixels_of(window, points)))
+    for (const auto& [place, color] : std::views::zip(places, pixels_of(window, points)) | std::views::as_const)
     {
         EXPECT_EQ(is_dark_pixel(color), is_dark) << place.first;
     }
