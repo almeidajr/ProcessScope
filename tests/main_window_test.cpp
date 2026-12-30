@@ -348,15 +348,17 @@ static auto row_of(std::initializer_list<std::wstring> texts) -> std::vector<std
 // Still answers messages that other threads send, as a busy window does now and then.
 static auto is_signalled_while_answering(std::counting_semaphore<>& signal) -> bool
 {
-    const auto end = std::chrono::steady_clock::now() + deadline;
-    bool result = false;
-    while (!result && std::chrono::steady_clock::now() < end)
+    constexpr auto pause = 10ms;
+    for ([[maybe_unused]] const auto attempt : std::views::iota(0, deadline / pause))
     {
-        MSG none{};
-        PeekMessageW(&none, nullptr, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
-        result = signal.try_acquire_for(1ms);
+        MSG unused{};
+        PeekMessageW(&unused, nullptr, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
+        if (signal.try_acquire_for(pause))
+        {
+            return true;
+        }
     }
-    return result;
+    return false;
 }
 
 namespace
