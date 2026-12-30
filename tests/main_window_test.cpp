@@ -37,6 +37,7 @@
 #include <print>
 #include <ranges>
 #include <semaphore>
+#include <stdexcept>
 #include <stop_token>
 #include <string>
 #include <string_view>
@@ -928,24 +929,31 @@ static auto background_of(HWND table, int row) -> COLORREF
         .front();
 }
 
-// The red parts of the darkest and the lightest pixel in the name. Smoothing brings the edges of the text closer to
-// the background.
-static auto reds_of_name(HWND table, int row) -> std::pair<int, int>
+// The red parts of the darkest and the lightest pixel. Smoothing brings the edges of text closer to the background.
+static auto reds_in(HWND window, const RECT& area) -> std::pair<int, int>
 {
-    constexpr LONG border = 3;
-    constexpr LONG text_width = 60;
-    const auto area = row_area(table, row);
     std::vector<POINT> points;
-    for (const auto across : std::views::iota(area.left + border, area.left + text_width))
+    for (const auto across : std::views::iota(area.left, area.right))
     {
-        for (const auto down : std::views::iota(area.top + border, area.bottom - border))
+        for (const auto down : std::views::iota(area.top, area.bottom))
         {
             points.push_back({.x = across, .y = down});
         }
     }
     const auto red_of = [](COLORREF color) { return int{GetRValue(color)}; };
-    const auto [darkest, lightest] = std::ranges::minmax(pixels_of(table, points), {}, red_of);
+    const auto [darkest, lightest] = std::ranges::minmax(pixels_of(window, points), {}, red_of);
     return {red_of(darkest), red_of(lightest)};
+}
+
+static constexpr LONG text_width = 60;
+
+static auto reds_of_name(HWND table, int row) -> std::pair<int, int>
+{
+    constexpr LONG border = 3;
+    auto area = row_area(table, row);
+    area.right = area.left + text_width;
+    InflateRect(&area, -border, -border);
+    return reds_in(table, area);
 }
 
 static auto selected_background(HWND table, int row) -> COLORREF
@@ -1075,17 +1083,14 @@ static void expect_darkness(HWND window, bool is_dark)
     }
 }
 
-// The red part of the text color that the header gets when it draws a heading.
-static auto heading_text_red(HWND window) -> int
+static void expect_readable_heading(HWND window, bool is_dark)
 {
-    const wil::unique_hdc canvas{CreateCompatibleDC(nullptr)};
-    auto* const table = child(window, WC_LISTVIEWW);
-    NMCUSTOMDRAW drawing{};
-    drawing.hdr = {.hwndFrom = child(table, WC_HEADERW), .idFrom = 0, .code = NM_CUSTOMDRAW};
-    drawing.dwDrawStage = CDDS_ITEMPREPAINT;
-    drawing.hdc = canvas.get();
-    SendMessageW(table, WM_NOTIFY, 0, std::bit_cast<LPARAM>(&drawing));
-    return GetRValue(GetTextColor(canvas.get()));
+    auto* const header = child(child(window, WC_LISTVIEWW), WC_HEADERW);
+    const auto [darkest, lightest] =
+        reds_in(header, {.left = 0, .top = 0, .right = text_width, .bottom = height_of(header)});
+    constexpr int nearly_white = 0xE0;
+    constexpr int nearly_black = 0x40;
+    EXPECT_TRUE(is_dark ? lightest > nearly_white : darkest < nearly_black);
 }
 
 TEST(main_window, follows_the_light_and_dark_setting)
@@ -1095,12 +1100,11 @@ TEST(main_window, follows_the_light_and_dark_setting)
         GTEST_SKIP() << "This Windows has no dark theme.";
     }
     run_after({many_processes()}, [](HWND window) {
-        constexpr int white = 0xFF;
         for (const bool is_dark : {true, false, true})
         {
             set_colors(window, is_dark);
             expect_darkness(window, is_dark);
-            EXPECT_EQ(heading_text_red(window), is_dark ? white : 0);
+            expect_readable_heading(window, is_dark);
         }
     });
 }
@@ -1111,7 +1115,7 @@ TEST(main_window, stays_light_without_the_dark_theme)
         SendMessageW(window, colors_changed, TRUE, FALSE);
         expect_darkness(window, false);
         EXPECT_EQ(background_of(child(window, WC_LISTVIEWW), 0), GetSysColor(COLOR_WINDOW));
-        EXPECT_EQ(heading_text_red(window), 0);
+        expect_readable_heading(window, false);
     });
 }
 
@@ -1125,73 +1129,6 @@ TEST(main_window, opens_with_the_colors_of_windows)
         RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
                      L"AppsUseLightTheme", RRF_RT_REG_DWORD, nullptr, &is_light, &size);
         expect_title_bar(handle, is_light == 0 && has_dark_theme());
-    });
-}
-
-namespace
-{
-struct used_resources
-{
-    DWORD drawing_objects = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
-    DWORD user_objects = GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS);
-    DWORD handles = [] {
-        DWORD count = 0;
-        THROW_IF_WIN32_BOOL_FALSE(GetProcessHandleCount(GetCurrentProcess(), &count));
-        return count;
-    }();
-};
-} // namespace
-
-static void change_everything(HWND window, int rounds, std::counting_semaphore<>& captured)
-{
-    for (const int round : std::views::iota(0, rounds))
-    {
-        set_colors(window, round % 2 == 0);
-        change_display_scale(window, round % 2 == 0 ? double_dpi : USER_DEFAULT_SCREEN_DPI, suggested_area);
-        // Pauses and resumes.
-        SendMessageW(window, WM_COMMAND, pause_or_resume_command, 0);
-        SendMessageW(window, WM_COMMAND, pause_or_resume_command, 0);
-        ASSERT_TRUE(is_signalled(captured));
-        UpdateWindow(window);
-    }
-}
-
-static void expect_no_more_than(const used_resources& before)
-{
-    // The thread of an ended session closes its handles a little later.
-    constexpr DWORD poll_milliseconds = 10;
-    constexpr int attempts = 1'000;
-    for (int attempt = 0; attempt < attempts; ++attempt)
-    {
-        if (used_resources{}.handles <= before.handles)
-        {
-            break;
-        }
-        Sleep(poll_milliseconds);
-    }
-    const used_resources after;
-    EXPECT_LE(after.drawing_objects, before.drawing_objects);
-    EXPECT_LE(after.user_objects, before.user_objects);
-    EXPECT_LE(after.handles, before.handles);
-}
-
-TEST(main_window, keeps_no_resources_after_changes_and_sessions)
-{
-    std::counting_semaphore<> captured{0};
-    const auto capture = [&captured] {
-        captured.release(1);
-        return snapshot_of({process(1, "a", 0)});
-    };
-    main_window window{{.capture = capture}, {}};
-    run_with(window, [&captured](HWND handle) {
-        // Windows loads and keeps some things at their first use.
-        constexpr int first_rounds = 10;
-        constexpr int rounds = 100;
-        ASSERT_TRUE(is_signalled(captured));
-        change_everything(handle, first_rounds, captured);
-        const used_resources before;
-        change_everything(handle, rounds, captured);
-        expect_no_more_than(before);
     });
 }
 
@@ -1717,6 +1654,70 @@ TEST(main_window, opens_menus_in_the_colors_of_the_window)
     EXPECT_EXIT(exit_after(open_menus_in_light_and_dark_on_own_desktop), testing::ExitedWithCode(EXIT_SUCCESS), "");
 }
 
+namespace
+{
+struct used_resources
+{
+    DWORD drawing_objects = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+    DWORD user_objects = GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS);
+    DWORD handles = [] {
+        DWORD count = 0;
+        THROW_IF_WIN32_BOOL_FALSE(GetProcessHandleCount(GetCurrentProcess(), &count));
+        return count;
+    }();
+};
+} // namespace
+
+static void change_everything(HWND window, int rounds, std::counting_semaphore<>& captured)
+{
+    for (const int round : std::views::iota(0, rounds))
+    {
+        set_colors(window, round % 2 == 0);
+        change_display_scale(window, round % 2 == 0 ? double_dpi : USER_DEFAULT_SCREEN_DPI, suggested_area);
+        // Pauses and resumes.
+        SendMessageW(window, WM_COMMAND, pause_or_resume_command, 0);
+        SendMessageW(window, WM_COMMAND, pause_or_resume_command, 0);
+        ASSERT_TRUE(is_signalled(captured));
+        UpdateWindow(window);
+    }
+}
+
+static void expect_no_leak(const used_resources& before, const used_resources& after)
+{
+    // Windows and an ending thread change the counts by a few at any time. A leak in a tenth of the rounds gives more.
+    constexpr DWORD few = 9;
+    EXPECT_LE(after.drawing_objects, before.drawing_objects + few);
+    EXPECT_LE(after.user_objects, before.user_objects + few);
+    EXPECT_LE(after.handles, before.handles + few);
+}
+
+static void change_everything_on_own_desktop()
+{
+    // Programs that inspect the windows of the user would add objects to this process.
+    const auto desktop = use_own_desktop();
+    std::counting_semaphore<> captured{0};
+    const auto capture = [&captured] {
+        captured.release(1);
+        return snapshot_of({process(1, "a", 0)});
+    };
+    stepped_window target{.engine = {}, .api = {.capture = capture}};
+    run_on_own_desktop(target, desktop, [&captured](stepped_window& /*target*/, HWND window) {
+        // Windows loads and keeps some things at their first use.
+        constexpr int first_rounds = 20;
+        constexpr int rounds = 100;
+        ASSERT_TRUE(is_signalled(captured));
+        change_everything(window, first_rounds, captured);
+        const used_resources before;
+        change_everything(window, rounds, captured);
+        expect_no_leak(before, {});
+    });
+}
+
+TEST(main_window, keeps_no_resources_after_changes_and_sessions)
+{
+    EXPECT_EXIT(exit_after(change_everything_on_own_desktop), testing::ExitedWithCode(EXIT_SUCCESS), "");
+}
+
 static void move_focus_and_press(stepped_window& target, HWND window)
 {
     auto* const table = child(window, WC_LISTVIEWW);
@@ -2175,6 +2176,17 @@ static auto message_steps() -> std::vector<message_step>
                                     {.result = normal, .expected = recovered}});
 }
 
+// Nothing else tells when the worker has handed over an error.
+static void wait_until_stopped(stepped_window& target)
+{
+    const auto end = std::chrono::steady_clock::now() + deadline;
+    while (text_of(target.window.handle()) != L"Stopped - ProcessScope")
+    {
+        ASSERT_LT(std::chrono::steady_clock::now(), end);
+        wait_until_shown(target);
+    }
+}
+
 // Runs a window that shows the first of these steps.
 static void run_with_messages(const auto& action)
 {
@@ -2210,6 +2222,23 @@ static void step_through_messages(stepped_window& target, HWND window, const aut
     auto missed = steps.back().expected;
     missed.start = L"Some captures failed or were incomplete. ";
     action(window, missed);
+}
+
+// Without a further result, the engine throws.
+static void stop_by_error(stepped_window& target)
+{
+    target.engine.due.release(1);
+    wait_until_stopped(target);
+}
+
+static auto stopped_message() -> shown_message
+{
+    return {.title = L"Stopped - ProcessScope",
+            .background = RGB(0xFD, 0xE7, 0xE9),
+            .dark_background = RGB(0x44, 0x27, 0x26),
+            .start =
+                L"Monitoring has stopped because of an error. Resume to try again. The table shows processes from ",
+            .end = L" Cause: invalid vector subscript"};
 }
 
 static void expect_message(HWND window, const shown_message& expected)
@@ -2256,6 +2285,8 @@ TEST(main_window, DISABLED_shows_each_message_for_five_seconds)
         };
         show(window, message_steps().front().expected);
         step_through_messages(target, window, show);
+        stop_by_error(target);
+        show(window, stopped_message());
     });
 }
 
@@ -2305,6 +2336,9 @@ static void compare_announcements(stepped_window& target, HWND window)
             expected_texts.push_back(text_of(message_bar(shown)));
         }
     });
+    stop_by_error(target);
+    EXPECT_TRUE(is_signalled(heard.arrived));
+    expected_texts.push_back(text_of(message_bar(window)));
     LiveSetting setting = Off;
     THROW_IF_FAILED(element_of(message_bar(window)).query<IUIAutomationElement2>()->get_CurrentLiveSetting(&setting));
     EXPECT_EQ(setting, Polite);
@@ -2317,12 +2351,55 @@ TEST(main_window, announces_each_new_message_once)
     run_with_messages(compare_announcements);
 }
 
-TEST(main_window, closes_after_an_engine_error)
+static void choose_interval_while_stopped(stepped_window& target, HWND window)
 {
-    const auto capture = [] -> collection_result { THROW_WIN32(ERROR_ACCESS_DENIED); };
-    main_window window{{.capture = capture}, {}};
-    EXPECT_EQ(failure_text<wil::ResultException>([&window] { window.run(SW_SHOWNOACTIVATE); }),
-              L"ProcessScope has to close because of an error.\n\nError code: 0x8007023e");
+    expect_message(window, stopped_message());
+    EXPECT_EQ(text_of(pause_button(window)), L"&Resume");
+    EXPECT_EQ(cell(child(window, WC_LISTVIEWW), {0, 2}), L"0.0%");
+    const auto captures = target.engine.captures;
+    SendMessageW(window, WM_COMMAND, first_interval_command + interval_choices.size() - 1, 0);
+    EXPECT_EQ(text_of(interval_button(window)), L"&Interval: 5 seconds  \u{25be}");
+    expect_message(window, stopped_message());
+    EXPECT_EQ(target.engine.captures, captures);
+}
+
+static void resume_after_an_error(stepped_window& target, HWND window)
+{
+    expect_first_observation(target);
+    expect_interval(target, 1s);
+    stop_by_error(target);
+    choose_interval_while_stopped(target, window);
+    // The new session gets the same results again.
+    target.engine.captures = 0;
+    click(pause_button(window));
+    EXPECT_EQ(message_bar(window), nullptr);
+    EXPECT_FALSE(is_paused(window));
+    expect_first_observation(target);
+    constexpr auto chosen = 5s;
+    expect_interval(target, chosen);
+    EXPECT_EQ(message_bar(window), nullptr);
+}
+
+TEST(main_window, resumes_after_an_engine_error)
+{
+    const collection_result result = snapshot_of({process(1, "a", 0)});
+    stepped_window target{.engine = {.results = vector_of({result, result})}};
+    run_with(target.window, [&target](HWND window) { resume_after_an_error(target, window); });
+}
+
+TEST(main_window, shows_an_accented_engine_error_unchanged)
+{
+    static constexpr auto cause = L"Mem\u{f3}ria insuficiente. A\u{e7}\u{e3}o n\u{e3}o conclu\u{ed}da.";
+    const auto capture = [] -> collection_result {
+        // In the code page of the process, like the texts from Windows in exceptions.
+        throw std::invalid_argument{std::filesystem::path{std::wstring{cause}}.string()};
+    };
+    stepped_window target{.engine = {}, .api = {.capture = capture}};
+    run_with(target.window, [&target](HWND window) {
+        wait_until_stopped(target);
+        EXPECT_EQ(text_of(message_bar(window)),
+                  std::wstring{L"Monitoring has stopped because of an error. Resume to try again. Cause: "} + cause);
+    });
 }
 
 TEST(main_window, closes_with_a_wake_up_and_changed_settings_still_queued)

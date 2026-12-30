@@ -89,8 +89,8 @@ static auto to_utf8(std::wstring_view text) -> std::string
     return result;
 }
 
-main_window::main_window(monitoring_api api, message_handler handler)
-    : main_window{std::move(api), std::move(handler), &is_screen_reader_flag_set}
+main_window::main_window(monitoring_api source, message_handler first_handler)
+    : main_window{std::move(source), std::move(first_handler), &is_screen_reader_flag_set}
 {
 }
 
@@ -444,8 +444,8 @@ static auto try_copy(HWND owner, const std::wstring& text) -> bool
     wil::unique_hglobal memory{GlobalAlloc(GMEM_MOVEABLE, size)};
     THROW_LAST_ERROR_IF_NULL(memory);
     std::memcpy(wil::unique_hglobal_locked{memory.get()}.get(), text.c_str(), size);
-    const auto clipboard = wil::open_clipboard(owner);
-    if (!clipboard || EmptyClipboard() == FALSE || SetClipboardData(CF_UNICODETEXT, memory.get()) == nullptr)
+    if (const auto clipboard = wil::open_clipboard(owner);
+        !clipboard || EmptyClipboard() == FALSE || SetClipboardData(CF_UNICODETEXT, memory.get()) == nullptr)
     {
         return false;
     }
@@ -578,7 +578,7 @@ auto main_window::handle_notification(LPARAM lparam) -> std::optional<LRESULT>
     case NM_CUSTOMDRAW:
         color_row(view.rows(), style, *std::bit_cast<NMLVCUSTOMDRAW*>(lparam));
         outline_selection(*std::bit_cast<const NMCUSTOMDRAW*>(lparam), style);
-        return draw_cell(*std::bit_cast<const NMLVCUSTOMDRAW*>(lparam), text_font.get(), number_font.get());
+        return draw_cell(*std::bit_cast<const NMLVCUSTOMDRAW*>(lparam), fonts.text.get(), fonts.numbers.get());
     case LVN_COLUMNCLICK:
         return handle_command(
             static_cast<WORD>(first_sort_command + std::bit_cast<const NMLISTVIEW*>(lparam)->iSubItem));
@@ -736,15 +736,15 @@ static auto create_font(const font_style& font) -> wil::unique_hfont
 void main_window::apply_style(const RECT& area)
 {
     const auto previous = std::exchange(style, choose_style(settings));
-    number_font = create_font(style.numbers);
-    icon_font = create_font(style.icons);
+    fonts.numbers = create_font(style.numbers);
+    fonts.icons = create_font(style.icons);
     auto font = create_font(style.text);
     for (auto* const control : {pause_button, interval_button, table, status_line})
     {
         SendMessageW(control, WM_SETFONT, std::bit_cast<WPARAM>(font.get()), TRUE);
     }
     // The controls have used the previous font until now.
-    text_font = std::move(font);
+    fonts.text = std::move(font);
     // The status line does not grow with its font.
     SendMessageW(status_line, SB_SETMINHEIGHT, static_cast<WPARAM>(style.status_line_height), 0);
     for (std::size_t index = 0; index < table_headings.size(); ++index)
@@ -780,7 +780,9 @@ void main_window::apply_colors() const
         SendMessageW(table, message, 0, static_cast<LPARAM>(background_of(style)));
     }
     SendMessageW(table, LVM_SETTEXTCOLOR, 0, static_cast<LPARAM>(text_color_of(style)));
-    THROW_IF_WIN32_BOOL_FALSE(RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN));
+    // At once, so that no part keeps the other colors for longer.
+    constexpr UINT everything = RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW;
+    THROW_IF_WIN32_BOOL_FALSE(RedrawWindow(window, nullptr, nullptr, everything));
 }
 
 void main_window::fill_background(HDC canvas) const
@@ -835,13 +837,13 @@ void main_window::draw_message(const DRAWITEMSTRUCT& drawing) const
     SetBkMode(canvas, TRANSPARENT);
 
     // The icon and the first line have the same center.
-    const auto line = line_height(text_font.get());
+    const auto line = line_height(fonts.text.get());
     const auto first_row = std::max(style.icons.size, line);
     RECT place{.left = style.message_margin,
                .top = style.message_padding,
                .right = message_text_left(style),
                .bottom = style.message_padding + first_row};
-    const auto previous = wil::SelectObject(canvas, icon_font.get());
+    const auto previous = wil::SelectObject(canvas, fonts.icons.get());
     SetTextColor(canvas, to_colorref(look.icon_color));
     DrawTextW(canvas, to_utf16(look.icon).c_str(), -1, &place, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
 
@@ -849,7 +851,7 @@ void main_window::draw_message(const DRAWITEMSTRUCT& drawing) const
              .top = style.message_padding + ((first_row - line) / 2),
              .right = drawing.rcItem.right - style.message_margin,
              .bottom = drawing.rcItem.bottom};
-    SelectObject(canvas, text_font.get());
+    SelectObject(canvas, fonts.text.get());
     SetTextColor(canvas, text_color_of(style));
     DrawTextW(canvas, to_utf16(message->text).c_str(), -1, &place, message_format);
 }
@@ -863,7 +865,7 @@ void main_window::limit_size(MINMAXINFO& limits) const
     RECT frame{};
     frame.right = style.pause_button_width + style.interval_button_width + (4 * style.button_margin);
     frame.bottom = command_bar_height(style) + HIWORD(table_size) + status_area.bottom - status_area.top +
-                   message_bar_height(style, line_height(text_font.get()));
+                   message_bar_height(style, line_height(fonts.text.get()));
     THROW_IF_WIN32_BOOL_FALSE(AdjustWindowRectExForDpi(&frame, WS_OVERLAPPEDWINDOW, FALSE, 0, settings.display_dpi));
     limits.ptMinTrackSize.x = frame.right - frame.left;
     limits.ptMinTrackSize.y = frame.bottom - frame.top;
@@ -886,7 +888,7 @@ void main_window::lay_out() const
     if (const auto& message = view.message(); message.has_value())
     {
         const auto width = area.right - message_text_left(style) - style.message_margin;
-        const auto text = text_height(text_font.get(), to_utf16(message->text), width);
+        const auto text = text_height(fonts.text.get(), to_utf16(message->text), width);
         // A long message in a small window can need more than the space of the table.
         bar_height = std::min(message_bar_height(style, text), height);
     }
@@ -958,20 +960,23 @@ void main_window::open_interval_menu() const
 void main_window::show_update()
 {
     auto update = worker->take();
+    bool is_new_message = false;
     if (update.observation)
     {
-        const bool is_new_message =
+        is_new_message =
             view.observe(std::move(*update.observation),
                          {.has_problem = update.has_problem, .is_screen_reader_flag_set = read_screen_reader_flag()},
                          std::chrono::steady_clock::now());
-        show_message(is_new_message);
         show_rows();
-        show_status();
     }
     if (update.failure)
     {
-        THROW_WIN32(ERROR_UNHANDLED_EXCEPTION);
+        view.stop(*update.failure);
+        is_new_message = true;
+        show_state();
     }
+    show_message(is_new_message);
+    show_status();
 }
 
 static void move_state(HWND table, UINT state, std::optional<std::size_t> row)

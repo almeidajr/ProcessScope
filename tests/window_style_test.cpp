@@ -75,6 +75,15 @@ TEST(window_style, uses_the_chosen_dark_colors_with_the_dark_setting_and_theme)
     EXPECT_EQ(message_colors(colors, message_kind::recovered), (std::pair{0x2B3D1BU, 0x6CCB5FU}));
 }
 
+TEST(window_style, colors_a_stop_like_a_failure)
+{
+    for (const bool is_dark : {false, true})
+    {
+        const auto colors = choose_style({.is_dark = is_dark, .has_dark_theme = true}).colors;
+        EXPECT_EQ(message_colors(colors, message_kind::stopped), message_colors(colors, message_kind::failed));
+    }
+}
+
 TEST(window_style, changes_only_colors_with_the_dark_setting)
 {
     const auto sizes_and_icons = [](bool is_dark) {

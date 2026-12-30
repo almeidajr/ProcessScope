@@ -46,7 +46,7 @@ struct color_style
     // Around the selected row while the table does not have the focus.
     std::uint32_t selection_outline = 0;
     // Indexed by message_kind.
-    std::array<message_style, 3> messages{};
+    std::array<message_style, 4> messages{};
 };
 
 // Sizes in pixels.

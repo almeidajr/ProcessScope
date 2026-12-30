@@ -51,7 +51,8 @@ auto has_dark_theme() -> bool
     // Windows accepts any name, but gives no color for one that it does not know.
     const wil::unique_htheme header{OpenThemeData(nullptr, L"DarkMode_DarkTheme::Header")};
     COLORREF text = 0;
-    return header && GetThemeColor(header.get(), HP_HEADERITEM, HIS_NORMAL, TMT_TEXTCOLOR, &text) == S_OK;
+    // Failures are negative.
+    return header && GetThemeColor(header.get(), HP_HEADERITEM, HIS_NORMAL, TMT_TEXTCOLOR, &text) >= 0;
 }
 
 void set_control_theme(HWND control, bool is_dark)
