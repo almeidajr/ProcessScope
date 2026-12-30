@@ -8,7 +8,7 @@ capture or over time.
 **Monitoring Session**
 
 A continuous run of monitoring at one interval, from its start until it is
-paused, stopped or given a new interval. Comparisons and observation numbers
+paused, stopped or given a new interval. **CPU Usage** and observation numbers
 start again with each session.
 
 **Monitoring Observation**
