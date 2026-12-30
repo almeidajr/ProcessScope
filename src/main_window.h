@@ -8,11 +8,11 @@
 // WIL offers its COM types only after this header.
 #include <objbase.h>
 
-#include <OleAcc.h>
 #include <chrono>
 #include <exception>
 #include <functional>
 #include <memory>
+#include <oleacc.h>
 #include <optional>
 #include <string>
 #include <wil/com.h>

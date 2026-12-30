@@ -940,8 +940,8 @@ static auto selected_background(HWND table, int row) -> COLORREF
 
 static void compare_row_colors(stepped_window& target, HWND window)
 {
-    constexpr COLORREF green = RGB(0xDD, 0xF4, 0xDD);
-    constexpr COLORREF red = RGB(0xFA, 0xE2, 0xE2);
+    constexpr auto green = RGB(0xDD, 0xF4, 0xDD);
+    constexpr auto red = RGB(0xFA, 0xE2, 0xE2);
     auto* const table = child(window, WC_LISTVIEWW);
     ASSERT_TRUE(is_signalled(target.engine.idle));
     wait_until_shown(target);
@@ -1050,7 +1050,7 @@ static auto sorting_of(HWND table) -> std::tuple<std::wstring, std::vector<int>,
 static void click_first_header(HWND table)
 {
     auto* const header = std::bit_cast<HWND>(SendMessageW(table, LVM_GETHEADER, 0, 0));
-    constexpr LPARAM inside = MAKELPARAM(40, 8);
+    constexpr auto inside = MAKELPARAM(40, 8);
     SendMessageW(header, WM_LBUTTONDOWN, MK_LBUTTON, inside);
     SendMessageW(header, WM_LBUTTONUP, 0, inside);
 }
@@ -1098,7 +1098,7 @@ static void hold_and_update_order(stepped_window& target, HWND window)
     ASSERT_TRUE(is_signalled(target.engine.idle));
     wait_until_shown(target);
     // Windows repeats this message for a pointer at rest.
-    constexpr LPARAM pointer = MAKELPARAM(5, 50);
+    constexpr auto pointer = MAKELPARAM(5, 50);
     SendMessageW(table, WM_MOUSEMOVE, 0, pointer);
     SendMessageW(table, WM_MOUSEMOVE, 0, pointer);
     EXPECT_FALSE(is_order_held(window));
@@ -1860,9 +1860,9 @@ struct message_step
 
 static auto message_steps() -> std::vector<message_step>
 {
-    constexpr COLORREF yellow = RGB(0xFF, 0xF4, 0xCE);
-    constexpr COLORREF red = RGB(0xFD, 0xE7, 0xE9);
-    constexpr COLORREF green = RGB(0xDF, 0xF6, 0xDD);
+    constexpr auto yellow = RGB(0xFF, 0xF4, 0xCE);
+    constexpr auto red = RGB(0xFD, 0xE7, 0xE9);
+    constexpr auto green = RGB(0xDF, 0xF6, 0xDD);
     const collection_result normal = snapshot_of({process(1, "a", 0), process(2, "b", 0)});
     const collection_result bare =
         collected_snapshot{.rows = vector_of<process_row>(

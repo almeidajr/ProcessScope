@@ -4,8 +4,8 @@
 #include <memory>
 // Lets WIL read the error codes of C++/WinRT exceptions.
 #include <wil/cppwinrt.h> // IWYU pragma: keep
-#include <winrt/Windows.Foundation.h>
-#include <winrt/Windows.UI.ViewManagement.h>
+#include <winrt/windows.foundation.h>
+#include <winrt/windows.ui.viewmanagement.h>
 
 namespace view_management = winrt::Windows::UI::ViewManagement;
 

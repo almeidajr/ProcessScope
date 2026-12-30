@@ -28,15 +28,16 @@ static constexpr std::chrono::seconds mark_time{3};
 
 static auto mark_text(process_mark mark) -> std::string_view
 {
+    using enum process_mark;
     switch (mark)
     {
-    case process_mark::none:
+    case none:
         return "";
-    case process_mark::arrived:
+    case arrived:
         return " (new)";
-    case process_mark::unknown_continuity:
+    case unknown_continuity:
         return " (may have restarted)";
-    case process_mark::ended:
+    case ended:
         return " (ended)";
     }
     std::unreachable();
@@ -96,19 +97,20 @@ static auto is_narrator_in(const std::vector<observed_process>& processes) -> bo
 // Empty if the value is unavailable.
 static auto number_in(table_column column, const observed_process& process) -> std::optional<double>
 {
+    using enum table_column;
     const auto& memory = process.row.memory;
     switch (column)
     {
-    case table_column::name:
+    case name:
         // Names are always available, and compared as text.
         return 0;
-    case table_column::pid:
+    case pid:
         return process.row.info.pid;
-    case table_column::cpu_usage:
+    case cpu_usage:
         return process.cpu_usage;
-    case table_column::working_set:
+    case working_set:
         return memory.transform([](const auto& sizes) { return static_cast<double>(sizes.working_set); });
-    case table_column::private_bytes:
+    case private_bytes:
         return memory.transform([](const auto& sizes) { return static_cast<double>(sizes.private_bytes); });
     }
     std::unreachable();
@@ -124,9 +126,9 @@ static auto is_before(const table_row& left, const table_row& right, const table
     {
         return is_descending ? names > 0 : names < 0;
     }
-    const auto shown = std::to_underlying(column);
     // Values that look equal are ties.
-    if (column != table_column::name && left.cells.at(shown) != right.cells.at(shown))
+    if (const auto shown = std::to_underlying(column);
+        column != table_column::name && left.cells.at(shown) != right.cells.at(shown))
     {
         const auto one = number_in(column, left.process);
         const auto other = number_in(column, right.process);

@@ -12,7 +12,6 @@
 #include <Windows.h>
 
 #include <CommCtrl.h>
-#include <OleAcc.h>
 #include <UIAutomationCore.h>
 #include <UIAutomationCoreApi.h>
 #include <Uxtheme.h>
@@ -29,6 +28,7 @@
 #include <functional>
 #include <memory>
 #include <oaidl.h>
+#include <oleacc.h>
 #include <optional>
 #include <propvarutil.h>
 #include <ranges>
@@ -811,14 +811,15 @@ void main_window::start_monitoring()
 
 void main_window::change_session(session_change change)
 {
+    using enum session_change;
     switch (change)
     {
-    case session_change::none:
+    case none:
         break;
-    case session_change::start:
+    case start:
         worker->start(interval_choices.at(view.chosen_interval()).length);
         break;
-    case session_change::end:
+    case end:
         worker->end_session();
         break;
     }
