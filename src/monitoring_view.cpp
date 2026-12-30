@@ -282,13 +282,13 @@ auto monitoring_view::status_text() const -> std::string
 {
     if (!last_snapshot)
     {
-        return "Reading processes\u2026";
+        return "Reading processes\u{2026}";
     }
     const auto completed = zone->to_local(std::chrono::floor<std::chrono::seconds>(last_snapshot->completed_at));
-    auto text = std::format("Processes: {}  \u2022  Updated: {:%T}", last_snapshot->process_count, completed);
+    auto text = std::format("Processes: {}  \u{2022}  Updated: {:%T}", last_snapshot->process_count, completed);
     if (last_snapshot->is_awaiting_cpu_usage)
     {
-        text += "  \u2022  CPU Usage appears after the next observation";
+        text += "  \u{2022}  CPU Usage appears after the next observation";
     }
     if (last_input.has_value())
     {
@@ -296,7 +296,7 @@ auto monitoring_view::status_text() const -> std::string
     }
     if (skipped)
     {
-        text += std::format("  \u2022  Skipped observations: {}", skipped->count);
+        text += std::format("  \u{2022}  Skipped observations: {}", skipped->count);
     }
     return text;
 }

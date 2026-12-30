@@ -299,12 +299,12 @@ TEST(monitoring_view, finds_a_process_by_the_start_of_its_name)
 {
     auto view = make_view();
     show(view, 0s,
-         {process(1, "Code.exe", 4), process(2, "cmd.exe", 3), process(3, "\u00e9.exe", 2), process(4, "\t", 1)});
+         {process(1, "Code.exe", 4), process(2, "cmd.exe", 3), process(3, "\u{e9}.exe", 2), process(4, "\t", 1)});
     EXPECT_EQ(view.find_name("c", 0), 0U);
     EXPECT_EQ(view.find_name("C", 1), 1U);
     EXPECT_EQ(view.find_name("c", 2), 0U);
     EXPECT_EQ(view.find_name("CO", 1), 0U);
-    EXPECT_EQ(view.find_name("\u00e9", 0), 2U);
+    EXPECT_EQ(view.find_name("\u{e9}", 0), 2U);
     EXPECT_EQ(view.find_name("\t", 0), 3U);
     EXPECT_EQ(view.find_name("ode", 0), std::nullopt);
     EXPECT_EQ(view.find_name("cmd.exe.", 0), std::nullopt);
@@ -335,7 +335,7 @@ TEST(monitoring_view, orders_ties_by_name_ignoring_the_case_of_a_to_z_and_then_b
 {
     auto view = make_view();
     const auto processes = {process(8, "b", 1),      process(7, "B", 1),      process(6, "b", 1), process(5, "Z", 1),
-                            process(4, "\u00e9", 1), process(3, "\u00c9", 1), process(2, "a", 1)};
+                            process(4, "\u{e9}", 1), process(3, "\u{c9}", 1), process(2, "a", 1)};
     show(view, 0s, processes);
     EXPECT_EQ(pids(view), texts({"2", "6", "7", "8", "5", "3", "4"}));
 }
@@ -547,18 +547,18 @@ TEST(monitoring_view, keeps_the_table_after_a_failed_observation)
 TEST(monitoring_view, describes_the_last_observation_in_the_status_line)
 {
     auto view = make_view();
-    EXPECT_EQ(view.status_text(), "Reading processes\u2026");
+    EXPECT_EQ(view.status_text(), "Reading processes\u{2026}");
     show_failed(view, 0s);
-    EXPECT_EQ(view.status_text(), "Reading processes\u2026");
+    EXPECT_EQ(view.status_text(), "Reading processes\u{2026}");
     show(view, 1s, {process(1, "a"), process(2, "b")});
     EXPECT_EQ(view.status_text(),
-              "Processes: 2  \u2022  Updated: 11:00:01  \u2022  CPU Usage appears after the next observation");
+              "Processes: 2  \u{2022}  Updated: 11:00:01  \u{2022}  CPU Usage appears after the next observation");
     // The table still shows the row of the process that ended.
     show(view, 2s, {process(1, "a", 1)});
-    EXPECT_EQ(view.status_text(), "Processes: 1  \u2022  Updated: 11:00:02");
+    EXPECT_EQ(view.status_text(), "Processes: 1  \u{2022}  Updated: 11:00:02");
     // The next observation can be degraded too, so nothing is promised.
     show_degraded(view, 3s, {bare_process(1, "a")});
-    EXPECT_EQ(view.status_text(), "Processes: 1  \u2022  Updated: 11:00:03");
+    EXPECT_EQ(view.status_text(), "Processes: 1  \u{2022}  Updated: 11:00:03");
 }
 
 TEST(monitoring_view, counts_skipped_observations_for_five_seconds)
@@ -567,7 +567,7 @@ TEST(monitoring_view, counts_skipped_observations_for_five_seconds)
     const auto one = process(1, "a", 1);
     show(view, 0s, {one});
     show(view, 3s, {one});
-    EXPECT_EQ(view.status_text(), "Processes: 1  \u2022  Updated: 11:00:03  \u2022  Skipped observations: 2");
+    EXPECT_EQ(view.status_text(), "Processes: 1  \u{2022}  Updated: 11:00:03  \u{2022}  Skipped observations: 2");
     const auto times = {4s, 5s, 6s, 7s};
     for (const auto time : times)
     {
@@ -575,5 +575,5 @@ TEST(monitoring_view, counts_skipped_observations_for_five_seconds)
         EXPECT_TRUE(view.status_text().ends_with("Skipped observations: 2"));
     }
     show(view, 3s + skipped_display_time, {one});
-    EXPECT_EQ(view.status_text(), "Processes: 1  \u2022  Updated: 11:00:08");
+    EXPECT_EQ(view.status_text(), "Processes: 1  \u{2022}  Updated: 11:00:08");
 }
