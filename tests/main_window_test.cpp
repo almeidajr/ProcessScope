@@ -778,6 +778,14 @@ TEST(main_window, sorts_by_a_clicked_header_and_names_the_table_after_it)
     run_with(target.window, [&target](HWND window) { sort_by_header(target, window); });
 }
 
+// Real mouse input goes to whatever lies below, so that only simulated input reaches the window.
+static void ignore_real_mouse(HWND window)
+{
+    constexpr BYTE opaque = 255;
+    SetWindowLongPtrW(window, GWL_EXSTYLE, WS_EX_LAYERED | WS_EX_TRANSPARENT);
+    THROW_IF_WIN32_BOOL_FALSE(SetLayeredWindowAttributes(window, 0, opaque, LWA_ALPHA));
+}
+
 static void hold_and_update_order(stepped_window& target, HWND window)
 {
     auto* const table = child(window, WC_LISTVIEWW);
@@ -808,6 +816,7 @@ TEST(main_window, holds_the_rows_while_the_table_is_in_use_until_f5)
         .engine = {.results = vector_of<collection_result>(
                        {snapshot_of({process(1, "a", 0), process(2, "b", 0)}),
                         snapshot_of({process(1, "a", 0), process(2, "b", quarter), process(3, "c", 0)})})}};
+    ignore_real_mouse(target.window.handle());
     run_with(target.window, [&target](HWND window) { hold_and_update_order(target, window); });
 }
 
@@ -819,6 +828,7 @@ TEST(main_window, counts_keys_and_scrolling_as_use_of_the_table)
     for (const auto& [message, value] : inputs)
     {
         stepped_window target{.engine = {.results = vector_of<collection_result>({snapshot_of({})})}};
+        ignore_real_mouse(target.window.handle());
         run_with(target.window, [&target, message, value](HWND window) {
             ASSERT_TRUE(is_signalled(target.engine.idle));
             wait_until_shown(target);
