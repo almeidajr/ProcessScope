@@ -13,6 +13,7 @@ endif()
 find_package(wil CONFIG REQUIRED)
 
 add_library(snapshot STATIC
+    src/formatting.cpp
     src/table.cpp
     src/command.cpp
     src/collection.cpp

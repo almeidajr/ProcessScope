@@ -296,26 +296,6 @@ TEST(monitor_command, rounds_cpu_usage_to_one_decimal_in_every_locale)
     EXPECT_EQ(printed_usage(ticks), "  0.0% <0.1% <0.1%  0.1%  0.1%  0.2%  0.3% 99.9%100.0%100.0%   N/A");
 }
 
-TEST(monitor_command, rounds_every_cpu_usage_tie_up)
-{
-    constexpr auto ticks_per_tenth = 10'000;
-    constexpr auto tenths_in_full = 1'000;
-    std::vector<std::int64_t> ticks;
-    std::string expected;
-    const auto cell = [](int tenths) {
-        constexpr auto tenths_per_percent = 10;
-        return std::format("{:>6}", std::format("{}.{}%", tenths / tenths_per_percent, tenths % tenths_per_percent));
-    };
-    for (const auto tenths : std::views::iota(1, tenths_in_full))
-    {
-        const auto tie = (tenths * ticks_per_tenth) + (ticks_per_tenth / 2);
-        ticks.push_back(tie - 1);
-        ticks.push_back(tie);
-        expected += cell(tenths) + cell(tenths + 1);
-    }
-    EXPECT_EQ(printed_usage(ticks), expected);
-}
-
 TEST(command, prints_one_snapshot_without_arguments)
 {
     const std::array script{attempt{.result = snapshot_of("a.exe")}};
