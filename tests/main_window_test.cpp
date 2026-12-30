@@ -1,32 +1,72 @@
+#include "collection.h"
 #include "main_window.h"
+#include "monitoring.h"
+#include "scripted_monitoring.h"
+#include "snapshot.h"
+#include "stepped_engine.h"
 #include <gtest/gtest.h>
 
-// UIAutomationClient.h does not include what it needs.
+// These headers do not include what they need.
 #include <objbase.h>
+#include <Windows.h>
 
+#include <CommCtrl.h>
 #include <UIAutomationClient.h>
 #include <UIAutomationCore.h>
 #include <WTypesbase.h>
+#include <atomic>
+#include <bit>
 #include <chrono>
+#include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <exception>
 #include <filesystem>
+#include <initializer_list>
 #include <optional>
 #include <print>
+#include <ranges>
 #include <semaphore>
 #include <stdexcept>
+#include <stop_token>
 #include <string>
 #include <system_error>
 #include <thread>
+#include <tuple>
+#include <utility>
+#include <vector>
 #include <wil/com.h>
 #include <wil/resource.h>
 #include <wil/result_macros.h>
+#include <wil/win32_helpers.h>
 #include <wil/windowing.h>
-#include <windows.h>
 
 using namespace std::chrono_literals;
 
-static constexpr auto deadline = 10s;
+// The window itself uses the first number.
+static constexpr UINT test_message = WM_APP + 1;
+static constexpr UINT focus_event_message = WM_APP + 3;
+
+static auto process(std::uint32_t pid, std::string name, std::int64_t used_ticks) -> process_row
+{
+    constexpr std::uint64_t mib = 1048576;
+    return {.info = {.pid = pid, .executable = std::move(name)},
+            .memory = process_memory{.working_set = mib, .private_bytes = 2 * mib},
+            .creation_time = pid,
+            .user_time = used_ticks,
+            .kernel_time = 0};
+}
+
+static auto snapshot_of(std::initializer_list<process_row> rows) -> collected_snapshot
+{
+    return {.rows = vector_of(rows)};
+}
+
+// For tests that do not look at the table's content.
+static auto quiet_api() -> monitoring_api
+{
+    return {.capture = [] { return snapshot_of({}); }};
+}
 
 // Runs the window on this thread, as the program does, while the action uses it from another one. Then closes it.
 static void run_with(main_window& window, const auto& action)
@@ -75,25 +115,26 @@ static auto center_pixel(HWND window) -> COLORREF
 TEST(main_window, paints_when_shown_without_activation)
 {
     std::counting_semaphore<> painted{0};
-    main_window window{[&painted](UINT message, WPARAM, LPARAM) -> std::optional<LRESULT> {
-        if (message == WM_PAINT)
-        {
-            painted.release(1);
-        }
-        return std::nullopt;
-    }};
+    main_window window{quiet_api(), [&painted](UINT message, WPARAM, LPARAM lparam) -> std::optional<LRESULT> {
+                           // The list sends this only while it paints.
+                           if (message == WM_NOTIFY && std::bit_cast<const NMHDR*>(lparam)->code == NM_CUSTOMDRAW)
+                           {
+                               painted.release(1);
+                           }
+                           return std::nullopt;
+                       }};
     run_with(window, [&painted](HWND handle) {
         ASSERT_TRUE(painted.try_acquire_for(deadline));
         print_desktop(handle);
         const auto pixel = center_pixel(handle);
-        std::println("WM_PAINT received, client pixel: {:#08x}", pixel);
+        std::println("Painted, client pixel: {:#08x}", pixel);
         EXPECT_EQ(pixel, GetSysColor(COLOR_WINDOW));
     });
 }
 
 TEST(main_window, has_a_name_and_role_for_screen_readers)
 {
-    main_window window{{}};
+    main_window window{quiet_api(), {}};
     run_with(window, [](HWND handle) {
         const auto com = wil::CoInitializeEx(COINIT_MULTITHREADED);
         const auto automation = wil::CoCreateInstance<CUIAutomation8, IUIAutomation>(CLSCTX_INPROC_SERVER);
@@ -127,22 +168,22 @@ TEST(main_window, closes_after_a_failure_and_reports_the_first_one)
 {
     int handled = 0;
     main_window* target = nullptr;
-    main_window window{[&handled, &target](UINT message, WPARAM, LPARAM) -> std::optional<LRESULT> {
-        if (message == WM_APP)
-        {
-            ++handled;
-            SendMessageW(target->handle(), WM_APP + 1, 0, 0);
-            throw std::runtime_error{"second"};
-        }
-        if (message == WM_APP + 1)
-        {
-            THROW_WIN32(ERROR_ACCESS_DENIED);
-        }
-        return std::nullopt;
-    }};
+    main_window window{quiet_api(), [&handled, &target](UINT message, WPARAM, LPARAM) -> std::optional<LRESULT> {
+                           if (message == test_message)
+                           {
+                               ++handled;
+                               SendMessageW(target->handle(), test_message + 1, 0, 0);
+                               throw std::runtime_error{"second"};
+                           }
+                           if (message == test_message + 1)
+                           {
+                               THROW_WIN32(ERROR_ACCESS_DENIED);
+                           }
+                           return std::nullopt;
+                       }};
     target = &window;
-    PostMessageW(window.handle(), WM_APP, 0, 0);
-    PostMessageW(window.handle(), WM_APP, 0, 0);
+    PostMessageW(window.handle(), test_message, 0, 0);
+    PostMessageW(window.handle(), test_message, 0, 0);
     EXPECT_EQ(failure_text([&window] { window.run(SW_SHOWNOACTIVATE); }),
               L"ProcessScope has to close because of an error.\n\nError code: 0x80070005");
     EXPECT_EQ(window.handle(), nullptr);
@@ -152,17 +193,283 @@ TEST(main_window, closes_after_a_failure_and_reports_the_first_one)
 TEST(main_window, reports_a_failure_to_start_without_a_pending_quit)
 {
     EXPECT_EQ(failure_text([] {
-                  const main_window window{[](UINT message, WPARAM, LPARAM) -> std::optional<LRESULT> {
-                      if (message == WM_CREATE)
-                      {
-                          throw std::system_error{ERROR_NOT_ENOUGH_MEMORY, std::system_category()};
-                      }
-                      return std::nullopt;
-                  }};
+                  const main_window window{quiet_api(), [](UINT message, WPARAM, LPARAM) -> std::optional<LRESULT> {
+                                               if (message == WM_CREATE)
+                                               {
+                                                   throw std::system_error{ERROR_NOT_ENOUGH_MEMORY,
+                                                                           std::system_category()};
+                                               }
+                                               return std::nullopt;
+                                           }};
               }),
               L"ProcessScope has to close because of an error.\n\nError code: 0x80070008");
     MSG quit{};
     EXPECT_EQ(PeekMessageW(&quit, nullptr, WM_QUIT, WM_QUIT, PM_REMOVE), FALSE);
+}
+
+static auto child(HWND window, const wchar_t* type) -> HWND
+{
+    return THROW_LAST_ERROR_IF_NULL(FindWindowExW(window, nullptr, type, nullptr));
+}
+
+static constexpr std::size_t longest_text = 200;
+
+static auto text_of(HWND window) -> std::wstring
+{
+    std::wstring text(longest_text, L'\0');
+    const int length = GetWindowTextW(window, text.data(), static_cast<int>(longest_text));
+    text.resize(static_cast<std::size_t>(length), L'\0');
+    return text;
+}
+
+static auto cell(HWND table, std::pair<int, int> row_and_column) -> std::wstring
+{
+    std::wstring text(longest_text, L'\0');
+    LVITEMW item{};
+    item.iSubItem = row_and_column.second;
+    item.pszText = text.data();
+    item.cchTextMax = static_cast<int>(longest_text);
+    const auto length =
+        SendMessageW(table, LVM_GETITEMTEXTW, static_cast<WPARAM>(row_and_column.first), std::bit_cast<LPARAM>(&item));
+    text.resize(static_cast<std::size_t>(length), L'\0');
+    return text;
+}
+
+static constexpr auto columns = std::views::iota(0, 5);
+
+static auto cells(HWND table) -> std::vector<std::vector<std::wstring>>
+{
+    std::vector<std::vector<std::wstring>> rows;
+    const auto count = static_cast<int>(SendMessageW(table, LVM_GETITEMCOUNT, 0, 0));
+    for (const int row : std::views::iota(0, count))
+    {
+        auto& texts = rows.emplace_back();
+        for (const int column : columns)
+        {
+            texts.push_back(cell(table, {row, column}));
+        }
+    }
+    return rows;
+}
+
+static auto row_of(std::initializer_list<std::wstring> texts) -> std::vector<std::wstring>
+{
+    return vector_of(texts);
+}
+
+namespace
+{
+// Shows what a stepped engine delivers.
+struct stepped_window
+{
+    stepped_engine engine;
+    std::counting_semaphore<> handled{0};
+    // Belongs to the window's thread.
+    int focus_events = 0;
+    main_window window{stepped_api(engine), [this](UINT message, WPARAM, LPARAM) -> std::optional<LRESULT> {
+                           if (message == test_message)
+                           {
+                               handled.release(1);
+                           }
+                           focus_events += message == focus_event_message ? 1 : 0;
+                           return std::nullopt;
+                       }};
+};
+} // namespace
+
+// The window handles its posted messages in order, so it has shown each earlier update when it handles this one.
+static void wait_until_shown(stepped_window& target)
+{
+    PostMessageW(target.window.handle(), test_message, 0, 0);
+    ASSERT_TRUE(is_signalled(target.handled));
+}
+
+static auto headings(HWND table) -> std::vector<std::pair<std::wstring, unsigned>>
+{
+    std::vector<std::pair<std::wstring, unsigned>> result;
+    for (const int column : columns)
+    {
+        std::wstring text(longest_text, L'\0');
+        LVCOLUMNW heading{};
+        heading.mask = LVCF_FMT | LVCF_TEXT;
+        heading.pszText = text.data();
+        heading.cchTextMax = static_cast<int>(longest_text);
+        SendMessageW(table, LVM_GETCOLUMNW, static_cast<WPARAM>(column), std::bit_cast<LPARAM>(&heading));
+        // The list adds a flag of its own.
+        result.emplace_back(text.c_str(), static_cast<unsigned>(heading.fmt) & unsigned{LVCFMT_JUSTIFYMASK});
+    }
+    return result;
+}
+
+TEST(main_window, aligns_names_and_pids_left_and_measurements_right)
+{
+    main_window window{quiet_api(), {}};
+    run_with(window, [](HWND handle) {
+        const auto expected = vector_of<std::pair<std::wstring, unsigned>>({{L"Name", LVCFMT_LEFT},
+                                                                            {L"PID", LVCFMT_LEFT},
+                                                                            {L"CPU", LVCFMT_RIGHT},
+                                                                            {L"Working Set (MiB)", LVCFMT_RIGHT},
+                                                                            {L"Private Bytes (MiB)", LVCFMT_RIGHT}});
+        EXPECT_EQ(headings(child(handle, WC_LISTVIEWW)), expected);
+    });
+}
+
+static void use_table_and_status_line(stepped_window& target, HWND window)
+{
+    auto* const table = child(window, WC_LISTVIEWW);
+    ASSERT_TRUE(is_signalled(target.engine.idle));
+    wait_until_shown(target);
+    EXPECT_EQ(cells(table), vector_of({row_of({L"idle.exe", L"1", L"N/A", L"1.0", L"2.0"}),
+                                       row_of({L"gone.exe", L"2", L"N/A", L"1.0", L"2.0"}),
+                                       row_of({L"caf\u00e9.exe", L"3", L"N/A", L"1.0", L"2.0"})}));
+    step(target.engine);
+    wait_until_shown(target);
+    EXPECT_EQ(cells(table), vector_of({row_of({L"caf\u00e9.exe", L"3", L"25.0%", L"1.0", L"2.0"}),
+                                       row_of({L"idle.exe", L"1", L"0.0%", L"1.0", L"2.0"})}));
+    EXPECT_TRUE(text_of(child(window, STATUSCLASSNAMEW)).starts_with(L"Processes: 2  \u2022  Updated: "));
+}
+
+TEST(main_window, shows_each_observation_in_the_table_and_the_status_line)
+{
+    // Of one processor in one second.
+    constexpr std::int64_t quarter = 2'500'000;
+    stepped_window target{
+        .engine = {
+            .results = vector_of<collection_result>(
+                {snapshot_of({process(1, "idle.exe", 0), process(2, "gone.exe", 0), process(3, "caf\u00e9.exe", 0)}),
+                 snapshot_of({process(1, "idle.exe", 0), process(3, "caf\u00e9.exe", quarter)})})}};
+    run_with(target.window, [&target](HWND window) { use_table_and_status_line(target, window); });
+}
+
+static void CALLBACK report_focus_event(HWINEVENTHOOK /*hook*/, DWORD /*event*/, HWND window, LONG /*object*/,
+                                        LONG /*child*/, DWORD /*thread*/, DWORD /*time*/)
+{
+    PostMessageW(GetAncestor(window, GA_ROOT), focus_event_message, 0, 0);
+}
+
+static void change_row_count(stepped_window& target, HWND window)
+{
+    auto* const table = child(window, WC_LISTVIEWW);
+    ASSERT_TRUE(is_signalled(target.engine.idle));
+    wait_until_shown(target);
+    LVITEMW item{};
+    item.state = LVIS_FOCUSED | LVIS_SELECTED;
+    item.stateMask = LVIS_FOCUSED | LVIS_SELECTED;
+    SendMessageW(table, LVM_SETITEMSTATE, 0, std::bit_cast<LPARAM>(&item));
+    wait_until_shown(target);
+    const int before = target.focus_events;
+    EXPECT_GT(before, 0);
+    step(target.engine);
+    wait_until_shown(target);
+    EXPECT_EQ(cells(table).size(), 4U);
+    EXPECT_EQ(target.focus_events, before);
+}
+
+static void change_row_count_with_focus(HDESK desktop)
+{
+    THROW_IF_WIN32_BOOL_FALSE(SetThreadDesktop(desktop));
+    stepped_window target{.engine = {.results = vector_of<collection_result>(
+                                         {snapshot_of({process(1, "a", 0), process(2, "b", 0), process(3, "c", 0)}),
+                                          snapshot_of({process(1, "a", 0), process(2, "b", 0), process(3, "c", 0),
+                                                       process(4, "d", 0)})})}};
+    const wil::unique_hwineventhook hook{
+        SetWinEventHook(EVENT_OBJECT_FOCUS, EVENT_OBJECT_FOCUS, wil::GetModuleInstanceHandle(), &report_focus_event,
+                        GetCurrentProcessId(), GetCurrentThreadId(), WINEVENT_INCONTEXT)};
+    ASSERT_TRUE(hook);
+    // The window gives the focus to its table.
+    SetFocus(target.window.handle());
+    run_with(target.window, [&target, desktop](HWND window) {
+        THROW_IF_WIN32_BOOL_FALSE(SetThreadDesktop(desktop));
+        change_row_count(target, window);
+    });
+}
+
+TEST(main_window, raises_no_focus_event_when_processes_join_or_leave)
+{
+    // Its own desktop, so that taking the focus does not disturb the user.
+    const wil::unique_hdesk desktop{CreateDesktopW(L"ProcessScopeTests", nullptr, nullptr, 0, GENERIC_ALL, nullptr)};
+    THROW_LAST_ERROR_IF_NULL(desktop.get());
+    std::jthread{[&desktop] { change_row_count_with_focus(desktop.get()); }}.join();
+}
+
+TEST(main_window, closes_after_an_engine_error)
+{
+    const auto capture = [] -> collection_result { THROW_WIN32(ERROR_ACCESS_DENIED); };
+    main_window window{{.capture = capture}, {}};
+    EXPECT_EQ(failure_text([&window] { window.run(SW_SHOWNOACTIVATE); }),
+              L"ProcessScope has to close because of an error.\n\nError code: 0x8007023e");
+}
+
+TEST(main_window, closes_with_a_wake_up_still_queued)
+{
+    stepped_engine engine{.results = vector_of<collection_result>({snapshot_of({})})};
+    main_window window{stepped_api(engine), {}};
+    ASSERT_TRUE(is_signalled(engine.idle));
+    SendMessageW(window.handle(), WM_CLOSE, 0, 0);
+    window.run(SW_SHOWNOACTIVATE);
+    EXPECT_EQ(window.handle(), nullptr);
+}
+
+TEST(main_window, closes_while_observations_keep_arriving)
+{
+    std::counting_semaphore<> captured{0};
+    std::chrono::steady_clock::time_point now;
+    const auto capture = [&captured] {
+        captured.release(1);
+        return snapshot_of({process(1, "a", 0)});
+    };
+    const auto wait = [&now](const std::stop_token& /*stop*/, std::chrono::steady_clock::time_point time) {
+        now = time;
+    };
+    main_window window{{.capture = capture, .clock = {.now = [&now] { return now; }, .wait = wait}}, {}};
+    run_with(window, [&captured](HWND /*handle*/) {
+        constexpr int enough = 1'000;
+        for ([[maybe_unused]] const int count : std::views::iota(0, enough))
+        {
+            ASSERT_TRUE(is_signalled(captured));
+        }
+    });
+}
+
+TEST(main_window, waits_for_a_running_capture_after_closing)
+{
+    std::counting_semaphore<> started{0};
+    std::counting_semaphore<> closing{0};
+    std::atomic<bool> has_returned = false;
+    const auto capture = [&started, &closing, &has_returned] {
+        started.release(1);
+        EXPECT_TRUE(is_signalled(closing));
+        has_returned = true;
+        return snapshot_of({});
+    };
+    main_window window{{.capture = capture}, [&closing](UINT message, WPARAM, LPARAM) -> std::optional<LRESULT> {
+                           if (message == WM_CLOSE)
+                           {
+                               closing.release(1);
+                           }
+                           return std::nullopt;
+                       }};
+    run_with(window, [&started](HWND /*window*/) { ASSERT_TRUE(is_signalled(started)); });
+    EXPECT_TRUE(has_returned);
+}
+
+// The message queue is full, so not even the worker's last message arrives.
+static void run_with_full_queue()
+{
+    std::counting_semaphore<> never{0};
+    const auto capture = [thread = GetCurrentThreadId()] -> collection_result {
+        while (PostThreadMessageW(thread, WM_NULL, 0, 0) != FALSE)
+        {
+        }
+        THROW_WIN32(ERROR_ACCESS_DENIED);
+    };
+    const main_window window{{.capture = capture}, {}};
+    std::ignore = is_signalled(never);
+}
+
+TEST(main_window, ends_the_program_when_the_last_wake_up_cannot_be_posted)
+{
+    EXPECT_DEATH(run_with_full_queue(), "");
 }
 
 static auto visible_window(DWORD thread) -> HWND

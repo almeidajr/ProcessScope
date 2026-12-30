@@ -1,6 +1,10 @@
 #pragma once
+#include "monitoring.h"
+#include "monitoring_view.h"
+#include "monitoring_worker.h"
 #include <exception>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <windows.h>
@@ -11,9 +15,9 @@ using message_handler = std::function<std::optional<LRESULT>(UINT message, WPARA
 class main_window
 {
   public:
-    // Creates the window hidden. The handler gets each message except WM_DESTROY.
+    // Creates the window hidden and starts monitoring. The handler, if any, gets each message except WM_DESTROY first.
     // Throws if the window cannot start.
-    explicit main_window(message_handler handler);
+    main_window(monitoring_api api, message_handler handler);
     main_window(const main_window&) = delete;
     main_window(main_window&&) = delete;
     auto operator=(const main_window&) -> main_window& = delete;
@@ -30,10 +34,23 @@ class main_window
   private:
     static auto CALLBACK procedure(HWND window, UINT message, WPARAM wparam, LPARAM lparam) noexcept -> LRESULT;
     auto try_handle(UINT message, WPARAM wparam, LPARAM lparam) noexcept -> std::optional<LRESULT>;
-    [[nodiscard]] auto handle_message(UINT message, WPARAM wparam, LPARAM lparam) const -> std::optional<LRESULT>;
+    auto handle_message(UINT message, WPARAM wparam, LPARAM lparam) -> std::optional<LRESULT>;
+    [[nodiscard]] auto handle_notification(LPARAM lparam) const -> std::optional<LRESULT>;
 
+    void create_controls();
+    void lay_out() const;
+    void start_monitoring();
+    void show_update();
+    void show_rows() const;
+
+    monitoring_api api;
     message_handler handler;
+    monitoring_view view;
     HWND window = nullptr;
+    HWND table = nullptr;
+    HWND status_line = nullptr;
+    // Exists from the end of WM_CREATE until WM_DESTROY.
+    std::unique_ptr<monitoring_worker> worker;
     std::exception_ptr failure;
 };
 

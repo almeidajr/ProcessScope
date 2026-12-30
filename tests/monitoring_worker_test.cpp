@@ -2,6 +2,7 @@
 #include "monitoring.h"
 #include "monitoring_worker.h"
 #include "scripted_monitoring.h"
+#include "stepped_engine.h"
 #include <gtest/gtest.h>
 #include <wil/resource.h>
 #include <wil/result_macros.h>
@@ -28,27 +29,9 @@ using namespace std::chrono_literals;
 
 static constexpr auto second = 1000ms;
 static constexpr auto too_short = 99ms;
-// Every wait in these tests ends after this, so a deadlock fails instead of hanging.
-static constexpr auto deadline = 10s;
-
-static auto is_signalled(std::counting_semaphore<>& signal) -> bool
-{
-    return signal.try_acquire_for(deadline);
-}
 
 namespace
 {
-// Runs the real engine one attempt at a time. A semaphore orders each access to the plain members.
-struct stepped_engine
-{
-    std::vector<collection_result> results;
-    std::size_t captures = 0;
-    std::chrono::steady_clock::time_point now = session_start;
-    // Signalled after each delivery.
-    std::counting_semaphore<> idle{0};
-    std::counting_semaphore<> due{0};
-};
-
 struct fake_window
 {
     std::atomic<bool> can_wake = true;
@@ -56,20 +39,6 @@ struct fake_window
     std::counting_semaphore<> woken{0};
 };
 } // namespace
-
-// Throws std::out_of_range after the last result.
-static auto stepped_api(stepped_engine& engine) -> monitoring_api
-{
-    const auto wait = [&engine](const std::stop_token& stop, std::chrono::steady_clock::time_point time) {
-        engine.idle.release(1);
-        const std::stop_callback wake{stop, [&engine] { engine.due.release(1); }};
-        EXPECT_TRUE(is_signalled(engine.due));
-        engine.now = time;
-    };
-    return {.capture = [&engine] { return engine.results.at(engine.captures++); },
-            .processor_count = [] { return 1U; },
-            .clock = {.now = [&engine] { return engine.now; }, .time_asleep = [] { return 0s; }, .wait = wait}};
-}
 
 static auto wake_function_of(fake_window& window) -> wake_function
 {
@@ -79,12 +48,6 @@ static auto wake_function_of(fake_window& window) -> wake_function
         window.woken.release(1);
         return was_woken;
     };
-}
-
-static void step(stepped_engine& engine)
-{
-    engine.due.release(1);
-    EXPECT_TRUE(is_signalled(engine.idle));
 }
 
 static auto number_in(const monitoring_update& update) -> std::optional<std::uint64_t>

@@ -9,13 +9,13 @@
 #include <cstdint>
 #include <format>
 #include <ranges>
-#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
-using namespace std::chrono_literals;
+static constexpr std::chrono::seconds move_interval{5};
+static constexpr std::chrono::seconds skipped_display_time{5};
 
 static auto make_row(observed_process process) -> table_row
 {
@@ -37,7 +37,7 @@ static void end_row(table_row& row)
 // For processes with the same PID.
 static auto is_same_process(const process_row& before, const process_row& now) -> bool
 {
-    return before.creation_time && now.creation_time ? before.creation_time == now.creation_time
+    return before.creation_time.has_value() && now.creation_time.has_value() ? before.creation_time == now.creation_time
                                                      : before.info.executable == now.info.executable;
 }
 
@@ -48,7 +48,7 @@ static auto compare_names(std::string_view left, std::string_view right) -> std:
         return static_cast<unsigned char>(is_upper ? character - 'A' + 'a' : character);
     };
     return std::lexicographical_compare_three_way(left.begin(), left.end(), right.begin(), right.end(),
-                                                  [&fold](char a, char b) { return fold(a) <=> fold(b); });
+                                                  [&fold](char one, char other) { return fold(one) <=> fold(other); });
 }
 
 static auto has_cpu_usage(const table_row& row) -> bool
@@ -71,9 +71,7 @@ static auto is_before(const table_row& left, const table_row& right) -> bool
     return names == std::strong_ordering::equal ? before.pid < after.pid : names < 0;
 }
 
-monitoring_view::monitoring_view(const std::chrono::time_zone& local_zone) : zone{&local_zone}
-{
-}
+monitoring_view::monitoring_view(const std::chrono::time_zone& local_zone) : zone{&local_zone} {}
 
 void monitoring_view::observe(monitoring_observation observation, std::chrono::steady_clock::time_point now)
 {
@@ -83,13 +81,13 @@ void monitoring_view::observe(monitoring_observation observation, std::chrono::s
         return;
     }
     auto& processes = observation.outcome->processes;
-    const bool can_sort = std::ranges::any_of(processes, [](const auto& process) { return process.cpu_usage.has_value(); });
+    const bool can_sort =
+        std::ranges::any_of(processes, [](const auto& process) { return process.cpu_usage.has_value(); }, {});
     last_snapshot = {.process_count = processes.size(),
                      .completed_at = observation.completed_at,
                      .is_awaiting_cpu_usage = !can_sort && !observation.outcome->cause};
     update_values(std::move(processes));
-    const bool is_first_sort = can_sort && !was_sorted;
-    if (!last_move || is_first_sort || now - *last_move >= 5s)
+    if (const bool is_first_sort = can_sort && !was_sorted; !last_move || is_first_sort || now - *last_move >= move_interval)
     {
         move_rows(now);
     }
@@ -101,7 +99,7 @@ void monitoring_view::count_skipped(std::uint64_t number, std::chrono::steady_cl
     {
         skipped = {.count = number - last_number - 1, .noticed_at = now};
     }
-    else if (skipped && now - skipped->noticed_at >= 5s)
+    else if (skipped && now - skipped->noticed_at >= skipped_display_time)
     {
         skipped.reset();
     }
@@ -147,15 +145,15 @@ void monitoring_view::move_rows(std::chrono::steady_clock::time_point now)
         shown.push_back(make_row(std::move(process)));
     }
     waiting.clear();
-    if (std::ranges::any_of(shown, &has_cpu_usage))
+    if (std::ranges::any_of(shown, &has_cpu_usage, {}))
     {
-        std::ranges::stable_sort(shown, &is_before);
+        std::ranges::stable_sort(shown, &is_before, {});
         was_sorted = true;
     }
     last_move = now;
 }
 
-auto monitoring_view::rows() const -> std::span<const table_row>
+auto monitoring_view::rows() const -> const std::vector<table_row>&
 {
     return shown;
 }

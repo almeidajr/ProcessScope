@@ -7,7 +7,6 @@
 #include <cstdint>
 #include <map>
 #include <optional>
-#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -54,7 +53,7 @@ class monitoring_view
 
     void observe(monitoring_observation observation, std::chrono::steady_clock::time_point now);
 
-    [[nodiscard]] auto rows() const -> std::span<const table_row>;
+    [[nodiscard]] auto rows() const -> const std::vector<table_row>&;
     [[nodiscard]] auto status_text() const -> std::string;
 
   private:

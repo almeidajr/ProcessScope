@@ -31,7 +31,7 @@ target_link_libraries(ProcessScope PRIVATE snapshot)
 add_executable(ProcessScopeGui WIN32 src/gui_main.cpp src/ProcessScope.manifest)
 target_link_libraries(ProcessScopeGui PRIVATE snapshot)
 # QueryInterruptTime is not in kernel32.lib.
-target_link_libraries(snapshot PRIVATE mincore)
+target_link_libraries(snapshot PRIVATE mincore comctl32)
 enable_testing()
 add_subdirectory(tests)
 

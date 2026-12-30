@@ -1,20 +1,54 @@
 #include "main_window.h"
+#include "monitoring.h"
+#include "monitoring_view.h"
+#include "monitoring_worker.h"
+
+// CommCtrl.h does not include what it needs.
+#include <Windows.h>
+
+#include <CommCtrl.h>
+#include <algorithm>
+#include <array>
 #include <bit>
+#include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <exception>
 #include <format>
+#include <memory>
 #include <optional>
+#include <ranges>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <utility>
+#include <vector>
 #include <wil/result_macros.h>
 #include <wil/win32_helpers.h>
-#include <windows.h>
 
 static constexpr auto class_name = L"ProcessScope";
+// Posted without data when the worker has an update.
+static constexpr UINT update_ready = WM_APP;
 
-main_window::main_window(message_handler handler) : handler{std::move(handler)}
+// Invalid text becomes replacement characters.
+static auto to_utf16(std::string_view text) -> std::wstring
+{
+    if (text.empty())
+    {
+        return {};
+    }
+    // No character needs more units in UTF-16 than in UTF-8.
+    std::wstring result(text.size(), L'\0');
+    const int size = MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), result.data(),
+                                         static_cast<int>(result.size()));
+    THROW_LAST_ERROR_IF(size == 0);
+    result.resize(static_cast<std::size_t>(size), L'\0');
+    return result;
+}
+
+main_window::main_window(monitoring_api api, message_handler handler)
+    : api{std::move(api)}, handler{std::move(handler)}, view{*std::chrono::current_zone()}
 {
     auto* const instance = wil::GetModuleInstanceHandle();
     WNDCLASSEXW window_class{};
@@ -25,8 +59,8 @@ main_window::main_window(message_handler handler) : handler{std::move(handler)}
     window_class.hbrBackground = GetSysColorBrush(COLOR_WINDOW);
     window_class.lpszClassName = class_name;
     THROW_LAST_ERROR_IF(RegisterClassExW(&window_class) == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS);
-    if (CreateWindowExW(0, class_name, L"ProcessScope", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT,
-                        CW_USEDEFAULT, CW_USEDEFAULT, nullptr, nullptr, instance, this) == nullptr)
+    if (CreateWindowExW(0, class_name, L"ProcessScope", WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT,
+                        CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, nullptr, nullptr, instance, this) == nullptr)
     {
         const auto error = GetLastError();
         // The quit message from WM_DESTROY would close the caller's message box at once.
@@ -109,14 +143,157 @@ catch (...)
     return std::nullopt;
 }
 
-auto main_window::handle_message(UINT message, WPARAM wparam, LPARAM lparam) const -> std::optional<LRESULT>
+auto main_window::handle_message(UINT message, WPARAM wparam, LPARAM lparam) -> std::optional<LRESULT>
 {
     if (message == WM_DESTROY)
     {
+        // Waits for a running capture.
+        worker = nullptr;
         PostQuitMessage(EXIT_SUCCESS);
         return 0;
     }
-    return handler ? handler(message, wparam, lparam) : std::nullopt;
+    if (const auto result = handler ? handler(message, wparam, lparam) : std::nullopt)
+    {
+        return result;
+    }
+    switch (message)
+    {
+    case WM_CREATE:
+        create_controls();
+        start_monitoring();
+        return 0;
+    case WM_SIZE:
+        if (wparam != SIZE_MINIMIZED)
+        {
+            lay_out();
+        }
+        return 0;
+    case WM_SETFOCUS:
+        SetFocus(table);
+        return 0;
+    case WM_NOTIFY:
+        return handle_notification(lparam);
+    case update_ready:
+        show_update();
+        return 0;
+    default:
+        return std::nullopt;
+    }
+}
+
+static void fill_cell(const std::vector<table_row>& rows, LVITEMW& item)
+{
+    const auto row = static_cast<std::size_t>(item.iItem);
+    // While rows are being removed, the list can still ask for one of them.
+    if ((item.mask & LVIF_TEXT) == 0 || row >= rows.size())
+    {
+        return;
+    }
+    auto text = to_utf16(rows.at(row).cells.at(static_cast<std::size_t>(item.iSubItem)));
+    text.resize(std::min(text.size(), static_cast<std::size_t>(item.cchTextMax) - 1), L'\0');
+    std::ranges::copy_n(text.c_str(), std::ssize(text) + 1, item.pszText);
+}
+
+auto main_window::handle_notification(LPARAM lparam) const -> std::optional<LRESULT>
+{
+    const auto& header = *std::bit_cast<const NMHDR*>(lparam);
+    if (header.hwndFrom == table && header.code == LVN_GETDISPINFOW)
+    {
+        fill_cell(view.rows(), std::bit_cast<NMLVDISPINFOW*>(lparam)->item);
+        return 0;
+    }
+    return std::nullopt;
+}
+
+static auto create_control(HWND parent, const wchar_t* type, DWORD style) -> HWND
+{
+    return THROW_LAST_ERROR_IF_NULL(CreateWindowExW(0, type, nullptr, WS_CHILD | WS_VISIBLE | style, 0, 0, 0, 0, parent,
+                                                    nullptr, wil::GetModuleInstanceHandle(), nullptr));
+}
+
+void main_window::create_controls()
+{
+    constexpr INITCOMMONCONTROLSEX classes{.dwSize = sizeof(classes), .dwICC = ICC_LISTVIEW_CLASSES | ICC_BAR_CLASSES};
+    THROW_IF_WIN32_BOOL_FALSE(InitCommonControlsEx(&classes));
+    table = create_control(window, WC_LISTVIEWW,
+                           WS_TABSTOP | LVS_REPORT | LVS_OWNERDATA | LVS_SHOWSELALWAYS | LVS_SINGLESEL);
+    SendMessageW(table, LVM_SETEXTENDEDLISTVIEWSTYLE, 0, LVS_EX_DOUBLEBUFFER | LVS_EX_FULLROWSELECT);
+    status_line = create_control(window, STATUSCLASSNAMEW, SBARS_SIZEGRIP);
+    SetWindowTextW(status_line, to_utf16(view.status_text()).c_str());
+
+    static constexpr std::array<int, table_headings.size()> widths{360, 80, 80, 140, 140};
+    for (std::size_t index = 0; index < table_headings.size(); ++index)
+    {
+        const auto& heading = table_headings.at(index);
+        auto text = to_utf16(heading.text);
+        LVCOLUMNW column{};
+        column.mask = LVCF_FMT | LVCF_WIDTH | LVCF_TEXT;
+        column.fmt = heading.is_right_aligned ? LVCFMT_RIGHT : LVCFMT_LEFT;
+        column.cx = widths.at(index);
+        column.pszText = text.data();
+        THROW_LAST_ERROR_IF(SendMessageW(table, LVM_INSERTCOLUMNW, index, std::bit_cast<LPARAM>(&column)) == -1);
+    }
+}
+
+void main_window::lay_out() const
+{
+    // The status line places itself.
+    SendMessageW(status_line, WM_SIZE, 0, 0);
+    RECT status_area{};
+    THROW_IF_WIN32_BOOL_FALSE(GetWindowRect(status_line, &status_area));
+    RECT area{};
+    THROW_IF_WIN32_BOOL_FALSE(GetClientRect(window, &area));
+    const auto height = area.bottom - (status_area.bottom - status_area.top);
+    THROW_IF_WIN32_BOOL_FALSE(SetWindowPos(table, nullptr, 0, 0, area.right, height, SWP_NOZORDER | SWP_NOACTIVATE));
+}
+
+void main_window::start_monitoring()
+{
+    const auto wake = [target = window](wake_attempt attempt) {
+        const bool was_posted = PostMessageW(target, update_ready, 0, 0) != FALSE;
+        // Otherwise the window would never learn that monitoring has stopped.
+        FAIL_FAST_IF(!was_posted && attempt == wake_attempt::last);
+        return was_posted;
+    };
+    constexpr std::chrono::seconds interval{1};
+    worker = std::make_unique<monitoring_worker>(wake, api);
+    worker->start(interval);
+}
+
+void main_window::show_update()
+{
+    auto update = worker->take();
+    if (update.observation)
+    {
+        view.observe(std::move(*update.observation), std::chrono::steady_clock::now());
+        show_rows();
+        SetWindowTextW(status_line, to_utf16(view.status_text()).c_str());
+    }
+    if (update.failure)
+    {
+        THROW_WIN32(ERROR_UNHANDLED_EXCEPTION);
+    }
+}
+
+void main_window::show_rows() const
+{
+    const auto count = view.rows().size();
+    const auto shown = static_cast<std::size_t>(SendMessageW(table, LVM_GETITEMCOUNT, 0, 0));
+    // LVM_SETITEMCOUNT would raise a focus event. Only one of the loops has work to do.
+    for (const auto row : std::views::iota(count, std::max(count, shown)) | std::views::reverse)
+    {
+        SendMessageW(table, LVM_DELETEITEM, row, 0);
+    }
+    for (const auto row : std::views::iota(std::min(count, shown), count))
+    {
+        LVITEMW item{};
+        item.iItem = static_cast<int>(row);
+        THROW_LAST_ERROR_IF(SendMessageW(table, LVM_INSERTITEMW, 0, std::bit_cast<LPARAM>(&item)) == -1);
+    }
+    if (count > 0)
+    {
+        SendMessageW(table, LVM_REDRAWITEMS, 0, static_cast<LPARAM>(count - 1));
+    }
 }
 
 static auto error_code(const std::exception_ptr& failure) -> HRESULT
