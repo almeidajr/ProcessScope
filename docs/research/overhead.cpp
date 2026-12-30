@@ -644,8 +644,43 @@ auto summarize(std::span<const memory_sample> samples) -> memory_part
     return medians;
 }
 
+auto count_heap_blocks(DWORD pid) -> std::size_t
+{
+    const wil::unique_tool_help_snapshot heaps{CreateToolhelp32Snapshot(TH32CS_SNAPHEAPLIST, pid)};
+    require(!!heaps, "CreateToolhelp32Snapshot for the heaps");
+    std::size_t blocks = 0;
+    HEAPLIST32 heap{.dwSize = sizeof(HEAPLIST32)};
+    for (auto has_heap = Heap32ListFirst(heaps.get(), &heap); has_heap != FALSE;
+         has_heap = Heap32ListNext(heaps.get(), &heap))
+    {
+        HEAPENTRY32 block{.dwSize = sizeof(HEAPENTRY32)};
+        for (auto has_block = Heap32First(&block, pid, heap.th32HeapID); has_block != FALSE;
+             has_block = Heap32Next(&block))
+        {
+            blocks += block.dwFlags == LF32_FREE ? 0 : 1;
+        }
+    }
+    require(blocks > 0, "Counting the heap blocks");
+    return blocks;
+}
+
+// A capture in progress adds blocks for a moment, so one count is not enough.
+auto median_heap_blocks(DWORD pid) -> std::size_t
+{
+    std::array<std::size_t, 5> counts{};
+    std::ranges::generate(counts, [pid] { return count_heap_blocks(pid); });
+    std::ranges::sort(counts);
+    return counts[counts.size() / 2];
+}
+
+struct heap_growth
+{
+    std::size_t blocks_before;
+    std::size_t blocks_after;
+};
+
 auto report_memory(std::span<const memory_sample> samples, const memory_part& first, const memory_part& last,
-                   int captures_per_second) -> bool
+                   const heap_growth& heap, int captures_per_second) -> bool
 {
     std::vector<double> bytes;
     std::vector<double> handles;
@@ -668,10 +703,11 @@ auto report_memory(std::span<const memory_sample> samples, const memory_part& fi
     const auto growth = std::max(last.private_bytes - first.private_bytes, bytes.back() - bytes.front());
     bool has_passed = check(growth <= 5 * kibibyte * kibibyte,
                             std::format("Private Bytes grew by at most 5 MiB ({:.1f} KiB)", growth / kibibyte));
-    // The heap hands out at least 16 bytes, so a leak in every capture has at least this slope. In a short run, freed
-    // memory that the heap keeps for a while can look like one, so the slope must also stand out from the noise.
-    has_passed = check(bytes_per_capture < 16 || bytes_per_capture < 3 * error_per_capture,
-                       "no upward trend in Private Bytes") &&
+    // The slope has no limit, because Private Bytes include free memory that the heap keeps.
+    constexpr std::size_t block_limit = 500;
+    has_passed = check(heap.blocks_after <= heap.blocks_before + block_limit,
+                       std::format("at most {} more heap blocks are in use ({} before, {} after)", block_limit,
+                                   heap.blocks_before, heap.blocks_after)) &&
                  has_passed;
     has_passed = check(last.handles <= first.handles, "no accumulating handles") && has_passed;
     return check(last.gdi_objects <= first.gdi_objects && last.user_objects <= first.user_objects,
@@ -691,6 +727,7 @@ auto check_sustained(std::chrono::seconds warmup, std::chrono::seconds duration)
     summaries.reserve(parts);
     population processes;
     std::size_t process_count = 0;
+    heap_growth heap{};
     std::stop_source stop;
     auto next = steady::now() + warmup;
 
@@ -698,9 +735,14 @@ auto check_sustained(std::chrono::seconds warmup, std::chrono::seconds duration)
     std::println("{}", memory_headings);
     monitoring_api api;
     // Before a capture, the engine holds only its baseline.
-    api.capture = [&samples, &taken, &summaries, &processes, &process_count, &stop, &next, part_size] {
+    api.capture = [&samples, &taken, &summaries, &heap, &processes, &process_count, &stop, &next, part_size] {
         if (steady::now() >= next && taken < samples.size())
         {
+            if (taken == 0)
+            {
+                heap.blocks_before = median_heap_blocks(GetCurrentProcessId());
+                next = steady::now();
+            }
             samples[taken] = read_memory(GetCurrentProcess(), process_count);
             ++taken;
             next += 1s;
@@ -710,6 +752,7 @@ auto check_sustained(std::chrono::seconds warmup, std::chrono::seconds duration)
             }
             if (taken == samples.size())
             {
+                heap.blocks_after = median_heap_blocks(GetCurrentProcessId());
                 stop.request_stop();
             }
         }
@@ -726,7 +769,7 @@ auto check_sustained(std::chrono::seconds warmup, std::chrono::seconds duration)
         return false;
     }
     const bool is_native = processes.report();
-    return report_memory(samples, summaries.front(), summaries.back(), 10) && is_native;
+    return report_memory(samples, summaries.front(), summaries.back(), heap, 10) && is_native;
 }
 
 struct gui_program
@@ -911,7 +954,9 @@ auto check_gui_sustained(std::chrono::seconds warmup, std::chrono::seconds durat
     std::println("{}", memory_headings);
     std::vector<memory_sample> samples;
     std::vector<memory_part> summaries;
-    for (auto next = steady::now() + warmup; samples.size() < expected; next += 1s)
+    std::this_thread::sleep_for(warmup);
+    heap_growth heap{.blocks_before = median_heap_blocks(gui.program.pid), .blocks_after = 0};
+    for (auto next = steady::now(); samples.size() < expected; next += 1s)
     {
         // At a fixed time, every sample could fall into a capture, which needs more memory.
         std::this_thread::sleep_until(next + random_time(500ms));
@@ -922,6 +967,7 @@ auto check_gui_sustained(std::chrono::seconds warmup, std::chrono::seconds durat
             summaries.push_back(summarize(std::span{samples}.last(part_size)));
         }
     }
+    heap.blocks_after = median_heap_blocks(gui.program.pid);
     const auto memory = read_memory_counters(process);
     constexpr auto mebibyte = 1024.0 * 1024;
     std::println("  total memory at the end: Private Bytes {:.1f} MiB (peak {:.1f}), Working Set {:.1f} MiB (peak "
@@ -931,7 +977,7 @@ auto check_gui_sustained(std::chrono::seconds warmup, std::chrono::seconds durat
                  static_cast<double>(memory.WorkingSetSize) / mebibyte,
                  static_cast<double>(memory.PeakWorkingSetSize) / mebibyte);
     const bool is_shown = check_window(gui.window);
-    return report_memory(samples, summaries.front(), summaries.back(), 2) && is_shown;
+    return report_memory(samples, summaries.front(), summaries.back(), heap, 2) && is_shown;
 }
 
 auto check_gui_closing(int repetitions) -> bool

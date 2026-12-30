@@ -1,10 +1,10 @@
 # Final GUI checks
 
-These checks decide whether the [native window](https://github.com/almeidajr/ProcessScope/issues/109) can replace the console. [Issue 128](https://github.com/almeidajr/ProcessScope/issues/128) lists them. An agent ran them with real mouse and keyboard input on a Release build and compared screenshots. The maintainer still has to accept the result.
+These checks decide whether the [native window](https://github.com/almeidajr/ProcessScope/issues/109) can replace the console. [Issue 128](https://github.com/almeidajr/ProcessScope/issues/128) lists them. An agent ran them with real mouse and keyboard input on a Release build and compared screenshots. The maintainer accepted the results, including what was not tested.
 
 ## Results at 5328c4e
 
-**Every check passed except one: the long run failed its limit for an upward trend in Private Bytes, twice.** A count of the heap blocks in use found [no leak](#long-run), but the limit still stands as written. The maintainer decides whether to accept this before the console is deleted.
+**Every check passed except one: the long run failed its limit for an upward trend in Private Bytes, twice.** A count of the heap blocks in use found [no leak](#long-run). The maintainer accepted the result, and the check now [counts blocks](overhead.md#method) instead of limiting the slope.
 
 Windows x64 26H2 build 26300.10253, Ryzen 7 7800X3D, 16 logical processors, Release, standard user, one 1920 × 1080 display.
 
