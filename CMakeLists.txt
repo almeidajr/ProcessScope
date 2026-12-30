@@ -20,6 +20,7 @@ add_library(snapshot STATIC
     src/clock.cpp
     src/monitoring.cpp
     src/monitoring_worker.cpp
+    src/monitoring_view.cpp
     src/diagnostics.cpp
     src/arguments.cpp
     src/ctrl_c.cpp
