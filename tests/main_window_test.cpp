@@ -71,10 +71,19 @@ static auto quiet_api() -> monitoring_api
     return {.capture = [] { return snapshot_of({}); }};
 }
 
+// Real mouse input goes to whatever lies below, so that only simulated input reaches the window.
+static void ignore_real_mouse(HWND window)
+{
+    constexpr BYTE opaque = 255;
+    SetWindowLongPtrW(window, GWL_EXSTYLE, WS_EX_LAYERED | WS_EX_TRANSPARENT);
+    THROW_IF_WIN32_BOOL_FALSE(SetLayeredWindowAttributes(window, 0, opaque, LWA_ALPHA));
+}
+
 // Runs the window on this thread, as the program does, while the action uses it from another one. Then closes it.
 static void run_with(main_window& window, const auto& action)
 {
     auto* const handle = window.handle();
+    ignore_real_mouse(handle);
     const std::jthread user{[handle, &action] {
         const auto close = wil::scope_exit([handle] { PostMessageW(handle, WM_CLOSE, 0, 0); });
         try
@@ -101,7 +110,8 @@ static void print_desktop(HWND window)
                  GetSystemMetrics(SM_CMONITORS));
 }
 
-static auto center_pixel(HWND window) -> COLORREF
+// The points are relative to the window.
+static auto pixels_of(HWND window, const std::vector<POINT>& points) -> std::vector<COLORREF>
 {
     RECT area{};
     THROW_IF_WIN32_BOOL_FALSE(GetWindowRect(window, &area));
@@ -112,7 +122,21 @@ static auto center_pixel(HWND window) -> COLORREF
     const wil::unique_hbitmap bitmap{CreateCompatibleBitmap(screen.get(), width, height)};
     const auto selected = wil::SelectObject(memory.get(), bitmap.get());
     THROW_IF_WIN32_BOOL_FALSE(PrintWindow(window, memory.get(), 0));
-    return GetPixel(memory.get(), width / 2, height / 2);
+    std::vector<COLORREF> colors;
+    colors.reserve(points.size());
+    for (const auto& [x, y] : points)
+    {
+        colors.push_back(GetPixel(memory.get(), x, y));
+    }
+    return colors;
+}
+
+static auto center_pixel(HWND window) -> COLORREF
+{
+    RECT area{};
+    THROW_IF_WIN32_BOOL_FALSE(GetWindowRect(window, &area));
+    return pixels_of(window, vector_of<POINT>({{.x = (area.right - area.left) / 2, .y = (area.bottom - area.top) / 2}}))
+        .front();
 }
 
 TEST(main_window, paints_when_shown_without_activation)
@@ -587,7 +611,8 @@ static void use_table_and_status_line(stepped_window& target, HWND window)
     step(target.engine);
     wait_until_shown(target);
     EXPECT_EQ(cells(table), vector_of({row_of({L"caf\u{e9}.exe", L"3", L"25.0%", L"1.0", L"2.0"}),
-                                       row_of({L"idle.exe", L"1", L"0.0%", L"1.0", L"2.0"})}));
+                                       row_of({L"idle.exe", L"1", L"0.0%", L"1.0", L"2.0"}),
+                                       row_of({L"gone.exe (ended)", L"2", L"", L"", L""})}));
     EXPECT_TRUE(text_of(child(window, STATUSCLASSNAMEW)).starts_with(L"Processes: 2  \u{2022}  Updated: "));
 }
 
@@ -653,10 +678,115 @@ static auto position_after_move(int row) -> std::pair<int, int>
 TEST(main_window, keeps_the_selection_and_focus_on_their_process)
 {
     EXPECT_EQ(position_after_move(0), (std::pair{1, 1}));
-    // This row number no longer exists after the move.
     EXPECT_EQ(position_after_move(2), (std::pair{0, 0}));
-    // The selected process has left the table.
-    EXPECT_EQ(position_after_move(1), (std::pair{-1, 1}));
+    // The selected process has ended.
+    EXPECT_EQ(position_after_move(1), (std::pair{2, 2}));
+}
+
+static void wait_until_row_leaves(stepped_window& target, HWND window)
+{
+    auto* const table = child(window, WC_LISTVIEWW);
+    ASSERT_TRUE(is_signalled(target.engine.idle));
+    wait_until_shown(target);
+    select(table, 2);
+    constexpr DWORD poll_milliseconds = 25;
+    for ([[maybe_unused]] const auto next : std::views::iota(std::size_t{1}, target.engine.results.size()))
+    {
+        if (cells(table).size() == 2)
+        {
+            break;
+        }
+        step(target.engine);
+        PostMessageW(table, WM_KEYDOWN, VK_F5, 0);
+        wait_until_shown(target);
+        Sleep(poll_milliseconds);
+    }
+    EXPECT_EQ(cells(table).size(), 2U);
+    // The arrow keys continue from the last row.
+    EXPECT_EQ(position(table), (std::pair{-1, 1}));
+}
+
+TEST(main_window, clears_the_selection_when_an_ended_row_leaves)
+{
+    // The row stays for three seconds.
+    constexpr std::size_t enough = 400;
+    clear_key_state();
+    std::vector<collection_result> results;
+    results.assign(enough, snapshot_of({process(1, "a", 0), process(2, "b", 0)}));
+    results.front() = snapshot_of({process(1, "a", 0), process(2, "b", 0), process(3, "c", 0)});
+    stepped_window target{.engine = {.results = std::move(results)}};
+    run_with(target.window, [&target](HWND window) { wait_until_row_leaves(target, window); });
+}
+
+static auto row_area(HWND table, int row) -> RECT
+{
+    RECT area{};
+    area.left = LVIR_BOUNDS;
+    SendMessageW(table, LVM_GETITEMRECT, static_cast<WPARAM>(row), std::bit_cast<LPARAM>(&area));
+    return area;
+}
+
+// A pixel right of the name.
+static auto background_of(HWND table, int row) -> COLORREF
+{
+    constexpr LONG margin = 8;
+    const auto area = row_area(table, row);
+    const auto name_width = static_cast<LONG>(SendMessageW(table, LVM_GETCOLUMNWIDTH, 0, 0));
+    return pixels_of(table,
+                     vector_of<POINT>({{.x = area.left + name_width - margin, .y = (area.top + area.bottom) / 2}}))
+        .front();
+}
+
+// The red part of the darkest pixel in the name. Smoothing makes the edges of the text lighter.
+static auto darkest_red_of(HWND table, int row) -> int
+{
+    constexpr LONG border = 3;
+    constexpr LONG text_width = 60;
+    const auto area = row_area(table, row);
+    std::vector<POINT> points;
+    for (const auto across : std::views::iota(area.left + border, area.left + text_width))
+    {
+        for (const auto down : std::views::iota(area.top + border, area.bottom - border))
+        {
+            points.push_back({.x = across, .y = down});
+        }
+    }
+    const auto red_of = [](COLORREF color) { return int{GetRValue(color)}; };
+    return red_of(std::ranges::min(pixels_of(table, points), {}, red_of));
+}
+
+static auto selected_background(HWND table, int row) -> COLORREF
+{
+    select(table, row);
+    return background_of(table, row);
+}
+
+static void compare_row_colors(stepped_window& target, HWND window)
+{
+    constexpr COLORREF green = RGB(0xDD, 0xF4, 0xDD);
+    constexpr COLORREF red = RGB(0xFA, 0xE2, 0xE2);
+    auto* const table = child(window, WC_LISTVIEWW);
+    ASSERT_TRUE(is_signalled(target.engine.idle));
+    wait_until_shown(target);
+    step(target.engine);
+    wait_until_shown(target);
+    const auto backgrounds = {background_of(table, 0), background_of(table, 1), background_of(table, 2)};
+    EXPECT_EQ(vector_of(backgrounds), vector_of({GetSysColor(COLOR_WINDOW), red, green}));
+    constexpr int grey = 0x5F;
+    EXPECT_LT(darkest_red_of(table, 0), grey);
+    EXPECT_GE(darkest_red_of(table, 1), grey);
+    const auto selection = selected_background(table, 0);
+    const auto marked_selections = {selected_background(table, 2), selected_background(table, 1)};
+    EXPECT_EQ(vector_of(marked_selections), vector_of({selection, selection}));
+    EXPECT_GE(darkest_red_of(table, 1), grey);
+}
+
+TEST(main_window, colors_new_and_ended_rows_unless_they_are_selected)
+{
+    stepped_window target{
+        .engine = {.results = vector_of<collection_result>({snapshot_of({process(1, "a", 0), process(2, "b", 0)}),
+                                                            snapshot_of({process(1, "a", 0), process(3, "c", 0)})})}};
+    run_with(target.window, [&target](HWND window) { compare_row_colors(target, window); });
 }
 
 static void type_name(HWND table)
@@ -778,12 +908,11 @@ TEST(main_window, sorts_by_a_clicked_header_and_names_the_table_after_it)
     run_with(target.window, [&target](HWND window) { sort_by_header(target, window); });
 }
 
-// Real mouse input goes to whatever lies below, so that only simulated input reaches the window.
-static void ignore_real_mouse(HWND window)
+// The PIDs, and whether the status line counts one more process.
+static auto shown_and_waiting(HWND window) -> std::pair<std::vector<std::wstring>, bool>
 {
-    constexpr BYTE opaque = 255;
-    SetWindowLongPtrW(window, GWL_EXSTYLE, WS_EX_LAYERED | WS_EX_TRANSPARENT);
-    THROW_IF_WIN32_BOOL_FALSE(SetLayeredWindowAttributes(window, 0, opaque, LWA_ALPHA));
+    return {pids(child(window, WC_LISTVIEWW)),
+            text_of(child(window, STATUSCLASSNAMEW)).contains(L"New processes waiting: 1")};
 }
 
 static void hold_and_update_order(stepped_window& target, HWND window)
@@ -800,10 +929,10 @@ static void hold_and_update_order(stepped_window& target, HWND window)
     EXPECT_TRUE(is_order_held(window));
     step(target.engine);
     wait_until_shown(target);
-    EXPECT_EQ(pids(table), vector_of<std::wstring>({L"1", L"2"}));
+    EXPECT_EQ(shown_and_waiting(window), (std::pair{vector_of<std::wstring>({L"1", L"2"}), true}));
     PostMessageW(table, WM_KEYDOWN, VK_F5, 0);
     wait_until_shown(target);
-    EXPECT_EQ(pids(table), vector_of<std::wstring>({L"2", L"1", L"3"}));
+    EXPECT_EQ(shown_and_waiting(window), (std::pair{vector_of<std::wstring>({L"2", L"1", L"3"}), false}));
     EXPECT_EQ(target.engine.captures, 2U);
 }
 
@@ -816,7 +945,6 @@ TEST(main_window, holds_the_rows_while_the_table_is_in_use_until_f5)
         .engine = {.results = vector_of<collection_result>(
                        {snapshot_of({process(1, "a", 0), process(2, "b", 0)}),
                         snapshot_of({process(1, "a", 0), process(2, "b", quarter), process(3, "c", 0)})})}};
-    ignore_real_mouse(target.window.handle());
     run_with(target.window, [&target](HWND window) { hold_and_update_order(target, window); });
 }
 
@@ -828,7 +956,6 @@ TEST(main_window, counts_keys_and_scrolling_as_use_of_the_table)
     for (const auto& [message, value] : inputs)
     {
         stepped_window target{.engine = {.results = vector_of<collection_result>({snapshot_of({})})}};
-        ignore_real_mouse(target.window.handle());
         run_with(target.window, [&target, message, value](HWND window) {
             ASSERT_TRUE(is_signalled(target.engine.idle));
             wait_until_shown(target);

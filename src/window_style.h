@@ -1,6 +1,7 @@
 #pragma once
 #include "monitoring_view.h"
 #include <array>
+#include <cstdint>
 #include <string_view>
 
 // 100% display scaling.
@@ -20,7 +21,7 @@ struct font_style
     int size = 0;
 };
 
-// Sizes in pixels.
+// Sizes in pixels, and colors as 0xRRGGBB.
 struct window_style
 {
     font_style text;
@@ -30,6 +31,9 @@ struct window_style
     std::array<int, table_headings.size()> column_widths{};
     int window_width = 0;
     int window_height = 0;
+    std::uint32_t arrived_background = 0;
+    std::uint32_t ended_background = 0;
+    std::uint32_t ended_text = 0;
 };
 
 auto choose_style(const style_settings& settings) -> window_style;

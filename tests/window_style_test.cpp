@@ -16,6 +16,14 @@ TEST(window_style, uses_the_chosen_fonts_and_sizes_at_100_percent)
     EXPECT_EQ(style.window_height, 760);
 }
 
+TEST(window_style, uses_the_chosen_light_colors)
+{
+    const auto style = choose_style({});
+    EXPECT_EQ(style.arrived_background, 0xDDF4DDU);
+    EXPECT_EQ(style.ended_background, 0xFAE2E2U);
+    EXPECT_EQ(style.ended_text, 0x5F5F5FU);
+}
+
 TEST(window_style, grows_everything_with_the_display_scale)
 {
     const auto style = choose_style({.display_dpi = 144});

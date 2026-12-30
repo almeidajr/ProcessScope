@@ -19,22 +19,45 @@
 static constexpr std::chrono::seconds move_interval{5};
 static constexpr std::chrono::seconds skipped_display_time{5};
 static constexpr std::chrono::seconds hold_time{3};
+static constexpr std::chrono::seconds mark_time{3};
 
-static auto make_row(observed_process process) -> table_row
+static auto mark_text(process_mark mark) -> std::string_view
 {
-    const auto& [info, memory, creation_time, user_time, kernel_time] = process.row;
+    switch (mark)
+    {
+    case process_mark::none:
+        return "";
+    case process_mark::arrived:
+        return " (new)";
+    case process_mark::unknown_continuity:
+        return " (may have restarted)";
+    case process_mark::ended:
+        return " (ended)";
+    }
+    std::unreachable();
+}
+
+static void write_cells(table_row& row)
+{
+    const auto& [info, memory, creation_time, user_time, kernel_time] = row.process.row;
     const auto working_set = memory.transform([](const auto& sizes) { return sizes.working_set; });
     const auto private_bytes = memory.transform([](const auto& sizes) { return sizes.private_bytes; });
     // In the order of table_column.
-    std::array cells{escaped_name(info.executable), std::to_string(info.pid), cpu_usage_text(process.cpu_usage),
-                     memory_text(working_set), memory_text(private_bytes)};
-    return {.process = std::move(process), .cells = std::move(cells)};
+    row.cells = {escaped_name(info.executable).append(mark_text(row.mark)), std::to_string(info.pid),
+                 cpu_usage_text(row.process.cpu_usage), memory_text(working_set), memory_text(private_bytes)};
+    if (row.mark == process_mark::ended)
+    {
+        std::ranges::fill(row.cells | std::views::drop(std::to_underlying(table_column::cpu_usage)), "");
+    }
 }
 
-static void end_row(table_row& row)
+static void end_row(table_row& row, std::chrono::steady_clock::time_point now)
 {
-    row.has_ended = true;
-    std::ranges::fill(row.cells | std::views::drop(std::to_underlying(table_column::cpu_usage)), "");
+    row.mark = process_mark::ended;
+    row.marked_at = now;
+    row.process.cpu_usage.reset();
+    row.process.row.memory.reset();
+    write_cells(row);
 }
 
 // For processes with the same PID.
@@ -92,10 +115,25 @@ static auto is_before(const table_row& left, const table_row& right, const table
     {
         const auto one = number_in(column, left.process);
         const auto other = number_in(column, right.process);
-        // An unavailable value is lower than any other, but last in both directions.
-        return is_descending || !one.has_value() || !other.has_value() ? one > other : one < other;
+        if (one.has_value() != other.has_value())
+        {
+            return one.has_value();
+        }
+        // Both can be unavailable, because an ended row says so in another way.
+        if (one.has_value())
+        {
+            return is_descending ? one > other : one < other;
+        }
     }
-    return names == std::strong_ordering::equal ? before.pid < after.pid : names < 0;
+    if (names != std::strong_ordering::equal)
+    {
+        return names < 0;
+    }
+    if (before.pid != after.pid)
+    {
+        return before.pid < after.pid;
+    }
+    return left.mark == process_mark::ended && right.mark != process_mark::ended;
 }
 
 monitoring_view::monitoring_view(const std::chrono::time_zone& local_zone) : zone{&local_zone} {}
@@ -116,13 +154,23 @@ void monitoring_view::observe(monitoring_observation observation, std::chrono::s
         return std::ranges::any_of(
             processes, [column](const auto& process) { return number_in(column, process).has_value(); }, {});
     };
+    const bool is_first = !last_snapshot.has_value();
     const bool is_first_sort = !was_sorted && has_values_in(current_sorting.column);
+    const bool is_degraded = observation.outcome->cause.has_value();
+    const bool can_mark_unknown = !is_first && !last_snapshot->is_degraded && !is_degraded;
     last_snapshot = {.process_count = processes.size(),
                      .completed_at = observation.completed_at,
-                     .is_awaiting_cpu_usage = !has_values_in(table_column::cpu_usage) && !observation.outcome->cause};
-    update_values(std::move(processes));
+                     .is_awaiting_cpu_usage = !has_values_in(table_column::cpu_usage) && !is_degraded,
+                     .is_degraded = is_degraded,
+                     .is_first = is_first};
+    last_shown = now;
+    update_values(std::move(processes), can_mark_unknown);
+    if (is_first)
+    {
+        add_waiting(process_mark::none, now);
+    }
     if (const bool is_due = is_first_sort || now - last_move >= move_interval;
-        shown.empty() || (is_due && !last_input.has_value()))
+        is_first || (is_due && !last_input.has_value()))
     {
         move_rows(now);
     }
@@ -141,7 +189,7 @@ void monitoring_view::count_skipped(std::uint64_t number, std::chrono::steady_cl
     last_number = number;
 }
 
-void monitoring_view::update_values(std::vector<observed_process> processes)
+void monitoring_view::update_values(std::vector<observed_process> processes, bool can_mark_unknown)
 {
     waiting.clear();
     for (auto& process : processes)
@@ -150,13 +198,18 @@ void monitoring_view::update_values(std::vector<observed_process> processes)
     }
     for (auto& row : shown)
     {
-        update_row(row);
+        update_row(row, can_mark_unknown);
     }
 }
 
-void monitoring_view::update_row(table_row& row)
+auto monitoring_view::is_mark_over(const table_row& row) const -> bool
 {
-    if (row.has_ended)
+    return last_shown - row.marked_at >= mark_time;
+}
+
+void monitoring_view::update_row(table_row& row, bool can_mark_unknown)
+{
+    if (row.mark == process_mark::ended)
     {
         return;
     }
@@ -165,37 +218,56 @@ void monitoring_view::update_row(table_row& row)
         first, last, [&row](const auto& entry) { return is_same_process(row.process.row, entry.second.row); });
     if (match == last)
     {
-        end_row(row);
+        end_row(row, last_shown);
         return;
     }
     auto& process = match->second;
-    if (!process.row.creation_time)
+    // PID 0 is the idle time of the processors, which cannot restart.
+    const bool is_unknown = can_mark_unknown && process.row.info.pid != 0 &&
+                            !(row.process.row.creation_time.has_value() && process.row.creation_time.has_value());
+    if (!process.row.creation_time.has_value())
     {
         // Kept to check, after a degraded capture, whether this is still the same process.
         process.row.creation_time = row.process.row.creation_time;
     }
-    auto updated = make_row(std::move(process));
-    row.process = std::move(updated.process);
-    row.cells = std::move(updated.cells);
+    row.process = std::move(process);
+    if (is_mark_over(row))
+    {
+        row.mark = process_mark::none;
+    }
+    // A new process stays new, even if it has restarted since.
+    if (is_unknown && row.mark != process_mark::arrived)
+    {
+        row.mark = process_mark::unknown_continuity;
+        row.marked_at = last_shown;
+    }
+    write_cells(row);
     waiting.erase(match);
+}
+
+void monitoring_view::add_waiting(process_mark mark, std::chrono::steady_clock::time_point now)
+{
+    for (auto& [pid, process] : waiting)
+    {
+        table_row row{.process = std::move(process), .cells = {}, .mark = mark, .marked_at = now};
+        write_cells(row);
+        shown.push_back(std::move(row));
+    }
+    waiting.clear();
 }
 
 void monitoring_view::move_rows(std::chrono::steady_clock::time_point now)
 {
     const auto focused = position().focused;
-    std::erase_if(shown, [](const auto& row) { return row.has_ended; });
-    for (auto& [pid, process] : waiting)
-    {
-        shown.push_back(make_row(std::move(process)));
-    }
-    waiting.clear();
+    std::erase_if(shown, [this](const auto& row) { return row.mark == process_mark::ended && is_mark_over(row); });
+    add_waiting(process_mark::arrived, now);
     if (std::ranges::any_of(
             shown, [this](const auto& row) { return number_in(current_sorting.column, row.process).has_value(); }, {}))
     {
         sort_rows();
         was_sorted = true;
     }
-    if (focused && !position().focused && !shown.empty())
+    if (focused.has_value() && !position().focused.has_value() && !shown.empty())
     {
         // Without a focused row, the arrow keys would start again at the top.
         shown.at(std::min(*focused, shown.size() - 1)).is_focused = true;
@@ -257,11 +329,20 @@ auto monitoring_view::rows() const -> const std::vector<table_row>&
 
 auto monitoring_view::position() const -> table_position
 {
-    const auto index_of = [this](bool table_row::* mark) -> std::optional<std::size_t> {
-        const auto found = std::ranges::find(shown, true, mark);
-        return found == shown.end() ? std::nullopt : std::optional{static_cast<std::size_t>(found - shown.begin())};
-    };
-    return {.selected = index_of(&table_row::is_selected), .focused = index_of(&table_row::is_focused)};
+    table_position result;
+    for (std::size_t index = 0; index < shown.size(); ++index)
+    {
+        const auto& row = shown.at(index);
+        if (row.is_selected)
+        {
+            result.selected = index;
+        }
+        if (row.is_focused)
+        {
+            result.focused = index;
+        }
+    }
+    return result;
 }
 
 auto monitoring_view::find_name(std::string_view text, std::size_t first) const -> std::optional<std::size_t>
@@ -289,6 +370,14 @@ auto monitoring_view::status_text() const -> std::string
     if (last_snapshot->is_awaiting_cpu_usage)
     {
         text += "  \u{2022}  CPU Usage appears after the next observation";
+    }
+    if (!waiting.empty())
+    {
+        text += std::format("  \u{2022}  New processes waiting: {}", waiting.size());
+    }
+    if (last_snapshot->is_degraded && !last_snapshot->is_first)
+    {
+        text += "  \u{2022}  Processes may have restarted";
     }
     if (last_input.has_value())
     {
