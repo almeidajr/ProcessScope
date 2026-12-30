@@ -146,14 +146,16 @@ static auto tile_color(HICON icon) -> COLORREF
 
 TEST(main_window, shows_the_icon_of_the_program)
 {
-    constexpr COLORREF tile_blue = 0xD06F1F;
-    const main_window window{quiet_api(), {}};
-    for (const auto size : {GCLP_HICON, GCLP_HICONSM})
-    {
-        auto* const icon = std::bit_cast<HICON>(GetClassLongPtrW(window.handle(), size));
-        ASSERT_NE(icon, nullptr);
-        EXPECT_EQ(tile_color(icon), tile_blue);
-    }
+    main_window window{quiet_api(), {}};
+    run_with(window, [](HWND handle) {
+        constexpr COLORREF tile_blue = 0xD06F1F;
+        for (const auto size : {GCLP_HICON, GCLP_HICONSM})
+        {
+            auto* const icon = std::bit_cast<HICON>(GetClassLongPtrW(handle, size));
+            ASSERT_NE(icon, nullptr);
+            EXPECT_EQ(tile_color(icon), tile_blue);
+        }
+    });
 }
 
 TEST(main_window, has_a_name_and_role_for_screen_readers)
@@ -389,9 +391,11 @@ static void change_row_count(stepped_window& target, HWND window)
     EXPECT_EQ(target.focus_events, before);
 }
 
-static void change_row_count_with_focus(HDESK desktop)
+static void change_row_count_with_focus()
 {
-    THROW_IF_WIN32_BOOL_FALSE(SetThreadDesktop(desktop));
+    // Its own desktop, so that taking the focus does not disturb the user.
+    const wil::unique_hdesk desktop{CreateDesktopW(L"ProcessScopeTests", nullptr, nullptr, 0, GENERIC_ALL, nullptr)};
+    THROW_IF_WIN32_BOOL_FALSE(SetThreadDesktop(desktop.get()));
     stepped_window target{.engine = {.results = vector_of<collection_result>(
                                          {snapshot_of({process(1, "a", 0), process(2, "b", 0), process(3, "c", 0)}),
                                           snapshot_of({process(1, "a", 0), process(2, "b", 0), process(3, "c", 0),
@@ -402,18 +406,22 @@ static void change_row_count_with_focus(HDESK desktop)
     ASSERT_TRUE(hook);
     // The window gives the focus to its table.
     SetFocus(target.window.handle());
-    run_with(target.window, [&target, desktop](HWND window) {
-        THROW_IF_WIN32_BOOL_FALSE(SetThreadDesktop(desktop));
+    run_with(target.window, [&target, &desktop](HWND window) {
+        THROW_IF_WIN32_BOOL_FALSE(SetThreadDesktop(desktop.get()));
         change_row_count(target, window);
     });
 }
 
+[[noreturn]] static void exit_after_changing_row_count()
+{
+    change_row_count_with_focus();
+    std::quick_exit(testing::Test::HasFailure() ? EXIT_FAILURE : EXIT_SUCCESS);
+}
+
 TEST(main_window, raises_no_focus_event_when_processes_join_or_leave)
 {
-    // Its own desktop, so that taking the focus does not disturb the user.
-    const wil::unique_hdesk desktop{CreateDesktopW(L"ProcessScopeTests", nullptr, nullptr, 0, GENERIC_ALL, nullptr)};
-    THROW_LAST_ERROR_IF_NULL(desktop.get());
-    std::jthread{[&desktop] { change_row_count_with_focus(desktop.get()); }}.join();
+    // In its own process, because the window class loses its icon when another desktop closes.
+    EXPECT_EXIT(exit_after_changing_row_count(), testing::ExitedWithCode(EXIT_SUCCESS), "");
 }
 
 TEST(main_window, closes_after_an_engine_error)
