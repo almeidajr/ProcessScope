@@ -13,6 +13,7 @@
 
 #include <CommCtrl.h>
 #include <OleAcc.h>
+#include <Uxtheme.h>
 #include <algorithm>
 #include <bit>
 #include <chrono>
@@ -267,6 +268,7 @@ auto main_window::handle_command(WORD command) -> std::optional<LRESULT>
     case update_row_order:
         view.move_rows(std::chrono::steady_clock::now());
         show_rows();
+        show_status();
         return 0;
     case pause_or_resume:
         change_session(view.pause_or_resume(std::chrono::steady_clock::now()));
@@ -301,6 +303,31 @@ static void fill_cell(const std::vector<table_row>& rows, LVITEMW& item)
     auto text = to_utf16(rows.at(row).cells.at(static_cast<std::size_t>(item.iSubItem)));
     text.resize(std::min(text.size(), static_cast<std::size_t>(item.cchTextMax) - 1), L'\0');
     std::ranges::copy_n(text.c_str(), std::ssize(text) + 1, item.pszText);
+}
+
+static auto to_colorref(std::uint32_t color) -> COLORREF
+{
+    constexpr unsigned unused_bits = 8;
+    return std::byteswap(color) >> unused_bits;
+}
+
+// Windows draws the selection over the background.
+static void color_row(const std::vector<table_row>& rows, const window_style& style, NMLVCUSTOMDRAW& drawing)
+{
+    const auto row = drawing.nmcd.dwItemSpec;
+    if (drawing.nmcd.dwDrawStage != CDDS_ITEMPREPAINT || row >= rows.size())
+    {
+        return;
+    }
+    if (const auto mark = rows.at(row).mark; mark == process_mark::arrived)
+    {
+        drawing.clrTextBk = to_colorref(style.arrived_background);
+    }
+    else if (mark == process_mark::ended)
+    {
+        drawing.clrTextBk = to_colorref(style.ended_background);
+        drawing.clrText = to_colorref(style.ended_text);
+    }
 }
 
 static auto draw_cell(const NMLVCUSTOMDRAW& drawing, HFONT text, HFONT numbers) -> LRESULT
@@ -357,12 +384,14 @@ auto main_window::handle_notification(LPARAM lparam) -> std::optional<LRESULT>
         fill_cell(view.rows(), std::bit_cast<NMLVDISPINFOW*>(lparam)->item);
         return 0;
     case NM_CUSTOMDRAW:
+        color_row(view.rows(), style, *std::bit_cast<NMLVCUSTOMDRAW*>(lparam));
         return draw_cell(*std::bit_cast<const NMLVCUSTOMDRAW*>(lparam), text_font.get(), number_font.get());
     case LVN_COLUMNCLICK:
         view.sort_by(static_cast<table_column>(std::bit_cast<const NMLISTVIEW*>(lparam)->iSubItem),
                      std::chrono::steady_clock::now());
         show_rows();
         show_sorting();
+        show_status();
         return 0;
     case LVN_ITEMCHANGED:
         view.set_position(position_in(table));
@@ -440,6 +469,8 @@ void main_window::create_controls()
     ShowWindow(table_label, SW_HIDE);
     table = create_control(window, WC_LISTVIEWW,
                            WS_GROUP | WS_TABSTOP | LVS_REPORT | LVS_OWNERDATA | LVS_SHOWSELALWAYS | LVS_SINGLESEL);
+    // The default theme ignores the text color of a selected row.
+    THROW_IF_FAILED(SetWindowTheme(table, L"Explorer", nullptr));
     SendMessageW(table, LVM_SETEXTENDEDLISTVIEWSTYLE, 0, LVS_EX_DOUBLEBUFFER | LVS_EX_FULLROWSELECT);
     status_line = create_control(window, STATUSCLASSNAMEW, SBARS_SIZEGRIP);
     show_status();

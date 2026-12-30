@@ -63,13 +63,24 @@ enum class session_change : std::uint8_t
     end
 };
 
+// What changed since the table last showed a process.
+enum class process_mark : std::uint8_t
+{
+    none,
+    arrived,
+    // It is uncertain whether this is still the same process.
+    unknown_continuity,
+    ended
+};
+
 struct table_row
 {
+    // Without measurements once it has ended.
     observed_process process;
     // Indexed by table_column.
     std::array<std::string, table_headings.size()> cells;
-    // A process that ended keeps its row until the rows move.
-    bool has_ended = false;
+    process_mark mark = process_mark::none;
+    std::chrono::steady_clock::time_point marked_at;
     bool is_selected = false;
     bool is_focused = false;
 };
@@ -123,6 +134,9 @@ class monitoring_view
         std::size_t process_count;
         std::chrono::system_clock::time_point completed_at;
         bool is_awaiting_cpu_usage;
+        bool is_degraded;
+        // The first snapshot has nothing to compare with.
+        bool is_first;
     };
 
     struct skipped_observations
@@ -134,8 +148,12 @@ class monitoring_view
     void forget_session();
     void release_rows(std::chrono::steady_clock::time_point now);
     void count_skipped(std::uint64_t number, std::chrono::steady_clock::time_point now);
-    void update_values(std::vector<observed_process> processes);
-    void update_row(table_row& row);
+    // Only two normal snapshots can tell for each process whether its continuity is unknown.
+    void update_values(std::vector<observed_process> processes, bool can_mark_unknown);
+    // Marks have no timer: their time is over at the first snapshot after it.
+    [[nodiscard]] auto is_mark_over(const table_row& row) const -> bool;
+    void update_row(table_row& row, bool can_mark_unknown);
+    void add_waiting(process_mark mark, std::chrono::steady_clock::time_point now);
     void sort_rows();
 
     const std::chrono::time_zone* zone;
@@ -152,6 +170,7 @@ class monitoring_view
     // By values of the current column.
     bool was_sorted = false;
     std::optional<snapshot_summary> last_snapshot;
+    std::chrono::steady_clock::time_point last_shown;
     std::uint64_t last_number = 0;
     std::optional<skipped_observations> skipped;
 };

@@ -13,7 +13,10 @@ static constexpr window_style base{.text = {.family = "Segoe UI Variable Text", 
                                    // A long name with "(new)", the largest PID, and the headings of the measurements.
                                    .column_widths = {400, 96, 80, 140, 140},
                                    .window_width = 900,
-                                   .window_height = 760};
+                                   .window_height = 760,
+                                   .arrived_background = 0xDDF4DD,
+                                   .ended_background = 0xFAE2E2,
+                                   .ended_text = 0x5F5F5F};
 
 auto choose_style(const style_settings& settings) -> window_style
 {
