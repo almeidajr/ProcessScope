@@ -56,15 +56,20 @@ static auto bare_process(std::uint32_t pid, std::string name) -> observed_proces
 }
 
 // The time also gives the number of the observation, because one completes every second.
+static auto observation_at(std::chrono::seconds time, std::expected<observed_snapshot, collection_failure> outcome)
+    -> monitoring_observation
+{
+    return {.number = static_cast<std::uint64_t>(time.count()) + 1,
+            .completed_at = session_wall_start + time,
+            .since_previous = std::nullopt,
+            .notice = {},
+            .outcome = std::move(outcome)};
+}
+
 static void show_outcome(monitoring_view& view, std::chrono::seconds time,
                          std::expected<observed_snapshot, collection_failure> outcome)
 {
-    view.observe({.number = static_cast<std::uint64_t>(time.count()) + 1,
-                  .completed_at = session_wall_start + time,
-                  .since_previous = std::nullopt,
-                  .notice = {},
-                  .outcome = std::move(outcome)},
-                 session_start + time);
+    view.observe(observation_at(time, std::move(outcome)), false, session_start + time);
 }
 
 static void show(monitoring_view& view, std::chrono::seconds time, std::initializer_list<observed_process> processes)
@@ -759,6 +764,74 @@ TEST(monitoring_view, updates_the_rows_but_not_their_order_without_values_to_sor
     show_degraded(view, 1s, {bare_process(4, "a"), bare_process(3, "c"), bare_process(1, "a")});
     view.move_rows(session_start + 1s);
     EXPECT_EQ(pids(view), texts({"1", "2", "3", "4"}));
+}
+
+static void show_with_screen_reader_flag(monitoring_view& view, std::chrono::seconds time,
+                                         std::initializer_list<observed_process> processes)
+{
+    view.observe(
+        observation_at(time,
+                       observed_snapshot{.processes = vector_of(processes), .departures = {}, .cause = std::nullopt}),
+        true, session_start + time);
+}
+
+TEST(monitoring_view, keeps_the_rows_still_while_the_screen_reader_flag_is_set)
+{
+    auto view = make_view();
+    show(view, 0s, {process(1, "a", 3), process(2, "b", 2)});
+    const auto changed = {process(1, "a", 1), process(3, "c", 4)};
+    const auto times = {move_interval, 2 * move_interval};
+    for (const auto time : times)
+    {
+        show_with_screen_reader_flag(view, time, changed);
+        EXPECT_EQ(names(view), texts({"a", "b (ended)"}));
+        EXPECT_EQ(cpu_usages(view), texts({"1.0%", ""}));
+        EXPECT_TRUE(view.status_text().contains("New processes waiting: 1"));
+    }
+    show(view, (2 * move_interval) + 1s, changed);
+    EXPECT_EQ(names(view), texts({"c (new)", "a"}));
+}
+
+TEST(monitoring_view, keeps_the_rows_still_while_narrator_runs)
+{
+    auto view = make_view();
+    show(view, 0s, {process(1, "a", 2), process(2, "b", 1)});
+    show(view, move_interval, {process(1, "a", 1), process(2, "b", 2), process(3, "NARRATOR.exe", 0)});
+    EXPECT_EQ(names(view), texts({"a", "b"}));
+    show_degraded(view, move_interval + 1s, {bare_process(1, "a"), bare_process(3, "Narrator.exe")});
+    EXPECT_EQ(names(view), texts({"a", "b (ended)"}));
+    show(view, move_interval + 2s, {process(1, "a", 1), process(4, "Narrator.exe.exe", 2)});
+    EXPECT_EQ(names(view), texts({"Narrator.exe.exe (new)", "a", "b (ended)"}));
+}
+
+TEST(monitoring_view, fills_and_sorts_the_table_once_while_a_screen_reader_runs)
+{
+    auto view = make_view();
+    show_with_screen_reader_flag(view, 0s, {process(1, "a"), process(2, "b")});
+    EXPECT_EQ(names(view), texts({"a", "b"}));
+    show_with_screen_reader_flag(view, 1s, {process(1, "a", 1), process(2, "b", 2)});
+    EXPECT_EQ(names(view), texts({"b", "a"}));
+    show_with_screen_reader_flag(view, 1s + move_interval, {process(1, "a", 2), process(2, "b", 1)});
+    EXPECT_EQ(names(view), texts({"b", "a"}));
+}
+
+TEST(monitoring_view, moves_the_rows_for_the_user_while_a_screen_reader_runs)
+{
+    const auto update_order = [](monitoring_view& view) { view.move_rows(session_start + 1s + mark_time); };
+    const auto sort = [](monitoring_view& view) {
+        view.sort_by(table_column::cpu_usage, session_start + 1s + mark_time);
+        view.sort_by(table_column::cpu_usage, session_start + 1s + mark_time);
+    };
+    const std::initializer_list<void (*)(monitoring_view&)> commands = {update_order, sort};
+    for (const auto move : commands)
+    {
+        auto view = make_view();
+        show(view, 0s, {process(1, "a", 3), process(2, "b", 2)});
+        show_with_screen_reader_flag(view, 1s, {process(1, "a", 3), process(3, "c", 4)});
+        show_with_screen_reader_flag(view, 1s + mark_time, {process(1, "a", 3), process(3, "c", 4)});
+        move(view);
+        EXPECT_EQ(names(view), texts({"c (new)", "a"}));
+    }
 }
 
 TEST(monitoring_view, keeps_the_table_after_a_failed_observation)

@@ -77,7 +77,9 @@ class monitoring_view
     // The zone is for the times shown.
     explicit monitoring_view(const std::chrono::time_zone& local_zone);
 
-    void observe(monitoring_observation observation, std::chrono::steady_clock::time_point now);
+    // While a screen reader runs, rows move only when the user asks for it. The flag alone does not reveal Narrator.
+    void observe(monitoring_observation observation, bool is_screen_reader_flag_set,
+                 std::chrono::steady_clock::time_point now);
 
     // Choosing the current column again reverses the direction.
     void sort_by(table_column column, std::chrono::steady_clock::time_point now);

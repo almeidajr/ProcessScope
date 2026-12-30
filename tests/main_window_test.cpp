@@ -331,16 +331,19 @@ struct stepped_window
 {
     stepped_engine engine;
     std::counting_semaphore<> handled{0};
-    // Belongs to the window's thread.
+    std::atomic<bool> is_screen_reader_flag_set = false;
+    // Focus and selection events. Belongs to the window's thread.
     int focus_events = 0;
-    main_window window{stepped_api(engine), [this](UINT message, WPARAM, LPARAM) -> std::optional<LRESULT> {
+    main_window window{stepped_api(engine),
+                       [this](UINT message, WPARAM, LPARAM) -> std::optional<LRESULT> {
                            if (message == test_message)
                            {
                                handled.release(1);
                            }
                            focus_events += message == focus_event_message ? 1 : 0;
                            return std::nullopt;
-                       }};
+                       },
+                       [this] { return bool{is_screen_reader_flag_set}; }};
 };
 } // namespace
 
@@ -987,37 +990,97 @@ static void change_row_count(stepped_window& target, HWND window)
     EXPECT_EQ(target.focus_events, before);
 }
 
-static void change_row_count_with_focus()
+// Shows the captures in a window with the focus while the action uses it, and counts its focus and selection events.
+static void run_with_focus(std::vector<collection_result> results, const auto& action)
 {
     // Its own desktop, so that taking the focus does not disturb the user.
     const wil::unique_hdesk desktop{CreateDesktopW(L"ProcessScopeTests", nullptr, nullptr, 0, GENERIC_ALL, nullptr)};
     THROW_IF_WIN32_BOOL_FALSE(SetThreadDesktop(desktop.get()));
-    stepped_window target{.engine = {.results = vector_of<collection_result>(
-                                         {snapshot_of({process(1, "a", 0), process(2, "b", 0), process(3, "c", 0)}),
-                                          snapshot_of({process(1, "a", 0), process(2, "b", 0), process(3, "c", 0),
-                                                       process(4, "d", 0)})})}};
+    stepped_window target{.engine = {.results = std::move(results)}};
     const wil::unique_hwineventhook hook{
-        SetWinEventHook(EVENT_OBJECT_FOCUS, EVENT_OBJECT_FOCUS, wil::GetModuleInstanceHandle(), &report_focus_event,
-                        GetCurrentProcessId(), GetCurrentThreadId(), WINEVENT_INCONTEXT)};
+        SetWinEventHook(EVENT_OBJECT_FOCUS, EVENT_OBJECT_SELECTIONWITHIN, wil::GetModuleInstanceHandle(),
+                        &report_focus_event, GetCurrentProcessId(), GetCurrentThreadId(), WINEVENT_INCONTEXT)};
     ASSERT_TRUE(hook);
     // The window gives the focus to its table.
     SetFocus(target.window.handle());
-    run_with(target.window, [&target, &desktop](HWND window) {
+    run_with(target.window, [&target, &desktop, &action](HWND window) {
         THROW_IF_WIN32_BOOL_FALSE(SetThreadDesktop(desktop.get()));
-        change_row_count(target, window);
+        action(target, window);
     });
 }
 
-[[noreturn]] static void exit_after_changing_row_count()
+[[noreturn]] static void exit_after_running_with_focus(std::vector<collection_result> results, const auto& action)
 {
-    change_row_count_with_focus();
+    run_with_focus(std::move(results), action);
     std::quick_exit(testing::Test::HasFailure() ? EXIT_FAILURE : EXIT_SUCCESS);
 }
 
 TEST(main_window, raises_no_focus_event_when_processes_join_or_leave)
 {
     // In its own process, because the window class loses its icon when another desktop closes.
-    EXPECT_EXIT(exit_after_changing_row_count(), testing::ExitedWithCode(EXIT_SUCCESS), "");
+    EXPECT_EXIT(
+        exit_after_running_with_focus(
+            vector_of<collection_result>(
+                {snapshot_of({process(1, "a", 0), process(2, "b", 0), process(3, "c", 0)}),
+                 snapshot_of({process(1, "a", 0), process(2, "b", 0), process(3, "c", 0), process(4, "d", 0)})}),
+            &change_row_count),
+        testing::ExitedWithCode(EXIT_SUCCESS), "");
+}
+
+static void show_next(stepped_window& target)
+{
+    step(target.engine);
+    wait_until_shown(target);
+}
+
+static void sort_and_select_first(stepped_window& target, HWND table)
+{
+    ASSERT_TRUE(is_signalled(target.engine.idle));
+    show_next(target);
+    EXPECT_EQ(pids(table), vector_of<std::wstring>({L"2", L"1", L"3"}));
+    select(table, 0);
+    wait_until_shown(target);
+    EXPECT_GT(target.focus_events, 0);
+}
+
+static void update_under_screen_reader(stepped_window& target, HWND window)
+{
+    auto* const table = child(window, WC_LISTVIEWW);
+    target.is_screen_reader_flag_set = true;
+    sort_and_select_first(target, table);
+    const int before = target.focus_events;
+    // Without a screen reader, the rows would move at the first update after this time.
+    constexpr auto move_interval = 5s;
+    std::this_thread::sleep_for(move_interval);
+    show_next(target);
+    EXPECT_EQ((std::pair{cell(table, {1, 2}), cell(table, {2, 0})}), (std::pair{L"50.0%", L"c (ended)"}));
+    EXPECT_EQ(shown_and_waiting(window), (std::pair{vector_of<std::wstring>({L"2", L"1", L"3"}), true}));
+    // Now only the process list reveals a screen reader.
+    target.is_screen_reader_flag_set = false;
+    show_next(target);
+    EXPECT_EQ(pids(table), vector_of<std::wstring>({L"2", L"1", L"3"}));
+    EXPECT_EQ(target.focus_events, before);
+    show_next(target);
+    EXPECT_EQ(pids(table), vector_of<std::wstring>({L"1", L"2", L"4", L"3"}));
+    wait_until_shown(target);
+    EXPECT_GT(target.focus_events, before);
+}
+
+TEST(main_window, raises_no_focus_or_selection_event_by_itself_while_a_screen_reader_runs)
+{
+    // Of one processor in one second.
+    constexpr std::int64_t half = 5'000'000;
+    // In its own process, because the window class loses its icon when another desktop closes.
+    EXPECT_EXIT(exit_after_running_with_focus(
+                    vector_of<collection_result>(
+                        {snapshot_of({process(1, "a", 0), process(2, "b", 0), process(3, "c", 0)}),
+                         snapshot_of({process(1, "a", 0), process(2, "b", half), process(3, "c", 0)}),
+                         snapshot_of({process(1, "a", half), process(2, "b", half), process(4, "d", 0)}),
+                         snapshot_of({process(1, "a", 2 * half), process(2, "b", half), process(4, "d", 0),
+                                      process(5, "Narrator.exe", 0)}),
+                         snapshot_of({process(1, "a", 3 * half), process(2, "b", half), process(4, "d", 0)})}),
+                    &update_under_screen_reader),
+                testing::ExitedWithCode(EXIT_SUCCESS), "");
 }
 
 TEST(main_window, closes_after_an_engine_error)
