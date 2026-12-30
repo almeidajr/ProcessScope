@@ -41,6 +41,28 @@ struct table_sorting
     bool is_descending;
 };
 
+struct interval_choice
+{
+    std::chrono::milliseconds length;
+    std::string_view text;
+};
+
+// Each text starts with its own character, which chooses it in the menu.
+inline constexpr std::array interval_choices{
+    interval_choice{.length = std::chrono::milliseconds{500}, .text = "0.5 seconds"},
+    interval_choice{.length = std::chrono::seconds{1}, .text = "1 second"},
+    interval_choice{.length = std::chrono::seconds{2}, .text = "2 seconds"},
+    interval_choice{.length = std::chrono::seconds{5}, .text = "5 seconds"},
+};
+
+// What a command means for the Monitoring Session.
+enum class session_change : std::uint8_t
+{
+    none,
+    start,
+    end
+};
+
 struct table_row
 {
     observed_process process;
@@ -68,6 +90,10 @@ class monitoring_view
 
     void observe(monitoring_observation observation, std::chrono::steady_clock::time_point now);
 
+    auto pause_or_resume(std::chrono::steady_clock::time_point now) -> session_change;
+    // Takes an index of interval_choices.
+    auto choose_interval(std::size_t choice) -> session_change;
+
     // Choosing the current column again reverses the direction.
     void sort_by(table_column column, std::chrono::steady_clock::time_point now);
     // Also adds the waiting processes. Works even while the rows are held.
@@ -85,6 +111,11 @@ class monitoring_view
     // The first row, from the given one and around the end, whose original name starts with the text.
     [[nodiscard]] auto find_name(std::string_view text, std::size_t first) const -> std::optional<std::size_t>;
     [[nodiscard]] auto status_text() const -> std::string;
+    [[nodiscard]] auto title() const -> std::string;
+    [[nodiscard]] auto pause_command_text() const -> std::string;
+    [[nodiscard]] auto interval_command_text() const -> std::string;
+    // An index of interval_choices.
+    [[nodiscard]] auto chosen_interval() const -> std::size_t;
 
   private:
     struct snapshot_summary
@@ -100,12 +131,17 @@ class monitoring_view
         std::chrono::steady_clock::time_point noticed_at;
     };
 
+    void forget_session();
+    void release_rows(std::chrono::steady_clock::time_point now);
     void count_skipped(std::uint64_t number, std::chrono::steady_clock::time_point now);
     void update_values(std::vector<observed_process> processes);
     void update_row(table_row& row);
     void sort_rows();
 
     const std::chrono::time_zone* zone;
+    bool is_paused = false;
+    // One second.
+    std::size_t interval_index = 1;
     std::vector<table_row> shown;
     // Processes by PID that join the table when the rows next move.
     std::multimap<std::uint32_t, observed_process> waiting;
