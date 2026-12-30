@@ -1,6 +1,5 @@
 #include "diagnostics.h"
 #include "capture_failure.h"
-#include "collection.h"
 #include <cstdint>
 #include <format>
 #include <string>
@@ -84,16 +83,4 @@ static auto describe(validation_error failure) -> std::string
 auto describe_capture_failure(capture_failure failure) -> std::string
 {
     return std::visit([](auto reason) -> std::string { return describe(reason); }, failure);
-}
-
-auto warning_for(capture_failure native) -> std::string
-{
-    return std::format("warning: {}. Tool Help supplied the process list without memory measurements.",
-                       describe_capture_failure(native));
-}
-
-auto warning_for(collection_failure failure) -> std::string
-{
-    return std::format("warning: {}. {}. No process list is available.", describe_capture_failure(failure.native),
-                       describe_capture_failure(failure.fallback));
 }

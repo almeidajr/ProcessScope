@@ -27,11 +27,13 @@ The first run takes about 20 seconds. Pause other work before the second, which 
 - exact Working Set and Private Bytes whenever both reference readings agree, and at least one such stable pair per child
 - counters that show each child did its kind of work
 
-**Process changes.** Ten times during that run the probe starts a process between two captures and later ends it. Require exactly one Process Arrival with the right creation time and one Process Departure, each in the next observation, and no changes for the four children.
+**Process changes.** Ten times during that run the probe starts a process between two captures and later ends it. Require exactly one Process Arrival with the right creation time and one Process Departure, each in the next observation, and no other for that process. The probe compares each observation with the one before it.
 
 **Limit.** The engine rejects a value only if it exceeds both 101% and the elapsed time plus one clock step of 15.625 ms on every processor. One child runs a busy thread per logical processor. Three independent engines observe it at 100, 500 and 1,000 ms during the same period, so 10 minutes cover all three intervals. Their captures coincide at every full second. The engine delivers only capped or unavailable values, so the probe recomputes the uncapped value from the counters in consecutive observations, the engine's elapsed time and its processor count. It requires the engine's result to agree with every recomputed value, mean usage of at least 95% to show saturation, and at most 0.1% of valid samples above the limit. A scripted run checks the same comparison on both sides of the limit first.
 
 ## Results at f27c19f
+
+These are console results, from before version 0.2.0. The engine still marked process changes itself, and the console showed the values.
 
 Windows x64 26H2 build 26300.10253, Ryzen 7 7800X3D, 16 logical processors, Release, medium integrity, Administrators deny-only. Other work on the machine was not controlled during the accuracy run.
 

@@ -31,7 +31,6 @@ struct sample
     std::optional<std::int64_t> creation_time = 1;
     std::chrono::nanoseconds capture{};
     std::optional<std::uint32_t> processors = 1;
-    process_change change = process_change::none;
     std::optional<double> usage = std::nullopt;
 };
 } // namespace
@@ -63,8 +62,7 @@ static void expect_usage(std::span<const sample> samples)
     ASSERT_EQ(session.observations.size(), samples.size());
     for (const auto& [observation, expected] : std::views::zip(session.observations, samples))
     {
-        const auto& [row, change, usage] = observation.outcome.value().processes.at(0);
-        EXPECT_EQ(change, expected.change) << "observation " << observation.number;
+        const auto& [row, usage] = observation.outcome.value().processes.at(0);
         EXPECT_EQ(usage.has_value(), expected.usage.has_value()) << "observation " << observation.number;
         EXPECT_DOUBLE_EQ(usage.value_or(0), expected.usage.value_or(0)) << "observation " << observation.number;
     }
@@ -133,10 +131,8 @@ TEST(cpu_usage, restarts_when_no_time_elapsed)
 
 TEST(cpu_usage, resumes_on_the_second_capture_after_a_missing_creation_time)
 {
-    using enum process_change;
-    static constexpr std::array samples{
-        sample{}, sample{.user = percent, .creation_time = std::nullopt, .change = unknown_continuity},
-        sample{.user = 2 * percent, .change = unknown_continuity}, sample{.user = 3 * percent, .usage = 1.0}};
+    static constexpr std::array samples{sample{}, sample{.user = percent, .creation_time = std::nullopt},
+                                        sample{.user = 2 * percent}, sample{.user = 3 * percent, .usage = 1.0}};
     expect_usage(samples);
 }
 

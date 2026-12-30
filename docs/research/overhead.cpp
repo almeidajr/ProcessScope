@@ -1,7 +1,6 @@
 // Measures the cost, latency and long-run behavior of monitoring. See overhead.md.
 #include "clock.h"
 #include "collection.h"
-#include "command.h"
 #include "main_window.h"
 #include "monitoring.h"
 #include "monitoring_view.h"
@@ -46,7 +45,6 @@
 #include <tlhelp32.h>
 #include <type_traits>
 #include <utility>
-#include <variant>
 #include <vector>
 #include <wil/resource.h>
 #include <wil/stl.h>
@@ -251,8 +249,8 @@ struct started_program
     DWORD pid = 0;
 };
 
-// Takes the name of a program in the Release build, its arguments and how to show its window.
-auto start_program(const std::wstring& name, const std::wstring& arguments, DWORD flags, WORD show) -> started_program
+// Takes the name of a program in the Release build and how to show its window.
+auto start_program(const std::wstring& name, WORD show) -> started_program
 {
     started_program program{.job = wil::unique_handle{CreateJobObjectW(nullptr, nullptr)}};
     require(!!program.job, "CreateJobObject");
@@ -263,11 +261,11 @@ auto start_program(const std::wstring& name, const std::wstring& arguments, DWOR
             "SetInformationJobObject");
     const auto path = std::filesystem::path{wil::GetModuleFileNameW<std::wstring>()}.parent_path() /
                       "build/x64-release" / (name + L".exe");
-    auto line = name + arguments;
+    auto line = name;
     STARTUPINFOW startup{.cb = sizeof(startup), .dwFlags = STARTF_USESHOWWINDOW, .wShowWindow = show};
     wil::unique_process_information info;
-    require(CreateProcessW(path.c_str(), line.data(), nullptr, nullptr, FALSE, CREATE_SUSPENDED | flags, nullptr,
-                           nullptr, &startup, &info) != FALSE,
+    require(CreateProcessW(path.c_str(), line.data(), nullptr, nullptr, FALSE, CREATE_SUSPENDED, nullptr, nullptr,
+                           &startup, &info) != FALSE,
             "CreateProcess for a program in out/build/x64-release");
     if (AssignProcessToJobObject(program.job.get(), info.hProcess) == FALSE)
     {
@@ -280,27 +278,6 @@ auto start_program(const std::wstring& name, const std::wstring& arguments, DWOR
     program.process.reset(std::exchange(info.hProcess, nullptr));
     program.pid = info.dwProcessId;
     return program;
-}
-
-// Windows starts the console host as a child of the process that owns the console.
-auto open_console_host(DWORD parent) -> wil::unique_handle
-{
-    const wil::unique_tool_help_snapshot snapshot{CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)};
-    require(!!snapshot, "CreateToolhelp32Snapshot");
-    PROCESSENTRY32W entry{.dwSize = sizeof(entry)};
-    for (auto has_entry = Process32FirstW(snapshot.get(), &entry); has_entry != FALSE;
-         has_entry = Process32NextW(snapshot.get(), &entry))
-    {
-        if (entry.th32ParentProcessID == parent)
-        {
-            wil::unique_handle host{OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, entry.th32ProcessID)};
-            require(!!host, "OpenProcess for the console host");
-            return host;
-        }
-    }
-    SetLastError(ERROR_NOT_FOUND);
-    require(false, "Console host");
-    return {};
 }
 
 auto check_overhead(std::chrono::seconds duration) -> bool
@@ -329,19 +306,7 @@ auto check_overhead(std::chrono::seconds duration) -> bool
             // Every other thread sleeps, so the counters of the process are those of the engine.
             engine_share = measure_shares(std::array{GetCurrentProcess()}, duration, cycle_rate).front();
         }
-        const auto command =
-            start_program(L"ProcessScope", L" --monitor --interval " + std::to_wstring(interval.count()),
-                          CREATE_NEW_CONSOLE, SW_HIDE);
-        std::this_thread::sleep_for(settling_time);
-        const auto host = open_console_host(command.pid);
-        const auto console_shares = measure_shares(std::array{command.process.get(), host.get()}, duration, cycle_rate);
-        require(WaitForSingleObject(command.process.get(), 0) == WAIT_TIMEOUT, "The command stopped early");
-
         print_share("engine", engine_share);
-        print_share("ProcessScope.exe, engine included", console_shares[0]);
-        print_share("console host", console_shares[1]);
-        std::println("  console overhead: {:.4f}% by cycles",
-                     console_shares[0].by_cycles - engine_share.by_cycles + console_shares[1].by_cycles);
         has_passed = processes.report() && has_passed;
         has_passed = check(std::max(engine_share.by_cycles, engine_share.by_times) <= limits.at(i),
                            std::format("engine uses at most {}% of the machine by either measure", limits.at(i))) &&
@@ -355,15 +320,11 @@ struct interruption_summary
     std::uint64_t observations = 0;
     std::uint64_t failed = 0;
     std::uint64_t degraded = 0;
-    std::uint64_t warnings = 0;
-    std::uint64_t recoveries = 0;
     std::optional<capture_failure> last_cause;
 
     void add(const monitoring_observation& observation)
     {
         ++observations;
-        warnings += std::holds_alternative<monitoring_problem>(observation.notice) ? 1 : 0;
-        recoveries += std::holds_alternative<monitoring_recovery>(observation.notice) ? 1 : 0;
         if (!observation.outcome)
         {
             ++failed;
@@ -761,10 +722,11 @@ auto check_sustained(std::chrono::seconds warmup, std::chrono::seconds duration)
         process_count = result ? result->rows.size() : 0;
         return result;
     };
-    constexpr std::array arguments{"--monitor", "--interval", "100"};
-    const auto status =
-        run_command(arguments, stop, {.print = [](std::string_view) { /* Only the output is left out. */ }}, api);
-    if (!check(status == EXIT_SUCCESS && taken == samples.size() && summaries.size() == parts, "the run completed"))
+    run_monitoring({.interval = 100ms,
+                    .cancellation = stop.get_token(),
+                    .consumer = [](const monitoring_observation&) { /* Only the engine is measured. */ }},
+                   api);
+    if (!check(taken == samples.size() && summaries.size() == parts, "the run completed"))
     {
         return false;
     }
@@ -797,7 +759,7 @@ auto find_window(DWORD pid) -> HWND
 // Does not take the foreground.
 auto start_gui() -> gui_program
 {
-    gui_program gui{.program = start_program(L"ProcessScopeGui", {}, 0, SW_SHOWNOACTIVATE), .window = nullptr};
+    gui_program gui{.program = start_program(L"ProcessScope", SW_SHOWNOACTIVATE), .window = nullptr};
     const auto deadline = steady::now() + 10s;
     while ((gui.window = find_window(gui.program.pid)) == nullptr)
     {
@@ -1127,17 +1089,15 @@ auto check_stalls(std::string_view name, bool is_interrupting, std::chrono::seco
         const auto expected_degraded = capture.degraded - std::exchange(degraded, capture.degraded.load());
         const bool is_newest = observation.number >= newest_before;
         const bool is_consecutive = is_compared_with_preceding_capture(observation);
-        const bool has_right_summary =
-            summary.observations == gap && summary.failed == expected_failed && summary.degraded == expected_degraded &&
-            summary.warnings == (is_interrupting ? 2 : 0) && summary.recoveries == (is_interrupting ? 1 : 0) &&
-            summary.last_cause.has_value() == is_interrupting &&
-            (!is_interrupting || (expected_failed > 0 && expected_degraded > 0));
+        const bool has_right_summary = summary.observations == gap && summary.failed == expected_failed &&
+                                       summary.degraded == expected_degraded &&
+                                       summary.last_cause.has_value() == is_interrupting &&
+                                       (!is_interrupting || (expected_failed > 0 && expected_degraded > 0));
         const bool is_right = is_newest && is_consecutive && has_right_summary && gap > 1;
         has_passed = is_right && has_passed;
-        std::println("{} | {} | {} | {} | {:.1f} | {:.1f} | {} | {} | {} | {} | {}", name, displayed,
-                     observation.number, gap - 1, age.count(),
-                     milliseconds{observation.since_previous.value_or(0ns)}.count(), summary.failed, summary.degraded,
-                     summary.warnings, summary.recoveries, is_right ? "ok" : "FAILED");
+        std::println("{} | {} | {} | {} | {:.1f} | {:.1f} | {} | {} | {}", name, displayed, observation.number, gap - 1,
+                     age.count(), milliseconds{observation.since_previous.value_or(0ns)}.count(), summary.failed,
+                     summary.degraded, is_right ? "ok" : "FAILED");
         displayed = observation.number;
     }
     engine.request_stop();
@@ -1185,12 +1145,12 @@ auto check_stalled_displays(std::chrono::seconds stall, int stalls) -> bool
 {
     std::println("{} stalls of {} per scenario at 100 ms, three independent engines", stalls, stall);
     std::println("scenario | displayed before | displayed after | skipped | age ms | since previous ms | failed | "
-                 "degraded | warnings | recoveries | result");
+                 "degraded | result");
     auto healthy = std::async(std::launch::async, &check_stalls, "healthy", false, stall, stalls);
     auto interrupted = std::async(std::launch::async, &check_stalls, "interrupted", true, stall, stalls);
     auto stopped = std::async(std::launch::async, &check_stopped_stalls, stall, stalls);
     bool has_passed = check(healthy.get(), "the display shows the newest observation, a gap and a consecutive pair");
-    has_passed = check(interrupted.get(), "the display also summarizes each failure and recovery") && has_passed;
+    has_passed = check(interrupted.get(), "the display also summarizes each failure") && has_passed;
     return check(stopped.get(), "stopping discards pending data") && has_passed;
 }
 
@@ -1214,7 +1174,6 @@ struct logged_observation
     bool is_successful;
     std::size_t processes;
     std::size_t with_cpu_usage;
-    std::size_t changes;
 };
 
 auto log_entry(const monitoring_observation& observation, steady::duration asleep) -> logged_observation
@@ -1225,15 +1184,12 @@ auto log_entry(const monitoring_observation& observation, steady::duration aslee
                              .since_previous = observation.since_previous};
     if (observation.outcome)
     {
-        const auto& [processes, departures, cause] = *observation.outcome;
-        const auto changed = std::ranges::count_if(
-            processes, [](const auto& process) { return process.change != process_change::none; });
+        const auto& [processes, cause] = *observation.outcome;
         const auto measured =
             std::ranges::count_if(processes, [](const auto& process) { return process.cpu_usage.has_value(); });
         entry.is_successful = !cause;
         entry.processes = processes.size();
         entry.with_cpu_usage = static_cast<std::size_t>(measured);
-        entry.changes = static_cast<std::size_t>(changed) + departures.size();
     }
     return entry;
 }
@@ -1248,23 +1204,22 @@ auto report_resume(std::chrono::milliseconds interval, std::span<const logged_ob
     -> bool
 {
     std::println("Interval {}", interval);
-    std::println("  number | ms awake since the resume | since previous ms | successful | processes | with CPU Usage | "
-                 "changes");
+    std::println("  number | ms awake since the resume | since previous ms | successful | processes | with CPU Usage");
     const auto first =
         std::ranges::find_if(log, [&resumed](const auto& entry) { return entry.asleep > resumed.asleep_before; });
     const auto shown_before = std::min<std::ptrdiff_t>(first - log.begin(), 3);
     for (const auto& entry : std::ranges::subrange{first - shown_before, log.end()})
     {
-        std::println("  {} | {:.0f} | {:.0f} | {} | {} | {} | {}", entry.number,
+        std::println("  {} | {:.0f} | {:.0f} | {} | {} | {}", entry.number,
                      milliseconds{entry.awake - resumed.awake}.count(),
                      milliseconds{entry.since_previous.value_or(0ns)}.count(), entry.is_successful, entry.processes,
-                     entry.with_cpu_usage, entry.changes);
+                     entry.with_cpu_usage);
     }
     if (!check(first != log.begin() && first != log.end(), "there are observations before and after the resume"))
     {
         return false;
     }
-    bool has_passed = check(first->is_successful && first->with_cpu_usage == 0 && first->changes == 0,
+    bool has_passed = check(first->is_successful && first->with_cpu_usage == 0,
                             "the first observation after the resume is a fresh baseline");
     // The engine looks for a resume every second.
     has_passed = check(first->awake - resumed.awake <= 2s, "it came within 2 s of the resume") && has_passed;

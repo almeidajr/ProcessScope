@@ -11,7 +11,7 @@ git rev-parse HEAD
 Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' | Select-Object CurrentBuild, UBR, DisplayVersion
 (Get-CimInstance Win32_Processor).Name
 whoami /groups
-cmake --preset x64-release && cmake --build --preset x64-release --target ProcessScope ProcessScopeGui
+cmake --preset x64-release && cmake --build --preset x64-release --target ProcessScope
 cl /nologo /O2 /MD /EHsc /std:c++23 /W4 /WX /permissive- /utf-8 /DNOMINMAX /DUNICODE /D_UNICODE /DWIN32_LEAN_AND_MEAN /Isrc /Iout/build/x64-release/vcpkg_installed/x64-windows/include docs/research/overhead.cpp out/build/x64-release/snapshot.lib advapi32.lib mincore.lib user32.lib /Foout/overhead.obj /Feout/overhead.exe
 ```
 
@@ -19,7 +19,7 @@ Pause other work and run one command at a time. Do not start or close programs d
 
 | Command | Duration | Measures |
 | --- | ---: | --- |
-| `./out/overhead.exe overhead 180` | 19 min | Engine and console processor use at 100, 500 and 1,000 ms |
+| `./out/overhead.exe overhead 180` | 10 min | Engine processor use at 100, 500 and 1,000 ms |
 | `./out/overhead.exe latency 200` | 10 min | Capture and handoff at the same intervals |
 | `./out/overhead.exe stop 100` | 2 min | Stops while idle, during capture and during delivery |
 | `./out/overhead.exe stall 30 10` | 5 min | Ten 30-second display stalls in each of three scenarios |
@@ -33,11 +33,11 @@ Pause other work and run one command at a time. Do not start or close programs d
 
 Smaller numbers give a quick trial of any mode, but not a result for the record. A trial shows that a mode works. It is too short to judge the limits, and other work on the computer can make it miss one.
 
-The `gui-` modes open `ProcessScopeGui.exe` without taking the foreground and close it at the end. Sign in, leave the session unlocked, and do not touch, cover or minimize the window. Build the probe and the GUI from the same commit, because the probe uses the command numbers of the GUI.
+The `gui-` modes open `ProcessScope.exe` without taking the foreground and close it at the end. Sign in, leave the session unlocked, and do not touch, cover or minimize the window. Build the probe and the GUI from the same commit, because the probe uses the command numbers of the GUI.
 
 ## Method
 
-**Overhead.** The probe runs the engine alone with a consumer that discards each observation. It then runs `ProcessScope.exe --monitor` in a console of its own with a hidden window and measures that process and its console host. Console overhead is the command minus the engine, plus the console host. It excludes drawing a visible window.
+**Overhead.** The probe runs the engine alone with a consumer that discards each observation. **GUI processor use** below shows the cost of the whole program.
 
 Two counters measure the same period:
 
@@ -53,14 +53,14 @@ The larger value of the two has to meet the target. At 180 seconds and 16 logica
 **Stalled display.** Three independent engines run at the same time at 100 ms:
 
 - *Healthy* stalls after each display. The next display must show the newest observation, a gap in the numbers and a comparison with the preceding capture. An added process whose CPU time grows by a different step in every capture shows which two captures were compared.
-- *Interrupted* also replaces captures with failures and then with Tool Help fallbacks during the middle third of each stall. The next display must show current native data and a summary with the exact counts, two warnings and one recovery. The summary has a fixed size.
+- *Interrupted* also replaces captures with failures and then with Tool Help fallbacks during the middle third of each stall. The next display must show current native data and a summary with the exact counts. The summary has a fixed size.
 - *Stopped* stops the engine halfway through a stall and discards the pending observation. The display must find nothing when it wakes up.
 
-**Sustained run.** The probe runs the shipping `--monitor` command without its output, which covers the engine, the formatting and the Ctrl+C handler. Once per second, before a capture, it reads its own Private Bytes and handle count into memory reserved before the warmup. It prints the medians of ten equal parts and fits a line through all samples. Growth is the larger of the difference between the first and last samples and that between the first and last medians. It must be at most 5 MiB. The median handle count must not rise. The slope is printed without a limit, because Private Bytes include free memory that the heap keeps.
+**Sustained run.** The probe runs the engine at 100 ms with a consumer that discards each observation. Once per second, before a capture, it reads its own Private Bytes and handle count into memory reserved before the warmup. It prints the medians of ten equal parts and fits a line through all samples. Growth is the larger of the difference between the first and last samples and that between the first and last medians. It must be at most 5 MiB. The median handle count must not rise. The slope is printed without a limit, because Private Bytes include free memory that the heap keeps.
 
 To find a leak, the probe counts the heap blocks in use before and after the recorded time, through [`Heap32Next`](https://learn.microsoft.com/en-us/windows/win32/api/tlhelp32/nf-tlhelp32-heap32next). It takes the median of five counts each time, because a capture in progress adds blocks for a moment. At most 500 more blocks may be in use afterwards. A leak in every capture of the full run would add at least 7,200 in the GUI and 36,000 in the engine. This check replaced a limit of 16 bytes per capture on the slope, which the GUI [failed without a leak](gui-final-checks.md#long-run). It does not see memory allocated outside the heaps.
 
-**Sleep.** Engines at 1 second and 60 seconds observe a real sleep. The first observation after the resume must have no CPU Usage and no changes, and come within 2 seconds awake, even though the 60-second engine was not due. The next one at 1 second must have CPU Usage again. The probe finds the resume by reading the Windows clocks itself every 10 ms. The trial first simulates a sleep that the engine notices, and then one that it misses, which the check has to reject.
+**Sleep.** Engines at 1 second and 60 seconds observe a real sleep. The first observation after the resume must have no CPU Usage and come within 2 seconds awake, even though the 60-second engine was not due. The next one at 1 second must have CPU Usage again. The probe finds the resume by reading the Windows clocks itself every 10 ms. The trial first simulates a sleep that the engine notices, and then one that it misses, which the check has to reject.
 
 **GUI processor use.** The probe opens the window, measures it at the default interval of 1 second, chooses 0.5 seconds through the window's menu command and measures again. It counts the whole process, captures included, with the same two counters as the overhead mode. The larger value has to stay within 0.25% of the machine at 1 second and 0.5% at 0.5 seconds.
 
@@ -80,6 +80,8 @@ To find a leak, the probe counts the heap blocks in use before and after the rec
 - Rare moments when closing. A capture takes a few milliseconds of each second, so 100 random closes hit about one. The automated tests cover closing during a capture and during delivery.
 
 ## Results at f432065
+
+**Console results.** Until version 0.2.0, ProcessScope was a console program. The results below that mention the console, `--monitor`, Ctrl+C or changes describe that program, and the probe no longer measures them.
 
 **Every measured target passed, with no regression found.** These runs follow the [refactor of the modules between capture and output](https://github.com/almeidajr/ProcessScope/issues/79). They used the full `overhead 180` and `latency 200`. The other modes were not repeated.
 
@@ -119,6 +121,8 @@ The median therefore depends on how many slow captures a run contains, and the c
 **No arguments.** Redirected to a file, the output kept its format: the header and 304 rows in PID order. It exited 0 with nothing on stderr.
 
 ## Results at 6b8202c
+
+These are [console results](#results-at-f432065) too. The sustained run included the text output.
 
 **Every measured target passed.** The [sleep and resume check](#sleep-and-resume) ran later, at 10138fc.
 

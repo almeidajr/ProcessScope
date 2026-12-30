@@ -1,12 +1,12 @@
 # Process Snapshot performance on Windows x64
 
-[Issue #44](https://github.com/almeidajr/ProcessScope/issues/44) measures the release [collector](../../src/collection.cpp) and [renderer](../../src/table.cpp) at e216603. Use these results for comparison on similar hardware and loads. No latency threshold applies.
+[Issue #44](https://github.com/almeidajr/ProcessScope/issues/44) measures the release [collector](../../src/collection.cpp) and the text table of the former console program at e216603. Use these results for comparison on similar hardware and loads. No latency threshold applies. The probe has dropped its table stage since, so it no longer prints render times. The results below are console results.
 
 ## Method
 
 Windows x64 26H2 build 26300.10253, filtered medium-integrity token, Ryzen 7 7800X3D (8 cores, 16 logical processors), 31.1 GiB usable RAM. MSVC 19.52.37035, Windows SDK 10.0.26100.0. Each stage starts a fresh [probe](performance.cpp) in the same session. PowerShell starts the requested number of sleeping copies without visible windows, lets them settle for two seconds and checks that they survive the stage. It stops, waits for and disposes each child before the next stage.
 
-- After ten warmups, time 200 fresh pairs with `steady_clock`. Collection runs through return of an owned `collected_snapshot` from `collect_processes()`. Rendering moves those rows into `process_table` and includes sorting, formatting and releasing the moved snapshot. Exclude command startup, output, table string destruction and checks. Reject fallback or failure. Check one line per row plus the header.
+- After ten warmups, time 200 fresh pairs with `steady_clock`. Collection runs through return of an owned `collected_snapshot` from `collect_processes()`. Rendering moved those rows into `process_table`, which no longer exists, and included sorting, formatting and releasing the moved snapshot. Exclude command startup, output and checks. Reject fallback or failure.
 - Record process counts for all timed captures. Sample probe handles after warmup and each timed pair. The launcher owns all child handles. Its counts are outside this measurement.
 - After timing, repeat collection twice with a forwarding query function through the [internal collector](../../src/collection_detail.h). Count retries after the initial 65,536-byte call and copy the successful buffer. Sum thread counts using offsets only after the collector accepts the records. These two observations describe nearby loads and cannot establish retries or thread counts for every timed call.
 

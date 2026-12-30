@@ -30,17 +30,9 @@ struct process_row
 
 using process_rows = std::vector<process_row>;
 
-enum class process_change : std::uint8_t
-{
-    none,
-    arrival,
-    unknown_continuity
-};
-
 struct observed_process
 {
     process_row row;
-    process_change change = process_change::none;
     // An unrounded percentage of the whole machine.
     std::optional<double> cpu_usage;
 };

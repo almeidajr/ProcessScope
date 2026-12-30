@@ -1,20 +1,24 @@
-#include "command.h"
-#include <cstddef>
-#include <cstdio>
+#include "main_window.h"
+#include "monitoring.h"
+#include <Windows.h>
 #include <cstdlib>
-#include <ranges>
-#include <span>
-#include <stop_token>
-#include <tuple>
+#include <exception>
 
-auto main(int argc, char* argv[]) -> int
-try
+auto WINAPI wWinMain(HINSTANCE /*instance*/, HINSTANCE /*previous*/, LPWSTR /*arguments*/, int /*show_command*/) -> int
 {
-    const auto arguments = std::span<const char* const>{argv, static_cast<std::size_t>(argc)} | std::views::drop(1);
-    return run_command(arguments, std::stop_source{}, {}, {});
-}
-catch (...)
-{
-    std::ignore = std::fputs("ProcessScope stopped after an unexpected error.\n", stderr);
-    return EXIT_FAILURE;
+    bool has_started = false;
+    try
+    {
+        main_window window{monitoring_api{}, {}};
+        has_started = true;
+        // The way the program was asked to show its window.
+        window.run(SW_SHOWDEFAULT);
+        return EXIT_SUCCESS;
+    }
+    catch (...)
+    {
+        const auto text = describe_failure(std::current_exception(), has_started);
+        MessageBoxW(nullptr, text.c_str(), L"ProcessScope", MB_ICONERROR);
+        return EXIT_FAILURE;
+    }
 }
