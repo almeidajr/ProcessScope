@@ -1,3 +1,4 @@
+#include "capture_failure.h"
 #include "collection.h"
 #include "monitoring.h"
 #include "monitoring_view.h"
@@ -26,6 +27,7 @@ static constexpr auto move_interval = 5s;
 static constexpr auto skipped_display_time = 5s;
 static constexpr auto hold_time = 3s;
 static constexpr auto mark_time = 3s;
+static constexpr auto recovery_display_time = 5s;
 
 static auto make_view() -> monitoring_view
 {
@@ -55,33 +57,37 @@ static auto bare_process(std::uint32_t pid, std::string name) -> observed_proces
     return {.row = {.info = {.pid = pid, .executable = std::move(name)}}, .cpu_usage = std::nullopt};
 }
 
-// The time also gives the number of the observation, because one completes every second.
-static void show_outcome(monitoring_view& view, std::chrono::seconds time,
-                         std::expected<observed_snapshot, collection_failure> outcome)
+// The time also gives the number of the observation, because one completes every second. Returns whether there is a new
+// message.
+static auto show_outcome(monitoring_view& view, std::chrono::seconds time,
+                         std::expected<observed_snapshot, collection_failure> outcome) -> bool
 {
-    view.observe({.number = static_cast<std::uint64_t>(time.count()) + 1,
-                  .completed_at = session_wall_start + time,
-                  .since_previous = std::nullopt,
-                  .notice = {},
-                  .outcome = std::move(outcome)},
-                 session_start + time);
+    const bool has_problem = !outcome || outcome->cause.has_value();
+    return view.observe({.number = static_cast<std::uint64_t>(time.count()) + 1,
+                         .completed_at = session_wall_start + time,
+                         .since_previous = std::nullopt,
+                         .notice = {},
+                         .outcome = std::move(outcome)},
+                        has_problem, session_start + time);
 }
 
-static void show(monitoring_view& view, std::chrono::seconds time, std::initializer_list<observed_process> processes)
+static auto show(monitoring_view& view, std::chrono::seconds time, std::initializer_list<observed_process> processes)
+    -> bool
 {
-    show_outcome(view, time,
-                 observed_snapshot{.processes = vector_of(processes), .departures = {}, .cause = std::nullopt});
+    return show_outcome(view, time,
+                        observed_snapshot{.processes = vector_of(processes), .departures = {}, .cause = std::nullopt});
 }
 
-static void show_degraded(monitoring_view& view, std::chrono::seconds time,
-                          std::initializer_list<observed_process> processes)
+static auto show_degraded(monitoring_view& view, std::chrono::seconds time,
+                          std::initializer_list<observed_process> processes) -> bool
 {
-    show_outcome(view, time, observed_snapshot{.processes = vector_of(processes), .departures = {}, .cause = denied});
+    return show_outcome(view, time,
+                        observed_snapshot{.processes = vector_of(processes), .departures = {}, .cause = denied});
 }
 
-static void show_failed(monitoring_view& view, std::chrono::seconds time)
+static auto show_failed(monitoring_view& view, std::chrono::seconds time) -> bool
 {
-    show_outcome(view, time, std::unexpected(collection_failure{.native = denied, .fallback = no_snapshot}));
+    return show_outcome(view, time, std::unexpected(collection_failure{.native = denied, .fallback = no_snapshot}));
 }
 
 static auto column(const monitoring_view& view, table_column shown) -> std::vector<std::string>
@@ -283,11 +289,15 @@ TEST(monitoring_view, marks_nothing_in_the_first_snapshot)
     EXPECT_EQ(names(view), texts({"a"}));
 }
 
-TEST(monitoring_view, marks_changes_after_skipped_observations_sleep_and_a_failure)
+TEST(monitoring_view, marks_changes_after_skipped_observations_sleep_a_failure_and_a_pause)
 {
     const auto show_nothing = [](monitoring_view&) { /* Skipped observations and sleep only take time. */ };
     const auto show_failure = [](monitoring_view& view) { show_failed(view, 1h - 1s); };
-    const std::initializer_list<void (*)(monitoring_view&)> interruptions = {show_nothing, show_failure};
+    const auto pause = [](monitoring_view& view) {
+        view.pause_or_resume(session_start + 1s);
+        view.pause_or_resume(session_start + 1h - 1s);
+    };
+    const std::initializer_list<void (*)(monitoring_view&)> interruptions = {show_nothing, show_failure, pause};
     for (const auto interrupt : interruptions)
     {
         auto view = make_view();
@@ -924,4 +934,177 @@ TEST(monitoring_view, sorts_and_updates_the_row_order_while_paused)
     EXPECT_EQ(pids(view), texts({"3", "1", "2"}));
     view.sort_by(table_column::name, session_start + 1s);
     EXPECT_EQ(pids(view), texts({"1", "2", "3"}));
+}
+
+static auto failure_of(capture_failure native) -> std::expected<observed_snapshot, collection_failure>
+{
+    return std::unexpected(collection_failure{.native = native, .fallback = no_snapshot});
+}
+
+using optional_message = std::optional<std::pair<message_kind, std::string>>;
+
+static auto message_of(const monitoring_view& view) -> optional_message
+{
+    return view.message().transform([](const auto& message) { return std::pair{message.kind, message.text}; });
+}
+
+// Empty if there is no message.
+static auto message_text(const monitoring_view& view) -> std::string
+{
+    return message_of(view).value_or(std::pair{message_kind::degraded, ""}).second;
+}
+
+static constexpr auto degraded_text =
+    "CPU Usage and memory are unavailable. Cause: NtQuerySystemInformation (NTSTATUS 0xffffffff)";
+static constexpr auto recovered_text = "Monitoring has recovered.";
+static constexpr auto missed_problem_text = "Some captures failed or were incomplete. Monitoring has recovered.";
+
+// As when the window was busy during a problem.
+static auto show_after_missed_problem(monitoring_view& view, std::chrono::seconds time) -> bool
+{
+    return view.observe({.number = static_cast<std::uint64_t>(time.count()) + 1,
+                         .completed_at = session_wall_start + time,
+                         .since_previous = std::nullopt,
+                         .notice = {},
+                         .outcome = {}},
+                        true, session_start + time);
+}
+
+TEST(monitoring_view, has_no_message_while_nothing_is_wrong)
+{
+    auto view = make_view();
+    EXPECT_EQ(message_of(view), std::nullopt);
+    EXPECT_FALSE(show(view, 0s, {process(1, "a", 1)}));
+    EXPECT_EQ(message_of(view), std::nullopt);
+}
+
+TEST(monitoring_view, reports_a_degraded_capture_and_then_its_recovery)
+{
+    auto view = make_view();
+    EXPECT_TRUE(show_degraded(view, 0s, {bare_process(1, "a")}));
+    EXPECT_EQ(message_of(view), (optional_message{{message_kind::degraded, degraded_text}}));
+    EXPECT_EQ(view.title(), "Degraded - ProcessScope");
+    EXPECT_TRUE(show(view, 1s, {process(1, "a")}));
+    EXPECT_EQ(message_of(view), (optional_message{{message_kind::recovered, recovered_text}}));
+    EXPECT_EQ(view.title(), "ProcessScope");
+}
+
+TEST(monitoring_view, reports_a_failed_capture_with_both_causes_and_the_time_of_the_table)
+{
+    auto view = make_view();
+    show(view, 0s, {process(1, "a", 1)});
+    EXPECT_TRUE(show_failed(view, 1s));
+    EXPECT_EQ(message_of(view),
+              (optional_message{{message_kind::failed,
+                                 "Could not read the process list. The table shows processes from 11:00:00. "
+                                 "Causes: NtQuerySystemInformation (NTSTATUS 0xffffffff); "
+                                 "CreateToolhelp32Snapshot failed (Windows error 5)"}}));
+    EXPECT_EQ(view.title(), "Failed - ProcessScope");
+}
+
+TEST(monitoring_view, reports_a_failed_capture_before_there_is_anything_to_show)
+{
+    auto view = make_view();
+    EXPECT_TRUE(show_failed(view, 0s));
+    EXPECT_EQ(message_text(view), "Could not read the process list. There is nothing to show yet. "
+                                  "Causes: NtQuerySystemInformation (NTSTATUS 0xffffffff); "
+                                  "CreateToolhelp32Snapshot failed (Windows error 5)");
+}
+
+TEST(monitoring_view, reports_a_lasting_problem_once_and_a_changed_cause_again)
+{
+    auto view = make_view();
+    constexpr native_failure other{.operation = native_operation::query, .status = -2};
+    EXPECT_TRUE(show_outcome(view, 0s, failure_of(denied)));
+    EXPECT_FALSE(show_outcome(view, 1s, failure_of(denied)));
+    EXPECT_TRUE(show_outcome(view, 2s, failure_of(other)));
+    EXPECT_TRUE(message_text(view).contains("(NTSTATUS 0xfffffffe)"));
+    EXPECT_TRUE(show_degraded(view, 3s, {bare_process(1, "a")}));
+    EXPECT_FALSE(show_degraded(view, 4s, {bare_process(1, "a")}));
+    EXPECT_EQ(message_text(view), degraded_text);
+}
+
+TEST(monitoring_view, shows_a_recovery_until_the_first_observation_after_five_seconds)
+{
+    auto view = make_view();
+    show_failed(view, 0s);
+    show(view, 1s, {process(1, "a")});
+    EXPECT_FALSE(show(view, recovery_display_time, {process(1, "a", 1)}));
+    EXPECT_EQ(message_text(view), recovered_text);
+    EXPECT_FALSE(show(view, 1s + recovery_display_time, {process(1, "a", 1)}));
+    EXPECT_EQ(message_of(view), std::nullopt);
+}
+
+TEST(monitoring_view, reports_a_problem_that_came_and_went_unseen_as_one_recovery)
+{
+    auto view = make_view();
+    show(view, 0s, {process(1, "a", 1)});
+    EXPECT_TRUE(show_after_missed_problem(view, 3s));
+    EXPECT_EQ(message_of(view), (optional_message{{message_kind::recovered, missed_problem_text}}));
+    EXPECT_FALSE(show(view, 4s, {process(1, "a", 1)}));
+    // Another one is reported too, for its own five seconds.
+    constexpr auto second = 6s;
+    EXPECT_TRUE(show_after_missed_problem(view, second));
+    show(view, 3s + recovery_display_time, {process(1, "a", 1)});
+    EXPECT_EQ(message_text(view), missed_problem_text);
+    show(view, second + recovery_display_time, {process(1, "a", 1)});
+    EXPECT_EQ(message_of(view), std::nullopt);
+}
+
+TEST(monitoring_view, reports_the_recovery_from_a_problem_on_display_even_if_another_one_was_missed)
+{
+    auto view = make_view();
+    show_failed(view, 0s);
+    EXPECT_TRUE(show_after_missed_problem(view, 3s));
+    EXPECT_EQ(message_text(view), recovered_text);
+}
+
+TEST(monitoring_view, keeps_a_problem_through_a_pause_until_an_observation_confirms_or_clears_it)
+{
+    auto view = make_view();
+    show_failed(view, 0s);
+    const auto text = message_text(view);
+    view.pause_or_resume(session_start);
+    EXPECT_EQ(message_text(view), text);
+    EXPECT_EQ(view.title(), "Paused - ProcessScope");
+    view.pause_or_resume(session_start);
+    EXPECT_EQ(message_text(view), text);
+    EXPECT_EQ(view.title(), "Failed - ProcessScope");
+    EXPECT_FALSE(show_failed(view, 0s));
+    view.choose_interval(five_seconds);
+    EXPECT_FALSE(show_failed(view, 0s));
+    EXPECT_EQ(message_text(view), text);
+    view.pause_or_resume(session_start);
+    view.pause_or_resume(session_start);
+    EXPECT_TRUE(show(view, 0s, {process(1, "a")}));
+    EXPECT_EQ(message_text(view), recovered_text);
+}
+
+TEST(monitoring_view, removes_a_recovery_message_on_pausing)
+{
+    auto view = make_view();
+    show_failed(view, 0s);
+    show(view, 1s, {process(1, "a")});
+    view.pause_or_resume(session_start + 1s);
+    EXPECT_EQ(message_of(view), std::nullopt);
+}
+
+TEST(monitoring_view, promises_no_cpu_usage_after_a_failure)
+{
+    auto view = make_view();
+    show(view, 0s, {process(1, "a")});
+    show_failed(view, 1s);
+    EXPECT_EQ(view.status_text(), "Processes: 1  \u{2022}  Updated: 11:00:00");
+}
+
+TEST(monitoring_view, still_selects_and_sorts_after_a_failure)
+{
+    auto view = make_view();
+    show(view, 0s, {process(1, "b", 2), process(2, "a", 1)});
+    show_failed(view, move_interval);
+    EXPECT_EQ(pids(view), texts({"1", "2"}));
+    select(view, 0);
+    sort_by(view, move_interval, table_column::name);
+    EXPECT_EQ(pids(view), texts({"2", "1"}));
+    EXPECT_EQ(position(view).first, 1U);
 }

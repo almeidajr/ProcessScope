@@ -56,6 +56,7 @@ class main_window
     void apply_style(const RECT& area);
     void limit_size(MINMAXINFO& limits) const;
     void lay_out() const;
+    void draw_message(const DRAWITEMSTRUCT& drawing) const;
     void start_monitoring();
     void change_session(session_change change);
     void open_interval_menu() const;
@@ -63,6 +64,9 @@ class main_window
     void show_rows() const;
     void show_sorting() const;
     void show_status() const;
+    // Announces a new message to screen readers.
+    void show_message(bool is_new) const;
+    void show_title() const;
     // Whether monitoring is running or paused.
     void show_state() const;
     void show_interval() const;
@@ -75,17 +79,20 @@ class main_window
     HWND window = nullptr;
     HWND pause_button = nullptr;
     HWND interval_button = nullptr;
-    // Gives the interval button a name without the arrow.
+    // Gives the interval button a name without the arrow, and makes the message bar a live region.
     wil::com_ptr<IAccPropServices> accessible_names =
         wil::CoCreateInstance<CAccPropServices, IAccPropServices>(CLSCTX_INPROC_SERVER);
     // Hidden. Its text is the accessible name of the table.
     HWND table_label = nullptr;
     HWND table = nullptr;
     HWND status_line = nullptr;
+    // Hidden while there is no message.
+    HWND message_bar = nullptr;
     style_settings settings;
     window_style style = choose_style(settings);
     wil::unique_hfont text_font;
     wil::unique_hfont number_font;
+    wil::unique_hfont icon_font;
     // Exists from WM_CREATE until WM_DESTROY.
     std::unique_ptr<system_theme> theme;
     // In the table or its header.

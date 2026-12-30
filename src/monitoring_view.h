@@ -73,6 +73,20 @@ enum class process_mark : std::uint8_t
     ended
 };
 
+enum class message_kind : std::uint8_t
+{
+    degraded,
+    failed,
+    recovered
+};
+
+// What the message bar shows.
+struct monitoring_message
+{
+    message_kind kind;
+    std::string text;
+};
+
 struct table_row
 {
     // Without measurements once it has ended.
@@ -99,7 +113,10 @@ class monitoring_view
     // The zone is for the times shown.
     explicit monitoring_view(const std::chrono::time_zone& local_zone);
 
-    void observe(monitoring_observation observation, std::chrono::steady_clock::time_point now);
+    // Also takes whether any observation since the last one shown had a problem, including this one. Returns whether
+    // there is a new message to announce.
+    auto observe(monitoring_observation observation, bool has_problem, std::chrono::steady_clock::time_point now)
+        -> bool;
 
     auto pause_or_resume(std::chrono::steady_clock::time_point now) -> session_change;
     // Takes an index of interval_choices.
@@ -121,6 +138,8 @@ class monitoring_view
     [[nodiscard]] auto position() const -> table_position;
     // The first row, from the given one and around the end, whose original name starts with the text.
     [[nodiscard]] auto find_name(std::string_view text, std::size_t first) const -> std::optional<std::size_t>;
+    // Empty while there is nothing to report.
+    [[nodiscard]] auto message() const -> const std::optional<monitoring_message>&;
     [[nodiscard]] auto status_text() const -> std::string;
     [[nodiscard]] auto title() const -> std::string;
     [[nodiscard]] auto pause_command_text() const -> std::string;
@@ -145,6 +164,9 @@ class monitoring_view
         std::chrono::steady_clock::time_point noticed_at;
     };
 
+    auto update_message(const std::optional<monitoring_problem>& problem, bool has_problem,
+                        std::chrono::steady_clock::time_point now) -> bool;
+    [[nodiscard]] auto describe(const monitoring_problem& problem) const -> monitoring_message;
     void forget_session();
     void release_rows(std::chrono::steady_clock::time_point now);
     void count_skipped(std::uint64_t number, std::chrono::steady_clock::time_point now);
@@ -173,4 +195,8 @@ class monitoring_view
     std::chrono::steady_clock::time_point last_shown;
     std::uint64_t last_number = 0;
     std::optional<skipped_observations> skipped;
+    // The one that the message describes.
+    std::optional<monitoring_problem> shown_problem;
+    std::optional<monitoring_message> current_message;
+    std::chrono::steady_clock::time_point recovered_at;
 };
