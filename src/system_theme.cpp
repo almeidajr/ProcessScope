@@ -1,4 +1,5 @@
 #include "system_theme.h"
+#include "window_style.h"
 #include <Windows.h>
 
 // These headers do not include what they need.
@@ -46,6 +47,14 @@ auto is_screen_reader_flag_set() -> bool
     return SystemParametersInfoW(SPI_GETSCREENREADER, 0, &is_set, 0) != FALSE && is_set != FALSE;
 }
 
+static auto has_contrast_theme() -> bool
+{
+    HIGHCONTRASTW contrast{};
+    contrast.cbSize = sizeof(contrast);
+    return SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(contrast), &contrast, 0) != FALSE &&
+           (contrast.dwFlags & HCF_HIGHCONTRASTON) != 0;
+}
+
 auto has_dark_theme() -> bool
 {
     // Windows accepts any name, but gives no color for one that it does not know.
@@ -55,10 +64,12 @@ auto has_dark_theme() -> bool
     return header && GetThemeColor(header.get(), HP_HEADERITEM, HIS_NORMAL, TMT_TEXTCOLOR, &text) >= 0;
 }
 
-void set_control_theme(HWND control, bool is_dark)
+void set_control_theme(HWND control, color_mode mode)
 {
-    // The default theme ignores the text color of a selected row.
-    THROW_IF_FAILED(SetWindowTheme(control, is_dark ? L"DarkMode_Explorer" : L"Explorer", nullptr));
+    using enum color_mode;
+    // The default theme ignores the text color of a selected row, but the others color the row under the pointer.
+    const auto* const theme = mode == dark ? L"DarkMode_Explorer" : L"Explorer";
+    THROW_IF_FAILED(SetWindowTheme(control, mode == contrast ? nullptr : theme, nullptr));
 }
 
 void set_bar_theme(HWND bar, bool is_dark)
@@ -102,9 +113,9 @@ class system_theme::listener
             PostMessageW(window, text_size_changed, text_percent_of(changed), 0);
         };
         text_size = values.TextScaleFactorChanged(winrt::auto_revoke, report_text_size);
-        const auto report_colors = [window](const view_management::UISettings& changed,
+        const auto report_colors = [window](const view_management::UISettings& /*changed*/,
                                             const winrt::Windows::Foundation::IInspectable& /*arguments*/) {
-            PostMessageW(window, colors_changed, WPARAM{is_dark_in(changed)}, LPARAM{has_dark_theme()});
+            PostMessageW(window, colors_outdated, 0, 0);
         };
         colors = values.ColorValuesChanged(winrt::auto_revoke, report_colors);
     }
@@ -114,9 +125,14 @@ class system_theme::listener
         return text_percent_of(values);
     }
 
-    [[nodiscard]] auto is_dark() const -> bool
+    [[nodiscard]] auto mode() const -> color_mode
     {
-        return is_dark_in(values);
+        using enum color_mode;
+        if (has_contrast_theme())
+        {
+            return contrast;
+        }
+        return is_dark_in(values) ? dark : light;
     }
 
   private:
@@ -134,7 +150,7 @@ auto system_theme::text_percent() const -> unsigned
     return settings->text_percent();
 }
 
-auto system_theme::is_dark() const -> bool
+auto system_theme::mode() const -> color_mode
 {
-    return settings->is_dark();
+    return settings->mode();
 }

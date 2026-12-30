@@ -7,6 +7,7 @@
 #include "snapshot.h"
 #include "stepped_engine.h"
 #include "system_theme.h"
+#include "window_style.h"
 #include <gtest/gtest.h>
 
 // These headers do not include what they need.
@@ -152,9 +153,14 @@ static auto center_pixel(HWND window) -> COLORREF
 }
 
 // Simulates a change of the Windows setting on a computer with the dark theme.
+static void set_mode(HWND window, color_mode mode)
+{
+    SendMessageW(window, colors_changed, std::to_underlying(mode), TRUE);
+}
+
 static void set_colors(HWND window, bool is_dark)
 {
-    SendMessageW(window, colors_changed, WPARAM{is_dark}, TRUE);
+    set_mode(window, is_dark ? color_mode::dark : color_mode::light);
 }
 
 TEST(main_window, paints_when_shown_without_activation)
@@ -1029,6 +1035,35 @@ TEST(main_window, colors_new_and_ended_rows_unless_they_are_selected)
         compare_row_colors);
 }
 
+// The row under the pointer has a color of its own in the themes of Windows.
+static void hover(HWND table, int row)
+{
+    SendMessageW(table, LVM_SETHOTITEM, static_cast<WPARAM>(row), 0);
+}
+
+static void expect_contrast_rows(HWND window)
+{
+    auto* const table = child(window, WC_LISTVIEWW);
+    const auto background = GetSysColor(COLOR_WINDOW);
+    // The dark colors must not stay.
+    set_colors(window, true);
+    set_mode(window, color_mode::contrast);
+    for (const int row : {0, 1, 2})
+    {
+        select(table, row);
+        hover(table, row);
+        expect_row_backgrounds(table, {background, background, background});
+        EXPECT_LT(reds_of_name(table, row).first, dark_grey);
+    }
+}
+
+TEST(main_window, uses_the_system_colors_for_every_row_with_a_contrast_theme)
+{
+    run_after(
+        {snapshot_of({process(1, "a", 0), process(2, "b", 0)}), snapshot_of({process(1, "a", 0), process(3, "c", 0)})},
+        expect_contrast_rows);
+}
+
 // The pixels at both ends of the row.
 static auto ends_of(HWND table, int row) -> std::vector<COLORREF>
 {
@@ -1048,6 +1083,9 @@ static void expect_outline(HWND window, bool is_expected)
         EXPECT_EQ(ends_of(table, 1) == vector_of({color, color}), is_expected);
         EXPECT_NE(ends_of(table, 0), vector_of({color, color}));
     }
+    set_mode(window, color_mode::contrast);
+    const auto text = GetSysColor(COLOR_WINDOWTEXT);
+    EXPECT_EQ(ends_of(table, 1) == vector_of({text, text}), is_expected);
 }
 
 TEST(main_window, outlines_the_selected_row_without_the_focus)
@@ -1133,6 +1171,44 @@ TEST(main_window, stays_light_without_the_dark_theme)
         EXPECT_EQ(background_of(child(window, WC_LISTVIEWW), 0), GetSysColor(COLOR_WINDOW));
         expect_readable_heading(window, false);
     });
+}
+
+TEST(main_window, turns_everything_light_with_a_contrast_theme)
+{
+    run_after({many_processes()}, [](HWND window) {
+        set_colors(window, true);
+        set_mode(window, color_mode::contrast);
+        expect_darkness(window, false);
+        expect_readable_heading(window, false);
+    });
+}
+
+static void leave_contrast_theme(stepped_window& target, HWND window)
+{
+    ASSERT_TRUE(is_signalled(target.engine.idle));
+    wait_until_shown(target);
+    auto* const table = child(window, WC_LISTVIEWW);
+    step(target.engine);
+    wait_until_shown(target);
+    const auto real_colors = {background_of(table, 0), background_of(table, 1)};
+    // Windows sends one of these last, but does not say which one.
+    for (const auto& [message, detail] : {std::pair{WM_SYSCOLORCHANGE, 0}, std::pair{WM_THEMECHANGED, 0},
+                                          std::pair{WM_SETTINGCHANGE, SPI_SETHIGHCONTRAST}})
+    {
+        set_mode(window, color_mode::contrast);
+        SendMessageW(window, message, static_cast<WPARAM>(detail), 0);
+        wait_until_shown(target);
+        const auto colors = {background_of(table, 0), background_of(table, 1)};
+        EXPECT_EQ(vector_of(colors), vector_of(real_colors)) << message;
+    }
+}
+
+TEST(main_window, returns_to_the_colors_of_windows_after_a_contrast_theme)
+{
+    stepped_window target{
+        .engine = {.results = vector_of<collection_result>(
+                       {snapshot_of({process(1, "a", 0)}), snapshot_of({process(1, "a", 0), process(2, "b", 0)})})}};
+    run_with(target.window, [&target](HWND window) { leave_contrast_theme(target, window); });
 }
 
 TEST(main_window, opens_with_the_colors_of_windows)
@@ -1635,6 +1711,16 @@ static auto is_menu_dark(stepped_window& target) -> bool
     return is_dark_pixel(color);
 }
 
+static void expect_highlighted_row_with_contrast_theme(HWND window)
+{
+    auto* const table = child(window, WC_LISTVIEWW);
+    set_mode(window, color_mode::contrast);
+    select(table, 1);
+    hover(table, 1);
+    expect_row_backgrounds(table, {GetSysColor(COLOR_WINDOW), GetSysColor(COLOR_HIGHLIGHT), GetSysColor(COLOR_WINDOW)});
+    EXPECT_EQ(reds_of_name(table, 1).second, GetRValue(GetSysColor(COLOR_HIGHLIGHTTEXT)));
+}
+
 static void open_menus_in_light_and_dark(stepped_window& target, HWND window)
 {
     expect_first_observation(target);
@@ -1652,6 +1738,10 @@ static void open_menus_in_light_and_dark(stepped_window& target, HWND window)
     }
     SendMessageW(window, colors_changed, TRUE, FALSE);
     expect_menus(false);
+    set_colors(window, true);
+    set_mode(window, color_mode::contrast);
+    expect_menus(false);
+    expect_highlighted_row_with_contrast_theme(window);
     // The table has the focus, whose own mark replaces the outline.
     expect_outline(window, false);
 }
@@ -1660,8 +1750,8 @@ static void open_menus_in_light_and_dark_on_own_desktop()
 {
     clear_key_state();
     const auto desktop = use_own_desktop();
-    stepped_window target{
-        .engine = {.results = vector_of<collection_result>({snapshot_of({process(1, "a", 0), process(2, "b", 0)})})}};
+    stepped_window target{.engine = {.results = vector_of<collection_result>(
+                                         {snapshot_of({process(1, "a", 0), process(2, "b", 0), process(3, "c", 0)})})}};
     run_on_own_desktop(target, desktop, open_menus_in_light_and_dark);
 }
 
@@ -2260,6 +2350,22 @@ static auto stopped_message() -> shown_message
             .end = L" Cause: invalid vector subscript"};
 }
 
+static void expect_bar_colors(HWND window, const shown_message& expected)
+{
+    // Windows cannot print this control by itself.
+    const auto whole = area_of(window);
+    const auto place = area_of(message_bar(window));
+    const POINT inside{.x = place.left - whole.left + 1, .y = place.top - whole.top + 1};
+    set_colors(window, true);
+    EXPECT_EQ(pixels_of(window, vector_of({inside})).front(), expected.dark_background);
+    const POINT corner{.x = inside.x - 1, .y = inside.y - 1};
+    set_mode(window, color_mode::contrast);
+    EXPECT_EQ(pixels_of(window, vector_of({corner, inside})),
+              vector_of({GetSysColor(COLOR_WINDOWTEXT), GetSysColor(COLOR_WINDOW)}));
+    set_colors(window, false);
+    EXPECT_EQ(pixels_of(window, vector_of({corner, inside})), vector_of({expected.background, expected.background}));
+}
+
 static void expect_message(HWND window, const shown_message& expected)
 {
     auto* const bar = message_bar(window);
@@ -2268,14 +2374,7 @@ static void expect_message(HWND window, const shown_message& expected)
     EXPECT_EQ(text.substr(0, expected.start.size()), expected.start);
     EXPECT_TRUE(text.ends_with(expected.end));
     EXPECT_EQ(text_of(window), expected.title);
-    // Windows cannot print this control by itself.
-    const auto whole = area_of(window);
-    const auto place = area_of(bar);
-    const POINT inside{.x = place.left - whole.left + 1, .y = place.top - whole.top + 1};
-    set_colors(window, true);
-    EXPECT_EQ(pixels_of(window, vector_of({inside})).front(), expected.dark_background);
-    set_colors(window, false);
-    EXPECT_EQ(pixels_of(window, vector_of({inside})).front(), expected.background);
+    expect_bar_colors(window, expected);
 }
 
 TEST(main_window, shows_each_message_in_the_bar_and_the_title)

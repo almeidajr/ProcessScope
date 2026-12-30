@@ -8,7 +8,7 @@ static constexpr std::string_view error_icon = "\u{ea39}";
 static constexpr std::string_view completed_icon = "\u{e930}";
 
 static constexpr color_style light{
-    .is_dark = false,
+    .mode = color_mode::light,
     .background = std::nullopt,
     .foreground = std::nullopt,
     .arrived_background = 0xDDF4DD,
@@ -21,7 +21,7 @@ static constexpr color_style light{
                   {.icon = error_icon, .icon_color = 0xC42B1C, .background = 0xFDE7E9}}}};
 
 static constexpr color_style dark{
-    .is_dark = true,
+    .mode = color_mode::dark,
     .background = 0x202020,
     .foreground = 0xFFFFFF,
     .arrived_background = 0x1E4226,
@@ -32,6 +32,29 @@ static constexpr color_style dark{
                   {.icon = error_icon, .icon_color = 0xFF99A4, .background = 0x442726},
                   {.icon = completed_icon, .icon_color = 0x6CCB5F, .background = 0x2B3D1B},
                   {.icon = error_icon, .icon_color = 0xFF99A4, .background = 0x442726}}}};
+
+// Only system colors.
+static constexpr color_style contrast{
+    .mode = color_mode::contrast,
+    .background = std::nullopt,
+    .foreground = std::nullopt,
+    .arrived_background = std::nullopt,
+    .ended_background = std::nullopt,
+    .ended_text = std::nullopt,
+    .selection_outline = std::nullopt,
+    .messages = {{{.icon = warning_icon, .icon_color = std::nullopt, .background = std::nullopt},
+                  {.icon = error_icon, .icon_color = std::nullopt, .background = std::nullopt},
+                  {.icon = completed_icon, .icon_color = std::nullopt, .background = std::nullopt},
+                  {.icon = error_icon, .icon_color = std::nullopt, .background = std::nullopt}}}};
+
+static auto choose_colors(const style_settings& settings) -> const color_style&
+{
+    if (settings.mode == color_mode::contrast)
+    {
+        return contrast;
+    }
+    return settings.mode == color_mode::dark && settings.has_dark_theme ? dark : light;
+}
 
 // The sizes at 100% display scaling and text size.
 static constexpr window_style base{
@@ -64,7 +87,7 @@ auto choose_style(const style_settings& settings) -> window_style
     };
     const auto scaled_text = [&scaled, percent = settings.text_percent](int size) { return scaled(size, percent); };
     auto style = base;
-    style.colors = settings.is_dark && settings.has_dark_theme ? dark : light;
+    style.colors = choose_colors(settings);
     style.text.size = scaled_text(base.text.size);
     style.numbers.size = scaled_text(base.numbers.size);
     style.button_height = scaled_text(base.button_height);

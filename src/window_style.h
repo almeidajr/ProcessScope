@@ -9,12 +9,20 @@
 inline constexpr unsigned base_dpi = 96;
 inline constexpr unsigned base_text_percent = 100;
 
+// The choice of the user in Windows.
+enum class color_mode : std::uint8_t
+{
+    light,
+    dark,
+    contrast
+};
+
 // The Windows settings that decide how the window looks.
 struct style_settings
 {
     unsigned display_dpi = base_dpi;
     unsigned text_percent = base_text_percent;
-    bool is_dark = false;
+    color_mode mode = color_mode::light;
     // Whether Windows has the theme that a dark window needs. Without it, the window stays light.
     bool has_dark_theme = false;
 };
@@ -29,22 +37,21 @@ struct message_style
 {
     // A character of the icon font.
     std::string_view icon;
-    std::uint32_t icon_color = 0;
-    std::uint32_t background = 0;
+    std::optional<std::uint32_t> icon_color;
+    std::optional<std::uint32_t> background;
 };
 
-// Colors as 0xRRGGBB.
+// Colors as 0xRRGGBB. An empty one is the system color of a window or its text.
 struct color_style
 {
-    bool is_dark = false;
-    // The system colors of a window if empty.
+    color_mode mode = color_mode::light;
     std::optional<std::uint32_t> background;
     std::optional<std::uint32_t> foreground;
-    std::uint32_t arrived_background = 0;
-    std::uint32_t ended_background = 0;
-    std::uint32_t ended_text = 0;
+    std::optional<std::uint32_t> arrived_background;
+    std::optional<std::uint32_t> ended_background;
+    std::optional<std::uint32_t> ended_text;
     // Around the selected row while the table does not have the focus.
-    std::uint32_t selection_outline = 0;
+    std::optional<std::uint32_t> selection_outline;
     // Indexed by message_kind.
     std::array<message_style, 4> messages{};
 };
