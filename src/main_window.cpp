@@ -207,14 +207,24 @@ static auto to_colorref(std::uint32_t color) -> COLORREF
     return std::byteswap(color) >> unused_bits;
 }
 
+static auto background_or_system(std::optional<std::uint32_t> color) -> COLORREF
+{
+    return color.has_value() ? to_colorref(*color) : GetSysColor(COLOR_WINDOW);
+}
+
+static auto foreground_or_system(std::optional<std::uint32_t> color) -> COLORREF
+{
+    return color.has_value() ? to_colorref(*color) : GetSysColor(COLOR_WINDOWTEXT);
+}
+
 static auto background_of(const window_style& style) -> COLORREF
 {
-    return style.colors.background.has_value() ? to_colorref(*style.colors.background) : GetSysColor(COLOR_WINDOW);
+    return background_or_system(style.colors.background);
 }
 
 static auto text_color_of(const window_style& style) -> COLORREF
 {
-    return style.colors.foreground.has_value() ? to_colorref(*style.colors.foreground) : GetSysColor(COLOR_WINDOWTEXT);
+    return foreground_or_system(style.colors.foreground);
 }
 
 // Belongs to Windows, and keeps the color until the next call for the canvas.
@@ -281,11 +291,30 @@ auto main_window::handle_message(UINT message, WPARAM wparam, LPARAM lparam) -> 
         apply_style(area_of(window));
         return 0;
     case colors_changed:
-        settings.is_dark = wparam != 0;
+        settings.mode = static_cast<color_mode>(wparam);
         settings.has_dark_theme = lparam != 0;
         style = choose_style(settings);
         apply_colors();
         return 0;
+    case colors_outdated:
+        SendMessageW(window, colors_changed, std::to_underlying(theme->mode()), LPARAM{has_dark_theme()});
+        return 0;
+    case WM_SYSCOLORCHANGE:
+        for (auto* const control : {table, table_header(table), status_line})
+        {
+            SendMessageW(control, message, wparam, lparam);
+        }
+        PostMessageW(window, colors_outdated, 0, 0);
+        return std::nullopt;
+    case WM_THEMECHANGED:
+        PostMessageW(window, colors_outdated, 0, 0);
+        return std::nullopt;
+    case WM_SETTINGCHANGE:
+        if (wparam == SPI_SETHIGHCONTRAST)
+        {
+            PostMessageW(window, colors_outdated, 0, 0);
+        }
+        return std::nullopt;
     case WM_SETFOCUS:
         SetFocus(table);
         return 0;
@@ -475,6 +504,11 @@ static void fill_cell(const std::vector<table_row>& rows, LVITEMW& item)
     std::ranges::copy_n(text.c_str(), std::ssize(text) + 1, item.pszText);
 }
 
+static auto is_selected(const NMCUSTOMDRAW& drawing) -> bool
+{
+    return SendMessageW(drawing.hdr.hwndFrom, LVM_GETITEMSTATE, drawing.dwItemSpec, LVIS_SELECTED) != 0;
+}
+
 // Windows draws the selection over the background.
 static void color_row(const std::vector<table_row>& rows, const window_style& style, NMLVCUSTOMDRAW& drawing)
 {
@@ -483,14 +517,23 @@ static void color_row(const std::vector<table_row>& rows, const window_style& st
     {
         return;
     }
+    if (style.colors.mode == color_mode::contrast)
+    {
+        const bool is_highlighted = is_selected(drawing.nmcd) && GetFocus() == drawing.nmcd.hdr.hwndFrom;
+        drawing.clrText = GetSysColor(is_highlighted ? COLOR_HIGHLIGHTTEXT : COLOR_WINDOWTEXT);
+        drawing.clrTextBk = GetSysColor(is_highlighted ? COLOR_HIGHLIGHT : COLOR_WINDOW);
+        // Otherwise the theme draws its own background, which need not fit the color of the text.
+        drawing.nmcd.uItemState &= ~UINT{CDIS_SELECTED};
+        return;
+    }
     if (const auto mark = rows.at(row).mark; mark == process_mark::arrived)
     {
-        drawing.clrTextBk = to_colorref(style.colors.arrived_background);
+        drawing.clrTextBk = background_or_system(style.colors.arrived_background);
     }
     else if (mark == process_mark::ended)
     {
-        drawing.clrTextBk = to_colorref(style.colors.ended_background);
-        drawing.clrText = to_colorref(style.colors.ended_text);
+        drawing.clrTextBk = background_or_system(style.colors.ended_background);
+        drawing.clrText = foreground_or_system(style.colors.ended_text);
     }
 }
 
@@ -498,15 +541,14 @@ static void color_row(const std::vector<table_row>& rows, const window_style& st
 static void outline_selection(const NMCUSTOMDRAW& drawing, const window_style& style)
 {
     auto* const table = drawing.hdr.hwndFrom;
-    if (drawing.dwDrawStage != CDDS_ITEMPOSTPAINT || GetFocus() == table ||
-        SendMessageW(table, LVM_GETITEMSTATE, drawing.dwItemSpec, LVIS_SELECTED) == 0)
+    if (drawing.dwDrawStage != CDDS_ITEMPOSTPAINT || GetFocus() == table || !is_selected(drawing))
     {
         return;
     }
     RECT row{};
     row.left = LVIR_BOUNDS;
     SendMessageW(table, LVM_GETITEMRECT, drawing.dwItemSpec, std::bit_cast<LPARAM>(&row));
-    FrameRect(drawing.hdc, &row, brush_for(drawing.hdc, to_colorref(style.colors.selection_outline)));
+    FrameRect(drawing.hdc, &row, brush_for(drawing.hdc, foreground_or_system(style.colors.selection_outline)));
 }
 
 static auto draw_cell(const NMLVCUSTOMDRAW& drawing, HFONT text, HFONT numbers) -> LRESULT
@@ -562,7 +604,7 @@ static auto position_in(HWND table) -> table_position
 auto main_window::handle_notification(LPARAM lparam) -> std::optional<LRESULT>
 {
     const auto& header = *std::bit_cast<const NMHDR*>(lparam);
-    if (header.hwndFrom == table_header(table) && header.code == NM_CUSTOMDRAW && style.colors.is_dark)
+    if (header.hwndFrom == table_header(table) && header.code == NM_CUSTOMDRAW && style.colors.mode == color_mode::dark)
     {
         return draw_heading(*std::bit_cast<const NMCUSTOMDRAW*>(lparam), style);
     }
@@ -705,7 +747,7 @@ void main_window::open_at_default_size()
 {
     settings = {.display_dpi = GetDpiForWindow(window),
                 .text_percent = theme->text_percent(),
-                .is_dark = theme->is_dark(),
+                .mode = theme->mode(),
                 .has_dark_theme = has_dark_theme()};
     const auto initial = choose_style(settings);
     MONITORINFO monitor{};
@@ -762,16 +804,17 @@ void main_window::apply_style(const RECT& area)
 
 void main_window::apply_colors() const
 {
+    const bool is_dark = style.colors.mode == color_mode::dark;
     for (auto* const control : {pause_button, interval_button, table})
     {
-        set_control_theme(control, style.colors.is_dark);
+        set_control_theme(control, style.colors.mode);
     }
     for (auto* const bar : {table_header(table), status_line})
     {
-        set_bar_theme(bar, style.colors.is_dark);
+        set_bar_theme(bar, is_dark);
     }
-    set_menu_theme(style.colors.is_dark);
-    const BOOL has_dark_title = style.colors.is_dark ? TRUE : FALSE;
+    set_menu_theme(is_dark);
+    const BOOL has_dark_title = is_dark ? TRUE : FALSE;
     // Only the title bar keeps the other colors if this fails.
     LOG_IF_FAILED(
         DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE, &has_dark_title, sizeof(has_dark_title)));
@@ -833,7 +876,11 @@ void main_window::draw_message(const DRAWITEMSTRUCT& drawing) const
     }
     const auto& look = style.colors.messages.at(std::to_underlying(message->kind));
     auto* const canvas = drawing.hDC;
-    FillRect(canvas, &drawing.rcItem, brush_for(canvas, to_colorref(look.background)));
+    FillRect(canvas, &drawing.rcItem, brush_for(canvas, background_or_system(look.background)));
+    if (style.colors.mode == color_mode::contrast)
+    {
+        FrameRect(canvas, &drawing.rcItem, brush_for(canvas, text_color_of(style)));
+    }
     SetBkMode(canvas, TRANSPARENT);
 
     // The icon and the first line have the same center.
@@ -844,7 +891,7 @@ void main_window::draw_message(const DRAWITEMSTRUCT& drawing) const
                .right = message_text_left(style),
                .bottom = style.message_padding + first_row};
     const auto previous = wil::SelectObject(canvas, fonts.icons.get());
-    SetTextColor(canvas, to_colorref(look.icon_color));
+    SetTextColor(canvas, foreground_or_system(look.icon_color));
     DrawTextW(canvas, to_utf16(look.icon).c_str(), -1, &place, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
 
     place = {.left = message_text_left(style),

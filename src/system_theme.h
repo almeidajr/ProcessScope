@@ -1,4 +1,5 @@
 #pragma once
+#include "window_style.h"
 #include <Windows.h>
 #include <memory>
 
@@ -6,8 +7,12 @@
 // use the first WM_USER numbers.
 inline constexpr UINT text_size_changed = WM_USER + 101;
 
-// Posted to the window when the Windows colors change. WPARAM: whether they are dark. LPARAM: has_dark_theme().
+// Sent to the window after colors_outdated. WPARAM: the color_mode. LPARAM: has_dark_theme().
 inline constexpr UINT colors_changed = WM_USER + 104;
+
+// Posted to the window without data when the Windows colors may have changed. Windows documents no order for the events
+// of a contrast theme, so the window reads the settings only when it handles this message, and the last state wins.
+inline constexpr UINT colors_outdated = WM_USER + 105;
 
 // Narrator does not set this flag.
 auto is_screen_reader_flag_set() -> bool;
@@ -16,7 +21,7 @@ auto is_screen_reader_flag_set() -> bool;
 auto has_dark_theme() -> bool;
 
 // For the table with its scroll bars, and for buttons.
-void set_control_theme(HWND control, bool is_dark);
+void set_control_theme(HWND control, color_mode mode);
 
 // For the header of the table and the status line. The dark one leaves the text of the header black.
 void set_bar_theme(HWND bar, bool is_dark);
@@ -36,7 +41,7 @@ class system_theme
     ~system_theme();
 
     [[nodiscard]] auto text_percent() const -> unsigned;
-    [[nodiscard]] auto is_dark() const -> bool;
+    [[nodiscard]] auto mode() const -> color_mode;
 
   private:
     // Keeps C++/WinRT out of this header.
