@@ -55,6 +55,7 @@ static constexpr WORD copy_selected_row = 120;
 static constexpr WORD first_sort_command = 130;
 static constexpr UINT_PTR input_reporter = 1;
 static constexpr UINT_PTR header_forwarder = 2;
+static constexpr UINT_PTR place_keeper = 3;
 
 // Invalid text becomes replacement characters.
 static auto to_utf16(std::string_view text) -> std::wstring
@@ -297,6 +298,15 @@ auto main_window::handle_message(UINT message, WPARAM wparam, LPARAM lparam) -> 
     case WM_SIZE:
         lay_out();
         return 0;
+    case WM_WINDOWPOSCHANGED:
+        // After a text size change, the title bar gets another height, but Windows can leave out WM_SIZE. It also keeps
+        // what the controls have drawn at their previous places.
+        if (status_line != nullptr && (std::bit_cast<const WINDOWPOS*>(lparam)->flags & SWP_FRAMECHANGED) != 0)
+        {
+            lay_out();
+            RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
+        }
+        return std::nullopt;
     case WM_GETMINMAXINFO:
         // The first one arrives before the controls exist.
         if (status_line != nullptr)
@@ -712,10 +722,32 @@ static auto CALLBACK forward_header_drawing(HWND table, UINT message, WPARAM wpa
     return DefSubclassProc(table, message, wparam, lparam);
 }
 
+// After a text size change, Windows moves every control back to its previous size, at any time after the new layout.
+// Only these moves are asynchronous.
+static auto CALLBACK keep_place(HWND control, UINT message, WPARAM wparam, LPARAM lparam, UINT_PTR /*id*/,
+                                DWORD_PTR /*data*/) noexcept -> LRESULT
+{
+    if (message == WM_WINDOWPOSCHANGING)
+    {
+        if (auto& change = *std::bit_cast<WINDOWPOS*>(lparam); (change.flags & SWP_ASYNCWINDOWPOS) != 0)
+        {
+            change.flags |= SWP_NOMOVE | SWP_NOSIZE;
+        }
+    }
+    if (message == WM_NCDESTROY)
+    {
+        RemoveWindowSubclass(control, &keep_place, place_keeper);
+    }
+    return DefSubclassProc(control, message, wparam, lparam);
+}
+
 static auto create_control(HWND parent, const wchar_t* type, DWORD style) -> HWND
 {
-    return THROW_LAST_ERROR_IF_NULL(CreateWindowExW(0, type, nullptr, WS_CHILD | WS_VISIBLE | style, 0, 0, 0, 0, parent,
-                                                    nullptr, wil::GetModuleInstanceHandle(), nullptr));
+    auto* const control =
+        THROW_LAST_ERROR_IF_NULL(CreateWindowExW(0, type, nullptr, WS_CHILD | WS_VISIBLE | style, 0, 0, 0, 0, parent,
+                                                 nullptr, wil::GetModuleInstanceHandle(), nullptr));
+    THROW_IF_WIN32_BOOL_FALSE(SetWindowSubclass(control, &keep_place, place_keeper, 0));
+    return control;
 }
 
 static auto create_button(HWND parent, WORD command) -> HWND
