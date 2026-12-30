@@ -16,6 +16,9 @@
 // Returns the result of a message, or nothing for the default handling.
 using message_handler = std::function<std::optional<LRESULT>(UINT message, WPARAM wparam, LPARAM lparam)>;
 
+// The window sends itself this message when another program blocks the clipboard. The default handling plays a sound.
+inline constexpr UINT copy_failed = WM_USER + 103;
+
 class main_window
 {
   public:
@@ -39,8 +42,13 @@ class main_window
     static auto CALLBACK procedure(HWND window, UINT message, WPARAM wparam, LPARAM lparam) noexcept -> LRESULT;
     auto try_handle(UINT message, WPARAM wparam, LPARAM lparam) noexcept -> std::optional<LRESULT>;
     auto handle_message(UINT message, WPARAM wparam, LPARAM lparam) -> std::optional<LRESULT>;
+    auto handle_command(WORD command) -> std::optional<LRESULT>;
     auto handle_notification(LPARAM lparam) -> std::optional<LRESULT>;
     void handle_table_input(UINT message, LPARAM lparam);
+
+    // Takes the LPARAM of WM_CONTEXTMENU.
+    void open_table_menu(LPARAM lparam);
+    void copy_row() const;
 
     void create_controls();
     void open_at_default_size();

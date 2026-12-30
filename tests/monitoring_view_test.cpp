@@ -711,6 +711,37 @@ TEST(monitoring_view, holds_the_rows_until_three_seconds_after_the_last_input)
     EXPECT_EQ(pids(view), texts({"3", "1", "2"}));
 }
 
+TEST(monitoring_view, holds_the_rows_from_opening_the_menu_until_three_seconds_after_it_closes)
+{
+    auto view = make_view();
+    show(view, 0s, {process(1, "a", 2), process(2, "b", 1)});
+    select(view, 1);
+    view.set_menu_open(true, session_start + 1s);
+    constexpr auto closing_time = 60s;
+    for (const auto time : {move_interval, closing_time})
+    {
+        show(view, time, {process(1, "a", 1), process(3, "c", 3)});
+        EXPECT_EQ(names(view), texts({"a", "b (ended)"}));
+        EXPECT_EQ(cpu_usages(view), texts({"1.0%", ""}));
+    }
+    view.set_menu_open(false, session_start + closing_time);
+    EXPECT_EQ(view.copied_text(), "b (ended)\t2\t\t\t");
+    show(view, closing_time + hold_time - 1s, {process(1, "a", 1), process(3, "c", 3)});
+    EXPECT_EQ(pids(view), texts({"1", "2"}));
+    show(view, closing_time + hold_time, {process(1, "a", 1), process(3, "c", 3)});
+    EXPECT_EQ(pids(view), texts({"3", "1"}));
+}
+
+TEST(monitoring_view, copies_the_selected_row_as_shown)
+{
+    auto view = make_view();
+    EXPECT_EQ(view.copied_text(), std::nullopt);
+    show(view, 0s, {process(1, "a", 2), process(2, "b\t", 1)});
+    EXPECT_EQ(view.copied_text(), std::nullopt);
+    view.set_position({.selected = 1, .focused = 0});
+    EXPECT_EQ(view.copied_text(), "b\\u0009\t2\t1.0%\t1.0\t2.0");
+}
+
 TEST(monitoring_view, fills_the_table_but_does_not_sort_it_while_it_is_in_use)
 {
     auto view = make_view();

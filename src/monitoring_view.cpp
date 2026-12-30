@@ -141,7 +141,7 @@ monitoring_view::monitoring_view(const std::chrono::time_zone& local_zone) : zon
 void monitoring_view::observe(monitoring_observation observation, std::chrono::steady_clock::time_point now)
 {
     count_skipped(observation.number, now);
-    if (last_input.has_value() && now - *last_input >= hold_time)
+    if (!is_menu_open && last_input.has_value() && now - *last_input >= hold_time)
     {
         last_input.reset();
     }
@@ -300,6 +300,12 @@ auto monitoring_view::hold_rows(std::chrono::steady_clock::time_point now) -> bo
     return !was_held;
 }
 
+void monitoring_view::set_menu_open(bool is_open, std::chrono::steady_clock::time_point now)
+{
+    is_menu_open = is_open;
+    last_input = now;
+}
+
 auto monitoring_view::sorting() const -> const table_sorting&
 {
     return current_sorting;
@@ -357,6 +363,14 @@ auto monitoring_view::find_name(std::string_view text, std::size_t first) const 
         }
     }
     return std::nullopt;
+}
+
+auto monitoring_view::copied_text() const -> std::optional<std::string>
+{
+    const auto selected = position().selected;
+    return selected.transform([this](auto row) {
+        return shown.at(row).cells | std::views::join_with('\t') | std::ranges::to<std::string>();
+    });
 }
 
 auto monitoring_view::status_text() const -> std::string
