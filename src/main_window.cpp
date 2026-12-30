@@ -1,4 +1,5 @@
 #include "main_window.h"
+#include <Windows.h>
 #include <bit>
 #include <cstdint>
 #include <cstdlib>
@@ -10,7 +11,6 @@
 #include <utility>
 #include <wil/result_macros.h>
 #include <wil/win32_helpers.h>
-#include <windows.h>
 
 static constexpr auto class_name = L"ProcessScope";
 
@@ -122,7 +122,7 @@ auto main_window::handle_message(UINT message, WPARAM wparam, LPARAM lparam) con
     return handler ? handler(message, wparam, lparam) : std::nullopt;
 }
 
-static auto error_code(const std::exception_ptr& failure) -> HRESULT
+static auto error_code(const std::exception_ptr& failure) noexcept -> HRESULT
 {
     try
     {

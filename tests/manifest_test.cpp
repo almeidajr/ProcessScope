@@ -1,7 +1,7 @@
 #include <gtest/gtest.h>
 
 // VersionHelpers.h does not include what it needs.
-#include <windows.h>
+#include <Windows.h>
 
 #include <VersionHelpers.h>
 #include <filesystem>

@@ -6,7 +6,7 @@
 
 #include <UIAutomationClient.h>
 #include <UIAutomationCore.h>
-#include <WTypesbase.h>
+#include <Windows.h>
 #include <bit>
 #include <chrono>
 #include <cstdlib>
@@ -15,7 +15,6 @@
 #include <optional>
 #include <print>
 #include <semaphore>
-#include <stdexcept>
 #include <string>
 #include <system_error>
 #include <thread>
@@ -23,7 +22,7 @@
 #include <wil/resource.h>
 #include <wil/result_macros.h>
 #include <wil/windowing.h>
-#include <windows.h>
+#include <wtypesbase.h>
 
 using namespace std::chrono_literals;
 
@@ -39,7 +38,7 @@ static void run_with(main_window& window, const auto& action)
         {
             action(handle);
         }
-        catch (const std::exception& error)
+        catch (const wil::ResultException& error)
         {
             ADD_FAILURE() << error.what();
         }
@@ -136,13 +135,13 @@ TEST(main_window, has_a_name_and_role_for_screen_readers)
     });
 }
 
-static auto failure_text(const auto& action) -> std::wstring
+template <typename exception> static auto failure_text(const auto& action) -> std::wstring
 {
     try
     {
         action();
     }
-    catch (...)
+    catch (const exception&)
     {
         return describe_failure(std::current_exception());
     }
@@ -152,13 +151,13 @@ static auto failure_text(const auto& action) -> std::wstring
 TEST(main_window, closes_after_a_failure_and_reports_the_first_one)
 {
     int handled = 0;
-    main_window* target = nullptr;
+    const main_window* target = nullptr;
     main_window window{[&handled, &target](UINT message, WPARAM, LPARAM) -> std::optional<LRESULT> {
         if (message == WM_APP)
         {
             ++handled;
             SendMessageW(target->handle(), WM_APP + 1, 0, 0);
-            throw std::runtime_error{"second"};
+            THROW_WIN32(ERROR_INVALID_DATA);
         }
         if (message == WM_APP + 1)
         {
@@ -169,7 +168,7 @@ TEST(main_window, closes_after_a_failure_and_reports_the_first_one)
     target = &window;
     PostMessageW(window.handle(), WM_APP, 0, 0);
     PostMessageW(window.handle(), WM_APP, 0, 0);
-    EXPECT_EQ(failure_text([&window] { window.run(SW_SHOWNOACTIVATE); }),
+    EXPECT_EQ(failure_text<wil::ResultException>([&window] { window.run(SW_SHOWNOACTIVATE); }),
               L"ProcessScope has to close because of an error.\n\nError code: 0x80070005");
     EXPECT_EQ(window.handle(), nullptr);
     EXPECT_EQ(handled, 1);
@@ -177,7 +176,7 @@ TEST(main_window, closes_after_a_failure_and_reports_the_first_one)
 
 TEST(main_window, reports_a_failure_to_start_without_a_pending_quit)
 {
-    EXPECT_EQ(failure_text([] {
+    EXPECT_EQ(failure_text<std::system_error>([] {
                   const main_window window{[](UINT message, WPARAM, LPARAM) -> std::optional<LRESULT> {
                       if (message == WM_CREATE)
                       {

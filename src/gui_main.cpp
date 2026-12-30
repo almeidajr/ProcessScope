@@ -1,7 +1,7 @@
 #include "main_window.h"
+#include <Windows.h>
 #include <cstdlib>
 #include <exception>
-#include <windows.h>
 
 auto WINAPI wWinMain(HINSTANCE /*instance*/, HINSTANCE /*previous*/, LPWSTR /*arguments*/, int /*show_command*/) -> int
 try
