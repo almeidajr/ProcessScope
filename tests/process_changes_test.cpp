@@ -39,7 +39,7 @@ static auto fallback(std::initializer_list<std::uint32_t> pids) -> attempt
 
 static auto failed() -> attempt
 {
-    return {.result = std::unexpected(collection_failure{.native = denied, .fallback = no_snapshot})};
+    return {.result = std::unexpected(both_failed)};
 }
 
 static auto describe(process_change change) -> std::string

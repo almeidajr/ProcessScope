@@ -17,6 +17,8 @@
 
 inline constexpr native_failure denied{.operation = native_operation::query, .status = -1};
 inline constexpr windows_failure no_snapshot{.operation = windows_operation::create_snapshot, .error = 5};
+inline constexpr windows_failure missing_export{.operation = windows_operation::resolve_export, .error = 127};
+inline constexpr collection_failure both_failed{.native = denied, .fallback = no_snapshot};
 
 inline auto degraded(capture_failure native) -> collected_snapshot
 {

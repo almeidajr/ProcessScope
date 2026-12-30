@@ -42,7 +42,7 @@ class main_window
     // Throws if the window cannot start.
     main_window(monitoring_api source, message_handler first_handler);
     // The last function reads the screen reader flag of Windows.
-    main_window(monitoring_api api, message_handler handler, std::function<bool()> read_screen_reader_flag);
+    main_window(monitoring_api source, message_handler first_handler, std::function<bool()> flag_reader);
     main_window(const main_window&) = delete;
     main_window(main_window&&) = delete;
     auto operator=(const main_window&) -> main_window& = delete;
@@ -119,5 +119,5 @@ class main_window
     std::exception_ptr failure;
 };
 
-// The text for the message box that reports why the program has to close.
-auto describe_failure(const std::exception_ptr& failure) -> std::wstring;
+// The text for the message box that reports why the program cannot start or has to close.
+auto describe_failure(const std::exception_ptr& failure, bool has_started) -> std::wstring;

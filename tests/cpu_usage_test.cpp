@@ -165,7 +165,7 @@ TEST(cpu_usage, never_spans_a_fallback_or_failed_attempt)
     auto listed = degraded(denied);
     listed.rows.push_back({.info = {.pid = ordinary_pid, .executable = "a"}});
     const attempt fallback{.result = listed};
-    const attempt failed{.result = std::unexpected(collection_failure{.native = denied, .fallback = no_snapshot})};
+    const attempt failed{.result = std::unexpected(both_failed)};
     const auto used = [](std::int64_t user) { return native({.user = user}); };
     const std::array script{used(0), fallback,          used(percent),    used(2 * percent),
                             failed,  used(3 * percent), used(4 * percent)};

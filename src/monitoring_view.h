@@ -211,7 +211,6 @@ class monitoring_view
 
     const std::chrono::time_zone* zone;
     monitoring_state state = monitoring_state::running;
-    // One second.
     std::size_t interval_index = 1;
     std::vector<table_row> shown;
     // Processes by PID that join the table when the rows next move.

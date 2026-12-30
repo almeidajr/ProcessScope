@@ -88,9 +88,12 @@ cmake --preset x64-debug
 cmake --build --preset x64-debug
 ctest --test-dir out/build/x64-debug --output-on-failure
 ./out/build/x64-debug/ProcessScope.exe
+./out/build/x64-debug/ProcessScopeGui.exe
 ```
 
-Use `x64-release` for a Release build. In Visual Studio, select the matching preset and run the `ProcessScope` target. The IDE also needs to use CMake 4.5 or newer.
+`ProcessScope.exe` is the console program described above. `ProcessScopeGui.exe` opens a window that monitors the same values continuously. It follows the Windows light, dark and contrast settings, and needs no options.
+
+Use `x64-release` for a Release build. In Visual Studio, select the matching preset and run the `ProcessScope` or `ProcessScopeGui` target. The IDE also needs to use CMake 4.5 or newer.
 
 The shared `x64-debug` and `x64-release` presets require `VCPKG_ROOT` to point to a vcpkg installation. Machine-specific settings can be placed in the gitignored `CMakeUserPresets.json`; the local presets on this machine use Visual Studio's bundled vcpkg.
 

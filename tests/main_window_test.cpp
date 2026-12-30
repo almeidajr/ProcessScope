@@ -244,7 +244,7 @@ TEST(main_window, has_a_name_and_role_for_screen_readers)
     });
 }
 
-template <typename exception> static auto failure_text(const auto& action) -> std::wstring
+template <typename exception> static auto failure_text(bool has_started, const auto& action) -> std::wstring
 {
     try
     {
@@ -252,9 +252,15 @@ template <typename exception> static auto failure_text(const auto& action) -> st
     }
     catch (const exception&)
     {
-        return describe_failure(std::current_exception());
+        return describe_failure(std::current_exception(), has_started);
     }
     return L"no failure";
+}
+
+// In the language of Windows.
+static auto windows_error_text(int error) -> std::wstring
+{
+    return std::filesystem::path{std::system_category().message(error), std::filesystem::path::auto_format}.wstring();
 }
 
 TEST(main_window, closes_after_a_failure_and_reports_the_first_one)
@@ -277,27 +283,39 @@ TEST(main_window, closes_after_a_failure_and_reports_the_first_one)
     target = &window;
     PostMessageW(window.handle(), test_message, 0, 0);
     PostMessageW(window.handle(), test_message, 0, 0);
-    EXPECT_EQ(failure_text<wil::ResultException>([&window] { window.run(SW_SHOWNOACTIVATE); }),
-              L"ProcessScope has to close because of an error.\n\nError code: 0x80070005");
+    EXPECT_EQ(failure_text<wil::ResultException>(true, [&window] { window.run(SW_SHOWNOACTIVATE); }),
+              std::format(L"ProcessScope has to close because of an error.\n\nCause: {}\nError code: 0x80070005",
+                          windows_error_text(ERROR_ACCESS_DENIED)));
     EXPECT_EQ(window.handle(), nullptr);
     EXPECT_EQ(handled, 1);
 }
 
 TEST(main_window, reports_a_failure_to_start_without_a_pending_quit)
 {
-    EXPECT_EQ(failure_text<std::system_error>([] {
-                  const main_window window{quiet_api(), [](UINT message, WPARAM, LPARAM) -> std::optional<LRESULT> {
-                                               if (message == WM_CREATE)
-                                               {
-                                                   throw std::system_error{ERROR_NOT_ENOUGH_MEMORY,
-                                                                           std::system_category()};
-                                               }
-                                               return std::nullopt;
-                                           }};
-              }),
-              L"ProcessScope has to close because of an error.\n\nError code: 0x80070008");
+    EXPECT_EQ(failure_text<std::system_error>(
+                  false,
+                  [] {
+                      const main_window window{quiet_api(), [](UINT message, WPARAM, LPARAM) -> std::optional<LRESULT> {
+                                                   if (message == WM_CREATE)
+                                                   {
+                                                       throw std::system_error{ERROR_NOT_ENOUGH_MEMORY,
+                                                                               std::system_category()};
+                                                   }
+                                                   return std::nullopt;
+                                               }};
+                  }),
+              std::format(L"ProcessScope could not start.\n\nCause: {}\nError code: 0x80070008",
+                          windows_error_text(ERROR_NOT_ENOUGH_MEMORY)));
     MSG quit{};
     EXPECT_EQ(PeekMessageW(&quit, nullptr, WM_QUIT, WM_QUIT, PM_REMOVE), FALSE);
+}
+
+TEST(main_window, describes_a_failure_with_the_accented_text_of_the_exception)
+{
+    EXPECT_EQ(
+        failure_text<std::invalid_argument>(
+            true, [] { throw std::invalid_argument{std::filesystem::path{std::wstring{L"A\u{e7}\u{e3}o"}}.string()}; }),
+        L"ProcessScope has to close because of an error.\n\nCause: A\u{e7}\u{e3}o\nError code: 0x80070057");
 }
 
 static auto child(HWND window, const wchar_t* type) -> HWND
@@ -828,9 +846,9 @@ static void use_table_and_status_line(stepped_window& target, HWND window)
     auto* const table = child(window, WC_LISTVIEWW);
     ASSERT_TRUE(is_signalled(target.engine.idle));
     wait_until_shown(target);
-    EXPECT_EQ(cells(table), vector_of({row_of({L"idle.exe", L"1", L"N/A", L"1.0", L"2.0"}),
+    EXPECT_EQ(cells(table), vector_of({row_of({L"caf\u{e9}.exe", L"3", L"N/A", L"1.0", L"2.0"}),
                                        row_of({L"gone.exe", L"2", L"N/A", L"1.0", L"2.0"}),
-                                       row_of({L"caf\u{e9}.exe", L"3", L"N/A", L"1.0", L"2.0"})}));
+                                       row_of({L"idle.exe", L"1", L"N/A", L"1.0", L"2.0"})}));
     step(target.engine);
     wait_until_shown(target);
     EXPECT_EQ(cells(table), vector_of({row_of({L"caf\u{e9}.exe", L"3", L"25.0%", L"1.0", L"2.0"}),
@@ -882,8 +900,8 @@ static auto position_after_move(int row) -> std::pair<int, int>
     std::pair<int, int> result;
     stepped_window target{
         .engine = {.results = vector_of<collection_result>(
-                       {snapshot_of({process(1, "idle", 0), process(2, "gone", 0), process(3, "busy", 0)}),
-                        snapshot_of({process(1, "idle", 0), process(3, "busy", ticks)})})}};
+                       {snapshot_of({process(1, "calm", 0), process(2, "gone", 0), process(3, "work", 0)}),
+                        snapshot_of({process(1, "calm", 0), process(3, "work", ticks)})})}};
     run_with(target.window, [&target, &result, row](HWND window) {
         auto* const table = child(window, WC_LISTVIEWW);
         ASSERT_TRUE(is_signalled(target.engine.idle));
@@ -891,8 +909,8 @@ static auto position_after_move(int row) -> std::pair<int, int>
         select(table, row);
         step(target.engine);
         wait_until_shown(target);
-        EXPECT_EQ(cell(table, {0, 0}), L"busy");
-        EXPECT_EQ(cell(table, {1, 0}), L"idle");
+        EXPECT_EQ(cell(table, {0, 0}), L"work");
+        EXPECT_EQ(cell(table, {1, 0}), L"calm");
         result = position(table);
     });
     return result;
@@ -1325,14 +1343,14 @@ static void sort_by_header(stepped_window& target, HWND window)
     ASSERT_TRUE(is_signalled(target.engine.idle));
     wait_until_shown(target);
     EXPECT_EQ(sorting_of(table), (std::tuple{L"Processes, sorted by CPU, descending", vector_of({0, 0, -1, 0, 0}),
-                                             vector_of<std::wstring>({L"1", L"2", L"3"})}));
+                                             vector_of<std::wstring>({L"2", L"3", L"1"})}));
     select(table, 0);
     click_first_header(table);
     EXPECT_TRUE(is_order_held(window));
-    EXPECT_EQ(position(table), (std::pair{2, 2}));
     EXPECT_EQ(sorting_of(table), (std::tuple{L"Processes, sorted by Name, ascending", vector_of({1, 0, 0, 0, 0}),
                                              vector_of<std::wstring>({L"2", L"3", L"1"})}));
     click_first_header(table);
+    EXPECT_EQ(position(table), (std::pair{2, 2}));
     EXPECT_EQ(sorting_of(table), (std::tuple{L"Processes, sorted by Name, descending", vector_of({-1, 0, 0, 0, 0}),
                                              vector_of<std::wstring>({L"1", L"3", L"2"})}));
 }
@@ -1555,13 +1573,13 @@ static auto focus_of(HWND window) -> HWND
 }
 
 // Uses the control with the focus.
-static void press(stepped_window& target, WPARAM key, bool with_alt)
+static void press(stepped_window& target, WPARAM key, bool is_alt_down)
 {
     auto* const focus = focus_of(target.window.handle());
     constexpr LPARAM alt_is_down = 0x2000'0000;
-    PostMessageW(focus, with_alt ? WM_SYSKEYDOWN : WM_KEYDOWN, key, with_alt ? alt_is_down : 0);
+    PostMessageW(focus, is_alt_down ? WM_SYSKEYDOWN : WM_KEYDOWN, key, is_alt_down ? alt_is_down : 0);
     wait_until_shown(target);
-    PostMessageW(focus, with_alt ? WM_SYSKEYUP : WM_KEYUP, key, with_alt ? alt_is_down : 0);
+    PostMessageW(focus, is_alt_down ? WM_SYSKEYUP : WM_KEYUP, key, is_alt_down ? alt_is_down : 0);
     // The key posts a character, whose command can post another message.
     wait_until_shown(target);
     wait_until_shown(target);
@@ -1569,10 +1587,10 @@ static void press(stepped_window& target, WPARAM key, bool with_alt)
 
 static auto is_paused(HWND window) -> bool
 {
-    const bool result = text_of(window) == L"Paused - ProcessScope";
-    EXPECT_EQ(text_of(pause_button(window)), result ? L"&Resume" : L"&Pause");
-    EXPECT_EQ(text_of(child(window, STATUSCLASSNAMEW)).ends_with(L"Paused"), result);
-    return result;
+    const bool has_paused_title = text_of(window) == L"Paused - ProcessScope";
+    EXPECT_EQ(text_of(pause_button(window)), has_paused_title ? L"&Resume" : L"&Pause");
+    EXPECT_EQ(text_of(child(window, STATUSCLASSNAMEW)).ends_with(L"Paused"), has_paused_title);
+    return has_paused_title;
 }
 
 // Null for a menu window that Windows keeps for later.
@@ -1781,7 +1799,6 @@ static void change_everything(HWND window, int rounds, std::counting_semaphore<>
     {
         set_colors(window, round % 2 == 0);
         change_display_scale(window, round % 2 == 0 ? double_dpi : USER_DEFAULT_SCREEN_DPI, suggested_area);
-        // Pauses and resumes.
         SendMessageW(window, WM_COMMAND, pause_or_resume_command, 0);
         SendMessageW(window, WM_COMMAND, pause_or_resume_command, 0);
         ASSERT_TRUE(is_signalled(captured));
@@ -1861,6 +1878,40 @@ static void move_focus_and_press_on_own_desktop()
 TEST(main_window, moves_between_the_buttons_and_the_table_with_tab)
 {
     EXPECT_EXIT(exit_after(move_focus_and_press_on_own_desktop), testing::ExitedWithCode(EXIT_SUCCESS), "");
+}
+
+static void leave_and_return(HWND window, HWND other)
+{
+    auto* const control = GetFocus();
+    SetActiveWindow(other);
+    EXPECT_EQ(GetFocus(), other);
+    SetActiveWindow(window);
+    EXPECT_EQ(GetFocus(), control);
+    ShowWindow(window, SW_MINIMIZE);
+    EXPECT_NE(GetFocus(), control);
+    ShowWindow(window, SW_RESTORE);
+    EXPECT_EQ(GetFocus(), control);
+}
+
+static void return_to_focused_control()
+{
+    const auto desktop = use_own_desktop();
+    const main_window window{quiet_api(), {}};
+    auto* const handle = window.handle();
+    const wil::unique_hwnd other{CreateWindowExW(0, WC_STATICW, nullptr, WS_POPUP | WS_VISIBLE, 0, 0, 1, 1, nullptr,
+                                                 nullptr, wil::GetModuleInstanceHandle(), nullptr)};
+    ShowWindow(handle, SW_SHOWNORMAL);
+    EXPECT_EQ(GetFocus(), child(handle, WC_LISTVIEWW));
+    for (auto* const control : {interval_button(handle), child(handle, WC_LISTVIEWW), pause_button(handle)})
+    {
+        SetFocus(control);
+        leave_and_return(handle, other.get());
+    }
+}
+
+TEST(main_window, returns_to_the_control_that_had_the_focus)
+{
+    EXPECT_EXIT(exit_after(return_to_focused_control), testing::ExitedWithCode(EXIT_SUCCESS), "");
 }
 
 static void expect_button(HWND button, const wchar_t* name)
@@ -2424,13 +2475,19 @@ class announcement_listener
   public:
     explicit announcement_listener(announcements& heard) : target{&heard} {}
 
-    auto STDMETHODCALLTYPE HandleAutomationEvent(IUIAutomationElement* sender, EVENTID /*event*/) -> HRESULT override
+    auto STDMETHODCALLTYPE HandleAutomationEvent(IUIAutomationElement* sender, EVENTID /*event*/) noexcept
+        -> HRESULT override
+    try
     {
         wil::unique_bstr name;
         const auto result = sender->get_CurrentName(&name);
         target->texts.emplace_back(name ? name.get() : L"");
         target->arrived.release(1);
         return result;
+    }
+    catch (...)
+    {
+        return wil::ResultFromCaughtException();
     }
 
   private:
@@ -2527,7 +2584,7 @@ TEST(main_window, closes_with_a_wake_up_and_changed_settings_still_queued)
     main_window window{stepped_api(engine), {}};
     ASSERT_TRUE(is_signalled(engine.idle));
     PostMessageW(window.handle(), text_size_changed, normal_text, 0);
-    PostMessageW(window.handle(), colors_changed, TRUE, TRUE);
+    PostMessageW(window.handle(), colors_outdated, 0, 0);
     SendMessageW(window.handle(), WM_CLOSE, 0, 0);
     window.run(SW_SHOWNOACTIVATE);
     EXPECT_EQ(window.handle(), nullptr);

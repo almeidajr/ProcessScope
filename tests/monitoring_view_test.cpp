@@ -93,7 +93,7 @@ static auto show_degraded(monitoring_view& view, std::chrono::seconds time,
 
 static auto show_failed(monitoring_view& view, std::chrono::seconds time) -> bool
 {
-    return show_outcome(view, time, std::unexpected(collection_failure{.native = denied, .fallback = no_snapshot}));
+    return show_outcome(view, time, std::unexpected(both_failed));
 }
 
 static auto column(const monitoring_view& view, table_column shown) -> std::vector<std::string>
@@ -156,6 +156,20 @@ TEST(monitoring_view, fills_from_the_first_observation_and_sorts_once_cpu_usage_
     EXPECT_EQ(pids(view), texts({"3", "4", "1", "2"}));
     show(view, move_interval + 1s, {process(1, "a", 4), process(3, "c", 3), process(4, "d", 2)});
     EXPECT_EQ(pids(view), texts({"1", "3", "4"}));
+}
+
+TEST(monitoring_view, fills_in_the_order_of_the_names_without_cpu_usage)
+{
+    const auto shows = {show, show_degraded};
+    for (const auto show_first : shows)
+    {
+        auto view = make_view();
+        show_first(view, 0s, {process(1, "c"), process(2, "a"), process(3, "B")});
+        EXPECT_EQ(names(view), texts({"a", "B", "c"}));
+        // Later ones join at the end.
+        show_degraded(view, move_interval, {process(1, "c"), process(2, "a"), process(3, "B"), process(4, "b")});
+        EXPECT_EQ(names(view), texts({"a", "B", "c", "b (new)"}));
+    }
 }
 
 TEST(monitoring_view, updates_values_in_place_between_moves)

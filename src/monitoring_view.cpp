@@ -204,6 +204,8 @@ auto monitoring_view::observe(monitoring_observation observation, observation_co
     if (is_first)
     {
         add_waiting(process_mark::none, now);
+        // Even without values for the sorted column, which leave the names.
+        sort_rows();
     }
     if (const bool is_due = is_first_sort || (!is_screen_reader_running && now - last_move >= move_interval);
         is_first || (is_due && !last_input.has_value()))
