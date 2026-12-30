@@ -25,3 +25,31 @@ Name Boolean variables, parameters and predicates so they read as affirmative st
 For example, a process can appear in a list even when access to its executable path is denied. Return the path lookup failure as a typed result and retain the process and data already collected. If a refresh cannot obtain a new snapshot and the caller can retain the previous one or offer a retry, return a typed refresh failure.
 
 Use GoogleTest and CTest for project tests. Exercise pure functions directly with fixed inputs and verify both successful results and failures that callers handle.
+
+## SonarQube rules
+
+CI blocks a PR on any new SonarQube issue, and SonarQube's C++ rules do not run locally. Apply these rules, which have failed earlier PRs, while writing:
+
+- **S3574:** Let a lambda deduce its return type when the deduced type is already the one you want.
+- **S7040:** Write escape sequences in delimited form, such as `\u{2026}` and `\x{1b}`.
+- **S6177:** Put `using enum` in a scope that names many constants of the same enum.
+- **S3806:** Match the on-disk letter case in `#include` paths, such as `<Windows.h>` and `<TlHelp32.h>`.
+- **S7172:** Test presence with `has_value()` when an `std::optional` or `std::expected` holds a value that itself converts to `bool`, such as an integer.
+- **S3608:** Name each captured variable in a lambda capture list.
+- **S6004:** Declare a variable in the `if` or `switch` initializer when only that statement uses it.
+- **S936:** Take a function's address with `&`, such as `&CreateToolhelp32Snapshot`.
+- **S2738, S1181:** Catch the specific type you can handle, such as `std::system_error`. Keep `catch (...)` and `catch (const std::exception&)` for `main` and `noexcept` boundaries.
+- **S112:** Throw a specific exception type, such as `std::system_error` or `std::invalid_argument`, in tests too.
+- **S5008:** Give a pointer a meaningful type, such as `HANDLE`, instead of `void*`.
+- **S1669:** Choose names other than context-sensitive keywords such as `module`, `import`, `final` and `override`.
+- **S5213:** Take a callable that is only used during the call as a template parameter. Keep `std::function` for callables that are stored.
+- **S1238:** Pass large structs, such as a table of API functions, by reference to `const`.
+- **S5827:** Use `auto` when the initializer already names the type.
+
+When SonarQube reports issues on a PR, list them before pushing the fix:
+
+```powershell
+(Invoke-RestMethod 'https://sonarcloud.io/api/issues/search?componentKeys=almeidajr_ProcessScope&pullRequest=<number>&resolved=false&ps=500').issues | Format-Table rule, component, line, message -Wrap
+```
+
+In the same PR as the fix, update the list above for every `cpp:` rule reported. Add a missing rule as one line with its key and what to write instead. If the rule is already listed, sharpen its wording so it covers the new case.
