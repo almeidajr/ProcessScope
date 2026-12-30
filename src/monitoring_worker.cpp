@@ -14,7 +14,7 @@ monitoring_worker::monitoring_worker(wake_function wake_window, monitoring_api e
 {
 }
 
-void monitoring_worker::start(std::chrono::milliseconds interval)
+void monitoring_worker::start(std::chrono::milliseconds interval) noexcept
 try
 {
     end_session();
@@ -52,7 +52,7 @@ auto monitoring_worker::take() -> monitoring_update
     return std::exchange(pending, {});
 }
 
-void monitoring_worker::run_session(const std::stop_token& stop, std::chrono::milliseconds interval)
+void monitoring_worker::run_session(const std::stop_token& stop, std::chrono::milliseconds interval) noexcept
 try
 {
     const auto consumer = [this, &stop](monitoring_observation observation) {

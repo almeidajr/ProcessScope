@@ -37,8 +37,9 @@ static void end_row(table_row& row)
 // For processes with the same PID.
 static auto is_same_process(const process_row& before, const process_row& now) -> bool
 {
-    return before.creation_time.has_value() && now.creation_time.has_value() ? before.creation_time == now.creation_time
-                                                     : before.info.executable == now.info.executable;
+    return before.creation_time.has_value() && now.creation_time.has_value()
+               ? before.creation_time == now.creation_time
+               : before.info.executable == now.info.executable;
 }
 
 static auto compare_names(std::string_view left, std::string_view right) -> std::strong_ordering
@@ -87,7 +88,8 @@ void monitoring_view::observe(monitoring_observation observation, std::chrono::s
                      .completed_at = observation.completed_at,
                      .is_awaiting_cpu_usage = !can_sort && !observation.outcome->cause};
     update_values(std::move(processes));
-    if (const bool is_first_sort = can_sort && !was_sorted; !last_move || is_first_sort || now - *last_move >= move_interval)
+    if (const bool is_first_sort = can_sort && !was_sorted;
+        !last_move || is_first_sort || now - *last_move >= move_interval)
     {
         move_rows(now);
     }

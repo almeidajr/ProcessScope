@@ -7,13 +7,12 @@
 #include <gtest/gtest.h>
 
 // These headers do not include what they need.
-#include <objbase.h>
 #include <Windows.h>
+#include <objbase.h>
 
 #include <CommCtrl.h>
 #include <UIAutomationClient.h>
 #include <UIAutomationCore.h>
-#include <WTypesbase.h>
 #include <atomic>
 #include <bit>
 #include <chrono>
@@ -27,7 +26,6 @@
 #include <print>
 #include <ranges>
 #include <semaphore>
-#include <stdexcept>
 #include <stop_token>
 #include <string>
 #include <system_error>
@@ -40,6 +38,7 @@
 #include <wil/result_macros.h>
 #include <wil/win32_helpers.h>
 #include <wil/windowing.h>
+#include <wtypesbase.h>
 
 using namespace std::chrono_literals;
 
@@ -78,7 +77,7 @@ static void run_with(main_window& window, const auto& action)
         {
             action(handle);
         }
-        catch (const std::exception& error)
+        catch (const wil::ResultException& error)
         {
             ADD_FAILURE() << error.what();
         }
@@ -132,6 +131,31 @@ TEST(main_window, paints_when_shown_without_activation)
     });
 }
 
+// A point beside the activity line, at the same place in every size of the icon.
+static auto tile_color(HICON icon) -> COLORREF
+{
+    ICONINFO parts{};
+    THROW_IF_WIN32_BOOL_FALSE(GetIconInfo(icon, &parts));
+    const wil::unique_hbitmap mask{parts.hbmMask};
+    const wil::unique_hbitmap color{parts.hbmColor};
+    const wil::unique_hdc memory{CreateCompatibleDC(nullptr)};
+    const auto selected = wil::SelectObject(memory.get(), color.get());
+    // The hot spot of an icon is its center.
+    return GetPixel(memory.get(), static_cast<int>(parts.xHotspot * 3 / 2), static_cast<int>(parts.yHotspot / 2));
+}
+
+TEST(main_window, shows_the_icon_of_the_program)
+{
+    constexpr COLORREF tile_blue = 0xD06F1F;
+    const main_window window{quiet_api(), {}};
+    for (const auto size : {GCLP_HICON, GCLP_HICONSM})
+    {
+        auto* const icon = std::bit_cast<HICON>(GetClassLongPtrW(window.handle(), size));
+        ASSERT_NE(icon, nullptr);
+        EXPECT_EQ(tile_color(icon), tile_blue);
+    }
+}
+
 TEST(main_window, has_a_name_and_role_for_screen_readers)
 {
     main_window window{quiet_api(), {}};
@@ -151,13 +175,13 @@ TEST(main_window, has_a_name_and_role_for_screen_readers)
     });
 }
 
-static auto failure_text(const auto& action) -> std::wstring
+template <typename exception> static auto failure_text(const auto& action) -> std::wstring
 {
     try
     {
         action();
     }
-    catch (...)
+    catch (const exception&)
     {
         return describe_failure(std::current_exception());
     }
@@ -167,13 +191,13 @@ static auto failure_text(const auto& action) -> std::wstring
 TEST(main_window, closes_after_a_failure_and_reports_the_first_one)
 {
     int handled = 0;
-    main_window* target = nullptr;
+    const main_window* target = nullptr;
     main_window window{quiet_api(), [&handled, &target](UINT message, WPARAM, LPARAM) -> std::optional<LRESULT> {
                            if (message == test_message)
                            {
                                ++handled;
                                SendMessageW(target->handle(), test_message + 1, 0, 0);
-                               throw std::runtime_error{"second"};
+                               THROW_WIN32(ERROR_INVALID_DATA);
                            }
                            if (message == test_message + 1)
                            {
@@ -184,7 +208,7 @@ TEST(main_window, closes_after_a_failure_and_reports_the_first_one)
     target = &window;
     PostMessageW(window.handle(), test_message, 0, 0);
     PostMessageW(window.handle(), test_message, 0, 0);
-    EXPECT_EQ(failure_text([&window] { window.run(SW_SHOWNOACTIVATE); }),
+    EXPECT_EQ(failure_text<wil::ResultException>([&window] { window.run(SW_SHOWNOACTIVATE); }),
               L"ProcessScope has to close because of an error.\n\nError code: 0x80070005");
     EXPECT_EQ(window.handle(), nullptr);
     EXPECT_EQ(handled, 1);
@@ -192,7 +216,7 @@ TEST(main_window, closes_after_a_failure_and_reports_the_first_one)
 
 TEST(main_window, reports_a_failure_to_start_without_a_pending_quit)
 {
-    EXPECT_EQ(failure_text([] {
+    EXPECT_EQ(failure_text<std::system_error>([] {
                   const main_window window{quiet_api(), [](UINT message, WPARAM, LPARAM) -> std::optional<LRESULT> {
                                                if (message == WM_CREATE)
                                                {
@@ -396,7 +420,7 @@ TEST(main_window, closes_after_an_engine_error)
 {
     const auto capture = [] -> collection_result { THROW_WIN32(ERROR_ACCESS_DENIED); };
     main_window window{{.capture = capture}, {}};
-    EXPECT_EQ(failure_text([&window] { window.run(SW_SHOWNOACTIVATE); }),
+    EXPECT_EQ(failure_text<wil::ResultException>([&window] { window.run(SW_SHOWNOACTIVATE); }),
               L"ProcessScope has to close because of an error.\n\nError code: 0x8007023e");
 }
 

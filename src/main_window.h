@@ -2,12 +2,12 @@
 #include "monitoring.h"
 #include "monitoring_view.h"
 #include "monitoring_worker.h"
+#include <Windows.h>
 #include <exception>
 #include <functional>
 #include <memory>
 #include <optional>
 #include <string>
-#include <windows.h>
 
 // Returns the result of a message, or nothing for the default handling.
 using message_handler = std::function<std::optional<LRESULT>(UINT message, WPARAM wparam, LPARAM lparam)>;

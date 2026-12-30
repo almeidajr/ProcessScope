@@ -213,8 +213,7 @@ TEST(monitoring_worker, drops_an_observation_when_the_session_ends_just_before_i
     auto api = stepped_api(engine);
     // The engine reads this once more after its last check for a stop.
     api.clock.time_asleep = [&worker, &ended, calls = 0]() mutable -> std::chrono::steady_clock::duration {
-        constexpr int calls_before_delivery = 3;
-        if (++calls == calls_before_delivery)
+        if (constexpr int calls_before_delivery = 3; ++calls == calls_before_delivery)
         {
             worker->end_session();
             ended.release(1);
@@ -271,10 +270,23 @@ TEST(monitoring_worker, starts_a_session_at_once_while_a_capture_of_the_previous
     EXPECT_EQ(taken_pid(worker), 2U);
 }
 
-// Destroys the worker on another thread, so that the test can act while the destructor waits.
-static auto destroy(std::optional<monitoring_worker>& worker) -> std::future<void>
+namespace
 {
-    return std::async(std::launch::async, [&worker] { worker.reset(); });
+
+struct destruction
+{
+    std::jthread thread;
+    std::future<void> done;
+};
+
+} // namespace
+
+// Destroys the worker on another thread, so that the test can act while the destructor waits.
+static auto destroy(std::optional<monitoring_worker>& worker) -> destruction
+{
+    std::packaged_task<void()> task{[&worker] { worker.reset(); }};
+    auto done = task.get_future();
+    return {.thread = std::jthread{std::move(task)}, .done = std::move(done)};
 }
 
 TEST(monitoring_worker, stops_while_idle)
@@ -284,7 +296,7 @@ TEST(monitoring_worker, stops_while_idle)
     std::optional<monitoring_worker> worker{std::in_place, wake_function_of(window), stepped_api(engine)};
     worker->start(second);
     ASSERT_TRUE(is_signalled(engine.idle));
-    EXPECT_EQ(destroy(worker).wait_for(deadline), std::future_status::ready);
+    EXPECT_EQ(destroy(worker).done.wait_for(deadline), std::future_status::ready);
 }
 
 TEST(monitoring_worker, stops_only_after_a_held_capture_returns)
@@ -298,9 +310,9 @@ TEST(monitoring_worker, stops_only_after_a_held_capture_returns)
     worker->start(second);
     ASSERT_TRUE(is_signalled(held.started));
     const auto stopped = destroy(worker);
-    EXPECT_EQ(stopped.wait_for(20ms), std::future_status::timeout);
+    EXPECT_EQ(stopped.done.wait_for(20ms), std::future_status::timeout);
     held.release.release(1);
-    EXPECT_EQ(stopped.wait_for(deadline), std::future_status::ready);
+    EXPECT_EQ(stopped.done.wait_for(deadline), std::future_status::ready);
     EXPECT_EQ(held.finished, 1U);
     EXPECT_TRUE(window.attempts.empty());
 }
@@ -322,7 +334,7 @@ TEST(monitoring_worker, stops_during_a_delivery)
     EXPECT_EQ(taken_number(*worker), std::nullopt);
     const auto stopped = destroy(worker);
     delivered.release(1);
-    EXPECT_EQ(stopped.wait_for(deadline), std::future_status::ready);
+    EXPECT_EQ(stopped.done.wait_for(deadline), std::future_status::ready);
 }
 
 namespace
@@ -357,7 +369,7 @@ static auto next_session(monitoring_worker& worker, std::counting_semaphore<>& w
 {
     while (is_signalled(woken))
     {
-        if (const auto session = taken_pid(worker))
+        if (const auto session = taken_pid(worker); session.has_value())
         {
             return session;
         }

@@ -38,7 +38,7 @@ class monitoring_worker
     monitoring_worker(wake_function wake_window, monitoring_api engine_api);
 
     // Replaces the running session. Errors arrive through take().
-    void start(std::chrono::milliseconds interval);
+    void start(std::chrono::milliseconds interval) noexcept;
 
     // Nothing from the session is handed over after this returns.
     void end_session();
@@ -46,7 +46,7 @@ class monitoring_worker
     [[nodiscard]] auto take() -> monitoring_update;
 
   private:
-    void run_session(const std::stop_token& stop, std::chrono::milliseconds interval);
+    void run_session(const std::stop_token& stop, std::chrono::milliseconds interval) noexcept;
     void hand_over(const std::stop_token& stop, monitoring_update update);
 
     wake_function wake;

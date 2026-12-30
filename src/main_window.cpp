@@ -55,6 +55,9 @@ main_window::main_window(monitoring_api api, message_handler handler)
     window_class.cbSize = sizeof(window_class);
     window_class.lpfnWndProc = &procedure;
     window_class.hInstance = instance;
+    // Windows also takes the small icon from this resource.
+    window_class.hIcon = LoadIconW(instance, L"app_icon");
+    THROW_LAST_ERROR_IF_NULL(window_class.hIcon);
     window_class.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     window_class.hbrBackground = GetSysColorBrush(COLOR_WINDOW);
     window_class.lpszClassName = class_name;
@@ -296,7 +299,7 @@ void main_window::show_rows() const
     }
 }
 
-static auto error_code(const std::exception_ptr& failure) -> HRESULT
+static auto error_code(const std::exception_ptr& failure) noexcept -> HRESULT
 {
     try
     {
