@@ -46,6 +46,28 @@ struct table_sorting
     bool is_descending;
 };
 
+struct interval_choice
+{
+    std::chrono::milliseconds length;
+    std::string_view text;
+};
+
+// Each text starts with its own character, which chooses it in the menu.
+inline constexpr std::array interval_choices{
+    interval_choice{.length = std::chrono::milliseconds{500}, .text = "0.5 seconds"},
+    interval_choice{.length = std::chrono::seconds{1}, .text = "1 second"},
+    interval_choice{.length = std::chrono::seconds{2}, .text = "2 seconds"},
+    interval_choice{.length = std::chrono::seconds{5}, .text = "5 seconds"},
+};
+
+// What a command means for the Monitoring Session.
+enum class session_change : std::uint8_t
+{
+    none,
+    start,
+    end
+};
+
 // What changed since the table last showed a process.
 enum class process_mark : std::uint8_t
 {
@@ -82,7 +104,13 @@ class monitoring_view
     // The zone is for the times shown.
     explicit monitoring_view(const std::chrono::time_zone& local_zone);
 
-    void observe(monitoring_observation observation, std::chrono::steady_clock::time_point now);
+    // While a screen reader runs, rows move only when the user asks for it. The flag alone does not reveal Narrator.
+    void observe(monitoring_observation observation, bool is_screen_reader_flag_set,
+                 std::chrono::steady_clock::time_point now);
+
+    auto pause_or_resume(std::chrono::steady_clock::time_point now) -> session_change;
+    // Takes an index of interval_choices.
+    auto choose_interval(std::size_t choice) -> session_change;
 
     // Choosing the current column again reverses the direction.
     void sort_by(table_column column, std::chrono::steady_clock::time_point now);
@@ -105,6 +133,11 @@ class monitoring_view
     // The selected row as shown, with a tab between the cells. Empty without a selected row.
     [[nodiscard]] auto copied_text() const -> std::optional<std::string>;
     [[nodiscard]] auto status_text() const -> std::string;
+    [[nodiscard]] auto title() const -> std::string;
+    [[nodiscard]] auto pause_command_text() const -> std::string;
+    [[nodiscard]] auto interval_command_text() const -> std::string;
+    // An index of interval_choices.
+    [[nodiscard]] auto chosen_interval() const -> std::size_t;
 
   private:
     struct snapshot_summary
@@ -123,6 +156,8 @@ class monitoring_view
         std::chrono::steady_clock::time_point noticed_at;
     };
 
+    void forget_session();
+    void release_rows(std::chrono::steady_clock::time_point now);
     void count_skipped(std::uint64_t number, std::chrono::steady_clock::time_point now);
     // Only two normal snapshots can tell for each process whether its continuity is unknown.
     void update_values(std::vector<observed_process> processes, bool can_mark_unknown);
@@ -133,6 +168,9 @@ class monitoring_view
     void sort_rows();
 
     const std::chrono::time_zone* zone;
+    bool is_paused = false;
+    // One second.
+    std::size_t interval_index = 1;
     std::vector<table_row> shown;
     // Processes by PID that join the table when the rows next move.
     std::multimap<std::uint32_t, observed_process> waiting;

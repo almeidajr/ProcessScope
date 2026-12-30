@@ -78,6 +78,16 @@ static auto compare_names(std::string_view left, std::string_view right) -> std:
                                                   [&fold](char one, char other) { return fold(one) <=> fold(other); });
 }
 
+static auto is_narrator_in(const std::vector<observed_process>& processes) -> bool
+{
+    return std::ranges::any_of(processes,
+                               [](const auto& process) {
+                                   return compare_names(process.row.info.executable, "Narrator.exe") ==
+                                          std::strong_ordering::equal;
+                               },
+                               {});
+}
+
 // Empty if the value is unavailable.
 static auto number_in(table_column column, const observed_process& process) -> std::optional<double>
 {
@@ -138,13 +148,11 @@ static auto is_before(const table_row& left, const table_row& right, const table
 
 monitoring_view::monitoring_view(const std::chrono::time_zone& local_zone) : zone{&local_zone} {}
 
-void monitoring_view::observe(monitoring_observation observation, std::chrono::steady_clock::time_point now)
+void monitoring_view::observe(monitoring_observation observation, bool is_screen_reader_flag_set,
+                              std::chrono::steady_clock::time_point now)
 {
     count_skipped(observation.number, now);
-    if (!is_menu_open && last_input.has_value() && now - *last_input >= hold_time)
-    {
-        last_input.reset();
-    }
+    release_rows(now);
     if (!observation.outcome)
     {
         return;
@@ -156,6 +164,7 @@ void monitoring_view::observe(monitoring_observation observation, std::chrono::s
     };
     const bool is_first = !last_snapshot.has_value();
     const bool is_first_sort = !was_sorted && has_values_in(current_sorting.column);
+    const bool is_screen_reader_running = is_screen_reader_flag_set || is_narrator_in(processes);
     const bool is_degraded = observation.outcome->cause.has_value();
     const bool can_mark_unknown = !is_first && !last_snapshot->is_degraded && !is_degraded;
     last_snapshot = {.process_count = processes.size(),
@@ -169,10 +178,47 @@ void monitoring_view::observe(monitoring_observation observation, std::chrono::s
     {
         add_waiting(process_mark::none, now);
     }
-    if (const bool is_due = is_first_sort || now - last_move >= move_interval;
+    if (const bool is_due = is_first_sort || (!is_screen_reader_running && now - last_move >= move_interval);
         is_first || (is_due && !last_input.has_value()))
     {
         move_rows(now);
+    }
+}
+
+auto monitoring_view::pause_or_resume(std::chrono::steady_clock::time_point now) -> session_change
+{
+    is_paused = !is_paused;
+    forget_session();
+    release_rows(now);
+    return is_paused ? session_change::end : session_change::start;
+}
+
+auto monitoring_view::choose_interval(std::size_t choice) -> session_change
+{
+    if (std::exchange(interval_index, choice) == choice || is_paused)
+    {
+        return session_change::none;
+    }
+    forget_session();
+    return session_change::start;
+}
+
+// Observation numbers start again with each session, and its first observation has no CPU Usage.
+void monitoring_view::forget_session()
+{
+    last_number = 0;
+    skipped.reset();
+    if (last_snapshot)
+    {
+        last_snapshot->is_awaiting_cpu_usage = false;
+    }
+}
+
+void monitoring_view::release_rows(std::chrono::steady_clock::time_point now)
+{
+    if (!is_menu_open && last_input.has_value() && now - *last_input >= hold_time)
+    {
+        last_input.reset();
     }
 }
 
@@ -297,7 +343,7 @@ auto monitoring_view::hold_rows(std::chrono::steady_clock::time_point now) -> bo
 {
     const bool was_held = last_input.has_value();
     last_input = now;
-    return !was_held;
+    return !was_held && !is_paused;
 }
 
 void monitoring_view::set_menu_open(bool is_open, std::chrono::steady_clock::time_point now)
@@ -377,7 +423,7 @@ auto monitoring_view::status_text() const -> std::string
 {
     if (!last_snapshot)
     {
-        return "Reading processes\u{2026}";
+        return is_paused ? "Paused" : "Reading processes\u{2026}";
     }
     const auto completed = zone->to_local(std::chrono::floor<std::chrono::seconds>(last_snapshot->completed_at));
     auto text = std::format("Processes: {}  \u{2022}  Updated: {:%T}", last_snapshot->process_count, completed);
@@ -393,7 +439,8 @@ auto monitoring_view::status_text() const -> std::string
     {
         text += "  \u{2022}  Processes may have restarted";
     }
-    if (last_input.has_value())
+    // While paused, no row moves by itself anyway.
+    if (last_input.has_value() && !is_paused)
     {
         text += "  \u{2022}  Order held while you use the table";
     }
@@ -401,5 +448,29 @@ auto monitoring_view::status_text() const -> std::string
     {
         text += std::format("  \u{2022}  Skipped observations: {}", skipped->count);
     }
+    if (is_paused)
+    {
+        text += "  \u{2022}  Paused";
+    }
     return text;
+}
+
+auto monitoring_view::title() const -> std::string
+{
+    return is_paused ? "Paused - ProcessScope" : "ProcessScope";
+}
+
+auto monitoring_view::pause_command_text() const -> std::string
+{
+    return is_paused ? "Resume" : "Pause";
+}
+
+auto monitoring_view::interval_command_text() const -> std::string
+{
+    return std::format("Interval: {}", interval_choices.at(interval_index).text);
+}
+
+auto monitoring_view::chosen_interval() const -> std::size_t
+{
+    return interval_index;
 }

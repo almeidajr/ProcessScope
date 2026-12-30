@@ -56,15 +56,20 @@ static auto bare_process(std::uint32_t pid, std::string name) -> observed_proces
 }
 
 // The time also gives the number of the observation, because one completes every second.
+static auto observation_at(std::chrono::seconds time, std::expected<observed_snapshot, collection_failure> outcome)
+    -> monitoring_observation
+{
+    return {.number = static_cast<std::uint64_t>(time.count()) + 1,
+            .completed_at = session_wall_start + time,
+            .since_previous = std::nullopt,
+            .notice = {},
+            .outcome = std::move(outcome)};
+}
+
 static void show_outcome(monitoring_view& view, std::chrono::seconds time,
                          std::expected<observed_snapshot, collection_failure> outcome)
 {
-    view.observe({.number = static_cast<std::uint64_t>(time.count()) + 1,
-                  .completed_at = session_wall_start + time,
-                  .since_previous = std::nullopt,
-                  .notice = {},
-                  .outcome = std::move(outcome)},
-                 session_start + time);
+    view.observe(observation_at(time, std::move(outcome)), false, session_start + time);
 }
 
 static void show(monitoring_view& view, std::chrono::seconds time, std::initializer_list<observed_process> processes)
@@ -792,6 +797,74 @@ TEST(monitoring_view, updates_the_rows_but_not_their_order_without_values_to_sor
     EXPECT_EQ(pids(view), texts({"1", "2", "3", "4"}));
 }
 
+static void show_with_screen_reader_flag(monitoring_view& view, std::chrono::seconds time,
+                                         std::initializer_list<observed_process> processes)
+{
+    view.observe(
+        observation_at(time,
+                       observed_snapshot{.processes = vector_of(processes), .departures = {}, .cause = std::nullopt}),
+        true, session_start + time);
+}
+
+TEST(monitoring_view, keeps_the_rows_still_while_the_screen_reader_flag_is_set)
+{
+    auto view = make_view();
+    show(view, 0s, {process(1, "a", 3), process(2, "b", 2)});
+    const auto changed = {process(1, "a", 1), process(3, "c", 4)};
+    const auto times = {move_interval, 2 * move_interval};
+    for (const auto time : times)
+    {
+        show_with_screen_reader_flag(view, time, changed);
+        EXPECT_EQ(names(view), texts({"a", "b (ended)"}));
+        EXPECT_EQ(cpu_usages(view), texts({"1.0%", ""}));
+        EXPECT_TRUE(view.status_text().contains("New processes waiting: 1"));
+    }
+    show(view, (2 * move_interval) + 1s, changed);
+    EXPECT_EQ(names(view), texts({"c (new)", "a"}));
+}
+
+TEST(monitoring_view, keeps_the_rows_still_while_narrator_runs)
+{
+    auto view = make_view();
+    show(view, 0s, {process(1, "a", 2), process(2, "b", 1)});
+    show(view, move_interval, {process(1, "a", 1), process(2, "b", 2), process(3, "NARRATOR.exe", 0)});
+    EXPECT_EQ(names(view), texts({"a", "b"}));
+    show_degraded(view, move_interval + 1s, {bare_process(1, "a"), bare_process(3, "Narrator.exe")});
+    EXPECT_EQ(names(view), texts({"a", "b (ended)"}));
+    show(view, move_interval + 2s, {process(1, "a", 1), process(4, "Narrator.exe.exe", 2)});
+    EXPECT_EQ(names(view), texts({"Narrator.exe.exe (new)", "a", "b (ended)"}));
+}
+
+TEST(monitoring_view, fills_and_sorts_the_table_once_while_a_screen_reader_runs)
+{
+    auto view = make_view();
+    show_with_screen_reader_flag(view, 0s, {process(1, "a"), process(2, "b")});
+    EXPECT_EQ(names(view), texts({"a", "b"}));
+    show_with_screen_reader_flag(view, 1s, {process(1, "a", 1), process(2, "b", 2)});
+    EXPECT_EQ(names(view), texts({"b", "a"}));
+    show_with_screen_reader_flag(view, 1s + move_interval, {process(1, "a", 2), process(2, "b", 1)});
+    EXPECT_EQ(names(view), texts({"b", "a"}));
+}
+
+TEST(monitoring_view, moves_the_rows_for_the_user_while_a_screen_reader_runs)
+{
+    const auto update_order = [](monitoring_view& view) { view.move_rows(session_start + 1s + mark_time); };
+    const auto sort = [](monitoring_view& view) {
+        view.sort_by(table_column::cpu_usage, session_start + 1s + mark_time);
+        view.sort_by(table_column::cpu_usage, session_start + 1s + mark_time);
+    };
+    const std::initializer_list<void (*)(monitoring_view&)> commands = {update_order, sort};
+    for (const auto move : commands)
+    {
+        auto view = make_view();
+        show(view, 0s, {process(1, "a", 3), process(2, "b", 2)});
+        show_with_screen_reader_flag(view, 1s, {process(1, "a", 3), process(3, "c", 4)});
+        show_with_screen_reader_flag(view, 1s + mark_time, {process(1, "a", 3), process(3, "c", 4)});
+        move(view);
+        EXPECT_EQ(names(view), texts({"c (new)", "a"}));
+    }
+}
+
 TEST(monitoring_view, keeps_the_table_after_a_failed_observation)
 {
     auto view = make_view();
@@ -844,4 +917,115 @@ TEST(monitoring_view, counts_skipped_observations_for_five_seconds)
     }
     show(view, 3s + skipped_display_time, {one});
     EXPECT_EQ(view.status_text(), "Processes: 1  \u{2022}  Updated: 11:00:08");
+}
+
+// Indexes of interval_choices.
+static constexpr std::size_t half_second = 0;
+static constexpr std::size_t one_second = 1;
+static constexpr std::size_t five_seconds = 3;
+
+TEST(monitoring_view, pauses_and_resumes_with_a_new_session)
+{
+    auto view = make_view();
+    EXPECT_EQ(view.title(), "ProcessScope");
+    EXPECT_EQ(view.pause_command_text(), "Pause");
+    show(view, 0s, {process(1, "a", 1)});
+    EXPECT_EQ(view.pause_or_resume(session_start), session_change::end);
+    EXPECT_EQ(view.title(), "Paused - ProcessScope");
+    EXPECT_EQ(view.pause_command_text(), "Resume");
+    EXPECT_EQ(view.status_text(), "Processes: 1  \u{2022}  Updated: 11:00:00  \u{2022}  Paused");
+    EXPECT_EQ(cpu_usages(view), texts({"1.0%"}));
+    EXPECT_EQ(view.pause_or_resume(session_start), session_change::start);
+    EXPECT_EQ(view.title(), "ProcessScope");
+    EXPECT_EQ(view.pause_command_text(), "Pause");
+    EXPECT_EQ(view.status_text(), "Processes: 1  \u{2022}  Updated: 11:00:00");
+}
+
+TEST(monitoring_view, can_pause_before_the_first_observation)
+{
+    auto view = make_view();
+    view.pause_or_resume(session_start);
+    EXPECT_EQ(view.status_text(), "Paused");
+    view.pause_or_resume(session_start);
+    EXPECT_EQ(view.status_text(), "Reading processes\u{2026}");
+}
+
+TEST(monitoring_view, starts_a_session_only_for_another_interval_while_running)
+{
+    auto view = make_view();
+    EXPECT_EQ(view.interval_command_text(), "Interval: 1 second");
+    EXPECT_EQ(view.choose_interval(one_second), session_change::none);
+    EXPECT_EQ(view.choose_interval(half_second), session_change::start);
+    EXPECT_EQ(view.interval_command_text(), "Interval: 0.5 seconds");
+    view.pause_or_resume(session_start);
+    EXPECT_EQ(view.choose_interval(five_seconds), session_change::none);
+    EXPECT_EQ(view.interval_command_text(), "Interval: 5 seconds");
+    EXPECT_EQ(view.pause_command_text(), "Resume");
+    EXPECT_EQ(view.pause_or_resume(session_start), session_change::start);
+    EXPECT_EQ(interval_choices.at(view.chosen_interval()).length, 5s);
+}
+
+// The first observations of a new session, after rows were already sorted by CPU Usage.
+static void expect_new_session(monitoring_view& view)
+{
+    EXPECT_FALSE(view.status_text().contains("Skipped"));
+    show(view, 0s, {process(1, "a"), process(2, "b")});
+    EXPECT_EQ(cpu_usages(view), texts({"N/A", "N/A"}));
+    EXPECT_EQ(pids(view), texts({"2", "1"}));
+    EXPECT_EQ(view.status_text(),
+              "Processes: 2  \u{2022}  Updated: 11:00:00  \u{2022}  CPU Usage appears after the next observation");
+    show(view, 2s, {process(1, "a", 1), process(2, "b", 2)});
+    EXPECT_EQ(cpu_usages(view), texts({"2.0%", "1.0%"}));
+    EXPECT_EQ(view.status_text(), "Processes: 2  \u{2022}  Updated: 11:00:02  \u{2022}  Skipped observations: 1");
+}
+
+TEST(monitoring_view, begins_again_with_each_session)
+{
+    auto view = make_view();
+    show(view, 4s, {process(1, "a", 1), process(2, "b", 2)});
+    EXPECT_TRUE(view.status_text().ends_with("Skipped observations: 4"));
+    view.choose_interval(five_seconds);
+    expect_new_session(view);
+    view.pause_or_resume(session_start);
+    view.pause_or_resume(session_start);
+    expect_new_session(view);
+}
+
+TEST(monitoring_view, does_not_announce_cpu_usage_after_the_session_ended)
+{
+    auto view = make_view();
+    show(view, 0s, {process(1, "a")});
+    view.pause_or_resume(session_start);
+    EXPECT_EQ(view.status_text(), "Processes: 1  \u{2022}  Updated: 11:00:00  \u{2022}  Paused");
+    view.pause_or_resume(session_start);
+    EXPECT_EQ(view.status_text(), "Processes: 1  \u{2022}  Updated: 11:00:00");
+}
+
+TEST(monitoring_view, reports_held_rows_only_while_running)
+{
+    auto view = make_view();
+    show(view, 0s, {process(1, "a", 1)});
+    view.hold_rows(session_start);
+    view.pause_or_resume(session_start);
+    EXPECT_FALSE(view.status_text().contains("Order held"));
+    EXPECT_FALSE(view.hold_rows(session_start + 1s));
+    view.pause_or_resume(session_start + 2s);
+    EXPECT_TRUE(view.status_text().ends_with("Order held while you use the table"));
+    view.pause_or_resume(session_start + 2s);
+    EXPECT_FALSE(view.hold_rows(session_start + 2s));
+    view.pause_or_resume(session_start + 2s + hold_time);
+    EXPECT_FALSE(view.status_text().contains("Order held"));
+}
+
+TEST(monitoring_view, sorts_and_updates_the_row_order_while_paused)
+{
+    auto view = make_view();
+    show(view, 0s, {process(1, "a", 1), process(2, "b", 2)});
+    show(view, 1s, {process(1, "a", 2), process(2, "b", 1), process(3, "c", 3)});
+    view.pause_or_resume(session_start + 1s);
+    EXPECT_EQ(pids(view), texts({"2", "1"}));
+    view.move_rows(session_start + 1s);
+    EXPECT_EQ(pids(view), texts({"3", "1", "2"}));
+    view.sort_by(table_column::name, session_start + 1s);
+    EXPECT_EQ(pids(view), texts({"1", "2", "3"}));
 }
