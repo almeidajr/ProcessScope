@@ -5,6 +5,7 @@
 #include "system_theme.h"
 #include "window_style.h"
 #include <Windows.h>
+#include <chrono>
 #include <exception>
 #include <functional>
 #include <memory>
@@ -54,7 +55,7 @@ class main_window
 
     monitoring_api api;
     message_handler handler;
-    monitoring_view view;
+    monitoring_view view{*std::chrono::current_zone()};
     HWND window = nullptr;
     // Hidden. Its text is the accessible name of the table.
     HWND table_label = nullptr;

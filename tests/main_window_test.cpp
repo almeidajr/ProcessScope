@@ -598,13 +598,13 @@ static void use_table_and_status_line(stepped_window& target, HWND window)
     wait_until_shown(target);
     EXPECT_EQ(cells(table), vector_of({row_of({L"idle.exe", L"1", L"N/A", L"1.0", L"2.0"}),
                                        row_of({L"gone.exe", L"2", L"N/A", L"1.0", L"2.0"}),
-                                       row_of({L"caf\u00e9.exe", L"3", L"N/A", L"1.0", L"2.0"})}));
+                                       row_of({L"caf\u{e9}.exe", L"3", L"N/A", L"1.0", L"2.0"})}));
     step(target.engine);
     wait_until_shown(target);
-    EXPECT_EQ(cells(table), vector_of({row_of({L"caf\u00e9.exe", L"3", L"25.0%", L"1.0", L"2.0"}),
+    EXPECT_EQ(cells(table), vector_of({row_of({L"caf\u{e9}.exe", L"3", L"25.0%", L"1.0", L"2.0"}),
                                        row_of({L"idle.exe", L"1", L"0.0%", L"1.0", L"2.0"}),
                                        row_of({L"gone.exe (ended)", L"2", L"", L"", L""})}));
-    EXPECT_TRUE(text_of(child(window, STATUSCLASSNAMEW)).starts_with(L"Processes: 2  \u2022  Updated: "));
+    EXPECT_TRUE(text_of(child(window, STATUSCLASSNAMEW)).starts_with(L"Processes: 2  \u{2022}  Updated: "));
 }
 
 TEST(main_window, shows_each_observation_in_the_table_and_the_status_line)
@@ -614,8 +614,8 @@ TEST(main_window, shows_each_observation_in_the_table_and_the_status_line)
     stepped_window target{
         .engine = {
             .results = vector_of<collection_result>(
-                {snapshot_of({process(1, "idle.exe", 0), process(2, "gone.exe", 0), process(3, "caf\u00e9.exe", 0)}),
-                 snapshot_of({process(1, "idle.exe", 0), process(3, "caf\u00e9.exe", quarter)})})}};
+                {snapshot_of({process(1, "idle.exe", 0), process(2, "gone.exe", 0), process(3, "caf\u{e9}.exe", 0)}),
+                 snapshot_of({process(1, "idle.exe", 0), process(3, "caf\u{e9}.exe", quarter)})})}};
     run_with(target.window, [&target](HWND window) { use_table_and_status_line(target, window); });
 }
 
@@ -681,7 +681,7 @@ static void wait_until_row_leaves(stepped_window& target, HWND window)
     wait_until_shown(target);
     select(table, 2);
     constexpr DWORD poll_milliseconds = 25;
-    for ([[maybe_unused]] const auto attempt : target.engine.results | std::views::drop(1))
+    for ([[maybe_unused]] const auto next : std::views::iota(std::size_t{1}, target.engine.results.size()))
     {
         if (cells(table).size() == 2)
         {
@@ -742,8 +742,14 @@ static auto darkest_red_of(HWND table, int row) -> int
             points.push_back({.x = across, .y = down});
         }
     }
-    const auto colors = pixels_of(table, points);
-    return std::ranges::min(colors | std::views::transform([](COLORREF color) { return int{GetRValue(color)}; }));
+    const auto red_of = [](COLORREF color) { return int{GetRValue(color)}; };
+    return red_of(std::ranges::min(pixels_of(table, points), {}, red_of));
+}
+
+static auto selected_background(HWND table, int row) -> COLORREF
+{
+    select(table, row);
+    return background_of(table, row);
 }
 
 static void compare_row_colors(stepped_window& target, HWND window)
@@ -760,12 +766,9 @@ static void compare_row_colors(stepped_window& target, HWND window)
     constexpr int grey = 0x5F;
     EXPECT_LT(darkest_red_of(table, 0), grey);
     EXPECT_GE(darkest_red_of(table, 1), grey);
-    select(table, 0);
-    const auto selection = background_of(table, 0);
-    select(table, 2);
-    EXPECT_EQ(background_of(table, 2), selection);
-    select(table, 1);
-    EXPECT_EQ(background_of(table, 1), selection);
+    const auto selection = selected_background(table, 0);
+    const auto marked_selections = {selected_background(table, 2), selected_background(table, 1)};
+    EXPECT_EQ(vector_of(marked_selections), vector_of({selection, selection}));
     EXPECT_GE(darkest_red_of(table, 1), grey);
 }
 
@@ -1052,7 +1055,7 @@ TEST(main_window, waits_for_a_running_capture_after_closing)
 {
     std::counting_semaphore<> started{0};
     std::counting_semaphore<> closing{0};
-    std::atomic<bool> has_returned = false;
+    std::atomic has_returned = false;
     const auto capture = [&started, &closing, &has_returned] {
         started.release(1);
         EXPECT_TRUE(is_signalled(closing));
@@ -1077,6 +1080,7 @@ static void run_with_full_queue()
     const auto capture = [thread = GetCurrentThreadId()] -> collection_result {
         while (PostThreadMessageW(thread, WM_NULL, 0, 0) != FALSE)
         {
+            // Until the queue is full.
         }
         THROW_WIN32(ERROR_ACCESS_DENIED);
     };

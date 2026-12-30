@@ -71,8 +71,7 @@ static auto to_utf8(std::wstring_view text) -> std::string
     return result;
 }
 
-main_window::main_window(monitoring_api api, message_handler handler)
-    : api{std::move(api)}, handler{std::move(handler)}, view{*std::chrono::current_zone()}
+main_window::main_window(monitoring_api api, message_handler handler) : api{std::move(api)}, handler{std::move(handler)}
 {
     auto* const instance = wil::GetModuleInstanceHandle();
     WNDCLASSEXW window_class{};
@@ -151,7 +150,7 @@ auto main_window::procedure(HWND window, UINT message, WPARAM wparam, LPARAM lpa
         SetWindowLongPtrW(window, GWLP_USERDATA, 0);
         self->window = nullptr;
     }
-    return result ? *result : DefWindowProcW(window, message, wparam, lparam);
+    return result.has_value() ? *result : DefWindowProcW(window, message, wparam, lparam);
 }
 
 auto main_window::try_handle(UINT message, WPARAM wparam, LPARAM lparam) noexcept -> std::optional<LRESULT>
@@ -193,7 +192,7 @@ auto main_window::handle_message(UINT message, WPARAM wparam, LPARAM lparam) -> 
         PostQuitMessage(EXIT_SUCCESS);
         return 0;
     }
-    if (const auto result = handler ? handler(message, wparam, lparam) : std::nullopt)
+    if (const auto result = handler ? handler(message, wparam, lparam) : std::nullopt; result.has_value())
     {
         return result;
     }
@@ -308,13 +307,12 @@ static constexpr LRESULT no_row = -1;
 
 static auto find_typed_name(const monitoring_view& view, const NMLVFINDITEMW& search) -> LRESULT
 {
-    constexpr UINT by_text = LVFI_STRING | LVFI_PARTIAL;
-    if ((search.lvfi.flags & by_text) == 0)
+    if (constexpr UINT by_text = LVFI_STRING | LVFI_PARTIAL; (search.lvfi.flags & by_text) == 0)
     {
         return no_row;
     }
     const auto row = view.find_name(to_utf8(search.lvfi.psz), static_cast<std::size_t>(std::max(search.iStart, 0)));
-    return row ? static_cast<LRESULT>(*row) : no_row;
+    return row.has_value() ? static_cast<LRESULT>(*row) : no_row;
 }
 
 static auto row_with(HWND table, UINT state) -> std::optional<std::size_t>
@@ -550,7 +548,7 @@ void main_window::show_update()
 static void move_state(HWND table, UINT state, std::optional<std::size_t> row)
 {
     LVITEMW item{};
-    item.state = row ? state : 0;
+    item.state = row.has_value() ? state : 0;
     item.stateMask = state;
     SendMessageW(table, LVM_SETITEMSTATE, row.value_or(static_cast<std::size_t>(no_row)), std::bit_cast<LPARAM>(&item));
 }
