@@ -46,7 +46,6 @@ static constexpr UINT table_input = WM_USER + 100;
 static constexpr UINT open_menu = WM_USER + 102;
 // Commands. The first numbers belong to standard buttons.
 static constexpr WORD update_row_order = 100;
-static constexpr WORD pause_or_resume = 101;
 static constexpr WORD choose_interval = 102;
 static constexpr WORD copy_selected_row = 120;
 // One for each column.
@@ -310,7 +309,7 @@ auto main_window::handle_command(WORD command) -> std::optional<LRESULT>
     case copy_selected_row:
         copy_row();
         return 0;
-    case pause_or_resume:
+    case pause_or_resume_command:
         change_session(view.pause_or_resume(std::chrono::steady_clock::now()));
         show_state();
         show_status();
@@ -580,7 +579,7 @@ void main_window::create_controls()
 {
     constexpr INITCOMMONCONTROLSEX classes{.dwSize = sizeof(classes), .dwICC = ICC_LISTVIEW_CLASSES | ICC_BAR_CLASSES};
     THROW_IF_WIN32_BOOL_FALSE(InitCommonControlsEx(&classes));
-    pause_button = create_button(window, pause_or_resume);
+    pause_button = create_button(window, pause_or_resume_command);
     interval_button = create_button(window, choose_interval);
     show_state();
     show_interval();
