@@ -35,6 +35,11 @@ inline constexpr std::array table_headings{
     column_heading{.text = "Private Bytes (MiB)", .is_right_aligned = true},
 };
 
+// The texts of the table's menu, each with its shortcut after a tab. "Sort by" opens a menu with the headings.
+inline constexpr std::string_view copy_command_text = "Copy\tCtrl+C";
+inline constexpr std::string_view sort_command_text = "Sort by";
+inline constexpr std::string_view update_order_command_text = "Update row order\tF5";
+
 struct table_sorting
 {
     table_column column;
@@ -137,6 +142,8 @@ class monitoring_view
     void move_rows(std::chrono::steady_clock::time_point now);
     // For mouse or keyboard input in the table. Returns whether this changes the status line.
     auto hold_rows(std::chrono::steady_clock::time_point now) -> bool;
+    // An open menu also holds the rows.
+    void set_menu_open(bool is_open, std::chrono::steady_clock::time_point now);
     // The selection and focus stay with their processes when rows move.
     void set_position(table_position position);
 
@@ -147,6 +154,8 @@ class monitoring_view
     [[nodiscard]] auto position() const -> table_position;
     // The first row, from the given one and around the end, whose original name starts with the text.
     [[nodiscard]] auto find_name(std::string_view text, std::size_t first) const -> std::optional<std::size_t>;
+    // The selected row as shown, with a tab between the cells. Empty without a selected row.
+    [[nodiscard]] auto copied_text() const -> std::optional<std::string>;
     // Empty while there is nothing to report.
     [[nodiscard]] auto message() const -> const std::optional<monitoring_message>&;
     [[nodiscard]] auto status_text() const -> std::string;
@@ -197,6 +206,7 @@ class monitoring_view
     std::chrono::steady_clock::time_point last_move;
     // Empty once the input no longer holds the rows.
     std::optional<std::chrono::steady_clock::time_point> last_input;
+    bool is_menu_open = false;
     table_sorting current_sorting{.column = table_column::cpu_usage, .is_descending = true};
     // By values of the current column.
     bool was_sorted = false;

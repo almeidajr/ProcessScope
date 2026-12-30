@@ -24,6 +24,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <exception>
 #include <expected>
@@ -356,6 +357,7 @@ struct stepped_window
     std::atomic<bool> is_screen_reader_flag_set = false;
     // Focus and selection events. Belongs to the window's thread.
     int focus_events = 0;
+    int failed_copies = 0;
     main_window window{api,
                        [this](UINT message, WPARAM, LPARAM) -> std::optional<LRESULT> {
                            if (message == test_message)
@@ -367,6 +369,7 @@ struct stepped_window
                                EXPECT_TRUE(is_signalled(released));
                            }
                            focus_events += message == focus_event_message ? 1 : 0;
+                           failed_copies += message == copy_failed ? 1 : 0;
                            return std::nullopt;
                        },
                        [this] { return bool{is_screen_reader_flag_set}; }};
@@ -1207,6 +1210,13 @@ static void change_row_count_with_focus()
 [[noreturn]] static void exit_after(const auto& test)
 {
     test();
+    // GoogleTest reports only what this process writes here.
+    const auto& result = *testing::UnitTest::GetInstance()->current_test_info()->result();
+    for (const int index : std::views::iota(0, result.total_part_count()))
+    {
+        const auto& failure = result.GetTestPartResult(index);
+        std::println(stderr, "Line {}: {}", failure.line_number(), failure.message());
+    }
     std::quick_exit(testing::Test::HasFailure() ? EXIT_FAILURE : EXIT_SUCCESS);
 }
 
@@ -1306,6 +1316,12 @@ static auto is_paused(HWND window) -> bool
     return result;
 }
 
+// Null for a menu window that Windows keeps for later.
+static auto menu_in(HWND menu_window) -> HMENU
+{
+    return std::bit_cast<HMENU>(SendMessageW(menu_window, MN_GETHMENU, 0, 0));
+}
+
 // Null if no menu is open.
 static auto menu_window(HWND window) -> HWND
 {
@@ -1314,7 +1330,7 @@ static auto menu_window(HWND window) -> HWND
         constexpr int size = 16;
         std::array<wchar_t, size> name{};
         GetClassNameW(candidate, name.data(), size);
-        if (std::wstring_view{name.data()} == L"#32768" && IsWindowVisible(candidate) != FALSE)
+        if (std::wstring_view{name.data()} == L"#32768" && menu_in(candidate) != nullptr)
         {
             found = candidate;
         }
@@ -1322,11 +1338,10 @@ static auto menu_window(HWND window) -> HWND
     return found;
 }
 
-// The texts, and whether each item has a bullet.
-static auto menu_items(HWND menu_window) -> std::vector<std::pair<std::wstring, bool>>
+// Each text, with "* " before an item with a bullet and "- " before a disabled one.
+static auto menu_items(HMENU menu) -> std::vector<std::wstring>
 {
-    auto* const menu = std::bit_cast<HMENU>(SendMessageW(menu_window, MN_GETHMENU, 0, 0));
-    std::vector<std::pair<std::wstring, bool>> items;
+    std::vector<std::wstring> items;
     for (const int index : std::views::iota(0, GetMenuItemCount(menu)))
     {
         std::wstring text(longest_text, L'\0');
@@ -1336,7 +1351,11 @@ static auto menu_items(HWND menu_window) -> std::vector<std::pair<std::wstring, 
         item.dwTypeData = text.data();
         item.cch = static_cast<UINT>(longest_text);
         THROW_IF_WIN32_BOOL_FALSE(GetMenuItemInfoW(menu, static_cast<UINT>(index), TRUE, &item));
-        items.emplace_back(text.c_str(), (item.fType & MFT_RADIOCHECK) != 0 && (item.fState & MFS_CHECKED) != 0);
+        // Now the length of the text.
+        text.resize(item.cch, L'\0');
+        const bool has_bullet = (item.fType & MFT_RADIOCHECK) != 0 && (item.fState & MFS_CHECKED) != 0;
+        const bool is_disabled = (item.fState & MFS_DISABLED) != 0;
+        items.push_back(std::format(L"{}{}{}", is_disabled ? L"- " : L"", has_bullet ? L"* " : L"", text));
     }
     return items;
 }
@@ -1485,9 +1504,7 @@ static void open_menu_through_ui_automation(stepped_window& target, HWND window)
     wait_until_shown(target);
     auto* const menu = menu_window(window);
     ASSERT_NE(menu, nullptr);
-    const auto expected = vector_of<std::pair<std::wstring, bool>>(
-        {{L"&0.5 seconds", false}, {L"&1 second", true}, {L"&2 seconds", false}, {L"&5 seconds", false}});
-    EXPECT_EQ(menu_items(menu), expected);
+    EXPECT_EQ(menu_items(menu_in(menu)), row_of({L"&0.5 seconds", L"* &1 second", L"&2 seconds", L"&5 seconds"}));
     press(target, '2', false);
     expect_button(interval_button(window), L"Interval: 2 seconds");
     // Closing the window also closes the menu.
@@ -1584,6 +1601,243 @@ TEST(main_window, scrolls_and_updates_the_row_order_while_paused)
     stepped_window target{.engine = {.results = vector_of<collection_result>({before, before, after})}};
     clear_key_state();
     run_with(target.window, [&target](HWND window) { use_paused_table(target, window); });
+}
+
+static void clear_clipboard()
+{
+    const auto clipboard = wil::open_clipboard(nullptr);
+    THROW_LAST_ERROR_IF(!clipboard);
+    THROW_IF_WIN32_BOOL_FALSE(EmptyClipboard());
+}
+
+// Runs the window with a menu and a clipboard that the user does not share. There is also no sound.
+static void run_on_own_window_station(std::vector<collection_result> results, const auto& action)
+{
+    // Windows gives all test processes of a user the same window station.
+    const wil::unique_mutex mutex{L"ProcessScopeTests"};
+    const auto turn = mutex.acquire(nullptr, INFINITE, FALSE);
+    const wil::unique_hwinsta station{CreateWindowStationW(nullptr, 0, WINSTA_ALL_ACCESS, nullptr)};
+    THROW_IF_WIN32_BOOL_FALSE(SetProcessWindowStation(station.get()));
+    const auto desktop = use_own_desktop();
+    clear_clipboard();
+    stepped_window target{.engine = {.results = std::move(results)}};
+    run_on_own_desktop(target, desktop, [&action](stepped_window& shown, HWND window) {
+        ASSERT_TRUE(is_signalled(shown.engine.idle));
+        wait_until_shown(shown);
+        action(shown, window);
+    });
+}
+
+// The shortcuts and the table read these keys from the state of the thread.
+static void hold_key(std::size_t key)
+{
+    constexpr std::size_t key_count = 256;
+    constexpr BYTE is_down = 0x80;
+    std::array<BYTE, key_count> keys{};
+    keys.at(key) = is_down;
+    THROW_IF_WIN32_BOOL_FALSE(SetKeyboardState(keys.data()));
+}
+
+static void expect_open_menu(stepped_window& target, bool is_open)
+{
+    // The first one can post a character or a message for the menu.
+    wait_until_shown(target);
+    wait_until_shown(target);
+    EXPECT_EQ(menu_window(target.window.handle()) != nullptr, is_open);
+}
+
+static void type_in_menu(stepped_window& target, std::initializer_list<int> keys)
+{
+    for (const int key : keys)
+    {
+        PostMessageW(target.window.handle(), WM_KEYDOWN, static_cast<WPARAM>(key), 0);
+    }
+    expect_open_menu(target, false);
+}
+
+// Closes the menu, whose copy item is enabled or not.
+static void expect_items(stepped_window& target, bool can_copy)
+{
+    expect_open_menu(target, true);
+    auto* const menu = menu_in(menu_window(target.window.handle()));
+    EXPECT_EQ(menu_items(menu),
+              row_of({can_copy ? L"Copy\tCtrl+C" : L"- Copy\tCtrl+C", L"Sort by", L"Update row order\tF5"}));
+    EXPECT_EQ(menu_items(GetSubMenu(menu, 1)),
+              row_of({L"Name", L"PID", L"* CPU", L"Working Set (MiB)", L"Private Bytes (MiB)"}));
+    EXPECT_TRUE(is_order_held(target.window.handle()));
+    type_in_menu(target, {VK_ESCAPE});
+}
+
+static void right_click(HWND control, POINT place)
+{
+    const auto point = MAKELPARAM(place.x, place.y);
+    PostMessageW(control, WM_RBUTTONDOWN, MK_RBUTTON, point);
+    PostMessageW(control, WM_RBUTTONUP, 0, point);
+}
+
+static void right_click_row(HWND table, int row)
+{
+    const auto area = row_area(table, row);
+    right_click(table, {.x = area.right - 1, .y = (area.top + area.bottom) / 2});
+}
+
+static void open_menu_with_mouse(stepped_window& target, HWND window)
+{
+    auto* const table = child(window, WC_LISTVIEWW);
+    right_click_row(table, 1);
+    expect_items(target, true);
+    EXPECT_EQ(position(table), (std::pair{1, 1}));
+    constexpr LONG inside = 8;
+    right_click(child(table, WC_HEADERW), {.x = inside, .y = inside});
+    expect_items(target, false);
+    EXPECT_EQ(position(table), (std::pair{1, 1}));
+    right_click(table, {.x = inside, .y = row_area(table, 1).bottom + inside});
+    expect_items(target, false);
+}
+
+static auto two_processes() -> std::vector<collection_result>
+{
+    return vector_of<collection_result>({snapshot_of({process(1, "a", 0), process(2, "b", 0)})});
+}
+
+static void open_menu_with_mouse_on_own_window_station()
+{
+    clear_key_state();
+    run_on_own_window_station(two_processes(), open_menu_with_mouse);
+}
+
+TEST(main_window, opens_a_menu_for_a_right_clicked_row_a_header_and_empty_space)
+{
+    EXPECT_EXIT(exit_after(open_menu_with_mouse_on_own_window_station), testing::ExitedWithCode(EXIT_SUCCESS), "");
+}
+
+static void open_menu_with_shift_f10(stepped_window& target, HWND window)
+{
+    auto* const table = child(window, WC_LISTVIEWW);
+    for (const bool is_selected : {false, true})
+    {
+        PostMessageW(table, WM_SYSKEYDOWN, VK_F10, 0);
+        expect_items(target, is_selected);
+        select(table, 1);
+    }
+}
+
+static void open_menu_with_shift_f10_on_own_window_station()
+{
+    hold_key(VK_SHIFT);
+    run_on_own_window_station(two_processes(), open_menu_with_shift_f10);
+}
+
+TEST(main_window, opens_the_menu_of_the_selected_row_with_shift_f10)
+{
+    EXPECT_EXIT(exit_after(open_menu_with_shift_f10_on_own_window_station), testing::ExitedWithCode(EXIT_SUCCESS), "");
+}
+
+// Asks for the menu of the selected row, as Windows does for the Menu key, and types the first characters of its items.
+static void choose(stepped_window& target, std::initializer_list<int> keys)
+{
+    auto* const table = child(target.window.handle(), WC_LISTVIEWW);
+    PostMessageW(table, WM_CONTEXTMENU, std::bit_cast<WPARAM>(table), -1);
+    expect_open_menu(target, true);
+    type_in_menu(target, keys);
+}
+
+// Empty if there is no text.
+static auto clipboard_text() -> std::wstring
+{
+    const auto clipboard = wil::open_clipboard(nullptr);
+    THROW_LAST_ERROR_IF(!clipboard);
+    auto* const data = GetClipboardData(CF_UNICODETEXT);
+    if (data == nullptr)
+    {
+        return {};
+    }
+    const wil::unique_hglobal_locked locked{data};
+    return static_cast<const wchar_t*>(locked.get());
+}
+
+static void sort_with_menu(stepped_window& target, HWND table)
+{
+    choose(target, {'S', 'N'});
+    EXPECT_EQ(sort_arrows(table), vector_of({1, 0, 0, 0, 0}));
+    EXPECT_EQ(pids(table), row_of({L"1", L"2"}));
+    choose(target, {'S', 'N'});
+    EXPECT_EQ(sort_arrows(table), vector_of({-1, 0, 0, 0, 0}));
+    EXPECT_EQ(pids(table), row_of({L"2", L"1"}));
+}
+
+static void use_menu_while_process_ends(stepped_window& target, HWND window)
+{
+    auto* const table = child(window, WC_LISTVIEWW);
+    sort_with_menu(target, table);
+    right_click_row(table, 0);
+    expect_open_menu(target, true);
+    step(target.engine);
+    wait_until_shown(target);
+    const auto ended = row_of({L"b (ended)", L"2", L"", L"", L""});
+    EXPECT_EQ(cells(table), vector_of({ended, row_of({L"a", L"1", L"0.0%", L"1.0", L"2.0"})}));
+    type_in_menu(target, {'C'});
+    EXPECT_EQ(clipboard_text(), L"b (ended)\t2\t\t\t");
+    choose(target, {'U'});
+    EXPECT_EQ(pids(table), row_of({L"3", L"2", L"1"}));
+    // Closing the window also closes the menu.
+    right_click_row(table, 0);
+    expect_open_menu(target, true);
+}
+
+static void use_menu_on_own_window_station()
+{
+    clear_key_state();
+    auto results = two_processes();
+    results.emplace_back(snapshot_of({process(1, "a", 0), process(3, "c", 0)}));
+    run_on_own_window_station(std::move(results), use_menu_while_process_ends);
+}
+
+TEST(main_window, sorts_updates_and_copies_a_process_that_ends_while_the_menu_is_open)
+{
+    EXPECT_EXIT(exit_after(use_menu_on_own_window_station), testing::ExitedWithCode(EXIT_SUCCESS), "");
+}
+
+// Without the focus in the table. Returns the text on the clipboard.
+static auto press_ctrl_c(stepped_window& target) -> std::wstring
+{
+    PostMessageW(child(target.window.handle(), STATUSCLASSNAMEW), WM_KEYDOWN, 'C', 0);
+    wait_until_shown(target);
+    return clipboard_text();
+}
+
+static void press_ctrl_c_while_blocked(stepped_window& target)
+{
+    const auto blocked = wil::open_clipboard(nullptr);
+    ASSERT_TRUE(blocked);
+    PostMessageW(target.window.handle(), WM_KEYDOWN, 'C', 0);
+    wait_until_shown(target);
+}
+
+static void copy_with_shortcut(stepped_window& target, HWND window)
+{
+    auto* const table = child(window, WC_LISTVIEWW);
+    EXPECT_EQ(press_ctrl_c(target), L"");
+    select(table, 0);
+    const auto* const first = L"a\t1\tN/A\t1.0\t2.0";
+    EXPECT_EQ(press_ctrl_c(target), first);
+    EXPECT_EQ(target.failed_copies, 0);
+    select(table, 1);
+    press_ctrl_c_while_blocked(target);
+    EXPECT_EQ(target.failed_copies, 1);
+    EXPECT_EQ(clipboard_text(), first);
+    EXPECT_EQ(press_ctrl_c(target), L"b\t2\tN/A\t1.0\t2.0");
+}
+
+static void copy_on_own_window_station()
+{
+    hold_key(VK_CONTROL);
+    run_on_own_window_station(two_processes(), copy_with_shortcut);
+}
+
+TEST(main_window, copies_the_selected_row_with_ctrl_c_unless_the_clipboard_is_blocked)
+{
+    EXPECT_EXIT(exit_after(copy_on_own_window_station), testing::ExitedWithCode(EXIT_SUCCESS), "");
 }
 
 namespace

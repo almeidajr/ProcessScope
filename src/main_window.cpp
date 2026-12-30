@@ -17,11 +17,13 @@
 #include <UIAutomationCoreApi.h>
 #include <Uxtheme.h>
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <exception>
 #include <format>
 #include <functional>
@@ -49,6 +51,9 @@ static constexpr UINT open_menu = WM_USER + 102;
 // Commands. The first numbers belong to standard buttons.
 static constexpr WORD update_row_order = 100;
 static constexpr WORD choose_interval = 102;
+static constexpr WORD copy_selected_row = 120;
+// One for each column.
+static constexpr WORD first_sort_command = 130;
 static constexpr UINT_PTR input_reporter = 1;
 
 // Invalid text becomes replacement characters.
@@ -133,8 +138,9 @@ auto main_window::handle() const -> HWND
 
 void main_window::run(int show_command)
 {
-    ACCEL update_key{.fVirt = FVIRTKEY, .key = VK_F5, .cmd = update_row_order};
-    const wil::unique_haccel shortcuts{CreateAcceleratorTableW(&update_key, 1)};
+    std::array keys{ACCEL{.fVirt = FVIRTKEY, .key = VK_F5, .cmd = update_row_order},
+                    ACCEL{.fVirt = FVIRTKEY | FCONTROL, .key = 'C', .cmd = copy_selected_row}};
+    const wil::unique_haccel shortcuts{CreateAcceleratorTableW(keys.data(), static_cast<int>(keys.size()))};
     THROW_LAST_ERROR_IF_NULL(shortcuts);
     ShowWindow(window, show_command);
     MSG message{};
@@ -202,6 +208,11 @@ static auto area_of(HWND window) -> RECT
     return area;
 }
 
+static auto table_header(HWND table) -> HWND
+{
+    return std::bit_cast<HWND>(SendMessageW(table, LVM_GETHEADER, 0, 0));
+}
+
 auto main_window::handle_message(UINT message, WPARAM wparam, LPARAM lparam) -> std::optional<LRESULT>
 {
     if (message == WM_DESTROY)
@@ -259,6 +270,17 @@ auto main_window::handle_message(UINT message, WPARAM wparam, LPARAM lparam) -> 
         return handle_notification(lparam);
     case WM_COMMAND:
         return handle_command(LOWORD(wparam));
+    case WM_CONTEXTMENU:
+        // The table also asks for its header.
+        if (std::bit_cast<HWND>(wparam) != table)
+        {
+            return std::nullopt;
+        }
+        open_table_menu(lparam);
+        return 0;
+    case copy_failed:
+        MessageBeep(MB_OK);
+        return 0;
     case DM_GETDEFID:
         // Enter presses the button with this number.
         return MAKELRESULT(GetDlgCtrlID(GetFocus()), DC_HASDEFID);
@@ -278,12 +300,23 @@ auto main_window::handle_message(UINT message, WPARAM wparam, LPARAM lparam) -> 
 
 auto main_window::handle_command(WORD command) -> std::optional<LRESULT>
 {
+    if (command >= first_sort_command && command < first_sort_command + table_headings.size())
+    {
+        view.sort_by(static_cast<table_column>(command - first_sort_command), std::chrono::steady_clock::now());
+        show_rows();
+        show_sorting();
+        show_status();
+        return 0;
+    }
     switch (command)
     {
     case update_row_order:
         view.move_rows(std::chrono::steady_clock::now());
         show_rows();
         show_status();
+        return 0;
+    case copy_selected_row:
+        copy_row();
         return 0;
     case pause_or_resume_command:
         change_session(view.pause_or_resume(std::chrono::steady_clock::now()));
@@ -306,6 +339,95 @@ auto main_window::handle_command(WORD command) -> std::optional<LRESULT>
     show_interval();
     show_status();
     return 0;
+}
+
+static void add_item(HMENU menu, UINT flags, UINT_PTR command_or_menu, std::string_view text)
+{
+    THROW_IF_WIN32_BOOL_FALSE(AppendMenuW(menu, flags, command_or_menu, to_utf16(text).c_str()));
+}
+
+static auto create_table_menu(table_column sorted, bool can_copy) -> wil::unique_hmenu
+{
+    wil::unique_hmenu columns{CreatePopupMenu()};
+    THROW_LAST_ERROR_IF_NULL(columns);
+    for (std::size_t index = 0; index < table_headings.size(); ++index)
+    {
+        add_item(columns.get(), MF_STRING, first_sort_command + index, table_headings.at(index).text);
+    }
+    constexpr auto last = static_cast<UINT>(first_sort_command + table_headings.size() - 1);
+    THROW_IF_WIN32_BOOL_FALSE(CheckMenuRadioItem(columns.get(), first_sort_command, last,
+                                                 first_sort_command + UINT{std::to_underlying(sorted)}, MF_BYCOMMAND));
+    wil::unique_hmenu menu{CreatePopupMenu()};
+    THROW_LAST_ERROR_IF_NULL(menu);
+    add_item(menu.get(), can_copy ? MF_ENABLED : MF_GRAYED, copy_selected_row, copy_command_text);
+    add_item(menu.get(), MF_POPUP, std::bit_cast<UINT_PTR>(columns.get()), sort_command_text);
+    // It now belongs to the other menu.
+    columns.release();
+    add_item(menu.get(), MF_STRING, update_row_order, update_order_command_text);
+    return menu;
+}
+
+// On the screen, for a menu opened with the keyboard: below the row, or below the header if there is none in sight.
+static auto menu_place(HWND table, std::optional<std::size_t> row) -> POINT
+{
+    RECT visible{};
+    THROW_IF_WIN32_BOOL_FALSE(GetClientRect(table, &visible));
+    RECT header{};
+    THROW_IF_WIN32_BOOL_FALSE(GetClientRect(table_header(table), &header));
+    POINT place{.x = 0, .y = header.bottom};
+    if (row.has_value())
+    {
+        RECT name{};
+        name.left = LVIR_LABEL;
+        SendMessageW(table, LVM_GETITEMRECT, *row, std::bit_cast<LPARAM>(&name));
+        place = {.x = std::max(name.left, visible.left),
+                 .y = std::clamp(name.bottom, header.bottom, std::max(header.bottom, visible.bottom))};
+    }
+    THROW_IF_WIN32_BOOL_FALSE(ClientToScreen(table, &place));
+    return place;
+}
+
+void main_window::open_table_menu(LPARAM lparam)
+{
+    constexpr LPARAM from_keyboard = -1;
+    const auto [x, y] = std::bit_cast<POINTS>(static_cast<DWORD>(lparam));
+    const auto place = lparam == from_keyboard ? menu_place(table, view.position().selected) : POINT{.x = x, .y = y};
+    const auto header = area_of(table_header(table));
+    // Any other click has already selected its row, or cleared the selection.
+    const bool is_for_header = lparam != from_keyboard && PtInRect(&header, place) != FALSE;
+    const auto menu = create_table_menu(view.sorting().column, !is_for_header && view.copied_text().has_value());
+    view.set_menu_open(true, std::chrono::steady_clock::now());
+    show_status();
+    // Returns after the menu has closed, and possibly also the window.
+    const auto command =
+        TrackPopupMenuEx(menu.get(), TPM_RETURNCMD | TPM_RIGHTBUTTON, place.x, place.y, window, nullptr);
+    view.set_menu_open(false, std::chrono::steady_clock::now());
+    show_status();
+    handle_command(static_cast<WORD>(command));
+}
+
+static auto try_copy(HWND owner, const std::wstring& text) -> bool
+{
+    const auto size = (text.size() + 1) * sizeof(wchar_t);
+    wil::unique_hglobal memory{GlobalAlloc(GMEM_MOVEABLE, size)};
+    THROW_LAST_ERROR_IF_NULL(memory);
+    std::memcpy(wil::unique_hglobal_locked{memory.get()}.get(), text.c_str(), size);
+    const auto clipboard = wil::open_clipboard(owner);
+    if (!clipboard || EmptyClipboard() == FALSE || SetClipboardData(CF_UNICODETEXT, memory.get()) == nullptr)
+    {
+        return false;
+    }
+    // It now belongs to the clipboard.
+    memory.release();
+    return true;
+}
+
+void main_window::copy_row() const
+{
+    if (const auto text = view.copied_text(); text.has_value() && !try_copy(window, to_utf16(*text)))
+    {
+        SendMessageW(window, copy_failed, 0, 0);
+    }
 }
 
 static void fill_cell(const std::vector<table_row>& rows, LVITEMW& item)
@@ -403,12 +525,8 @@ auto main_window::handle_notification(LPARAM lparam) -> std::optional<LRESULT>
         color_row(view.rows(), style, *std::bit_cast<NMLVCUSTOMDRAW*>(lparam));
         return draw_cell(*std::bit_cast<const NMLVCUSTOMDRAW*>(lparam), text_font.get(), number_font.get());
     case LVN_COLUMNCLICK:
-        view.sort_by(static_cast<table_column>(std::bit_cast<const NMLISTVIEW*>(lparam)->iSubItem),
-                     std::chrono::steady_clock::now());
-        show_rows();
-        show_sorting();
-        show_status();
-        return 0;
+        return handle_command(
+            static_cast<WORD>(first_sort_command + std::bit_cast<const NMLISTVIEW*>(lparam)->iSubItem));
     case LVN_ITEMCHANGED:
         view.set_position(position_in(table));
         return 0;
@@ -465,11 +583,6 @@ static auto create_button(HWND parent, WORD command) -> HWND
     auto* const button = create_control(parent, WC_BUTTONW, WS_GROUP | WS_TABSTOP);
     SetWindowLongPtrW(button, GWLP_ID, command);
     return button;
-}
-
-static auto table_header(HWND table) -> HWND
-{
-    return std::bit_cast<HWND>(SendMessageW(table, LVM_GETHEADER, 0, 0));
 }
 
 void main_window::create_controls()
