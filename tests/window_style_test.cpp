@@ -33,6 +33,11 @@ TEST(window_style, uses_the_chosen_light_colors)
     EXPECT_EQ(style.arrived_background, 0xDDF4DDU);
     EXPECT_EQ(style.ended_background, 0xFAE2E2U);
     EXPECT_EQ(style.ended_text, 0x5F5F5FU);
+}
+
+TEST(window_style, colors_each_message_and_a_stop_like_a_failure)
+{
+    const auto style = choose_style({});
     const auto message_colors = [&style](message_kind kind) {
         const auto& message = style.messages.at(std::to_underlying(kind));
         return std::pair{message.background, message.icon_color};
