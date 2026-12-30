@@ -16,8 +16,9 @@ Checks:
   - '-misc-use-anonymous-namespace'
 WarningsAsErrors: '*'
 CheckOptions:
-  # Include windows.h and the C++/WinRT headers as required by the SDK instead of directly including their
-  # implementation headers.
+  # Include Windows.h and the C++/WinRT headers as required by the SDK instead of directly including their
+  # implementation headers. Windows.h is in the list itself, because the check does not count the use of an ignored
+  # header and would report Windows.h as unused.
   misc-include-cleaner.IgnoreHeaders: '.*[\\/]([Ww]indows|minwindef|windef|basetsd|winnt|winerror|[Ww]in[Bb]ase|[Ww]in[Uu]ser|wingdi|winreg|errhandlingapi|handleapi|synchapi|libloaderapi|processthreadsapi|stringapiset|[Ww]in[Nn]ls)\.h;.*[\\/]cppwinrt[\\/]winrt[\\/].*'
   # SonarQube rule S3574 rejects the lambda return types that this check would otherwise require.
   modernize-use-trailing-return-type.TransformLambdas: none
