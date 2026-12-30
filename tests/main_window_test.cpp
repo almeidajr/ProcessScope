@@ -2081,7 +2081,7 @@ TEST(main_window, announces_each_new_message_once)
     run_with_messages(compare_announcements);
 }
 
-static void choose_interval_while_stopped(stepped_window& target, HWND window)
+static void choose_interval_while_stopped(const stepped_window& target, HWND window)
 {
     expect_message(window, stopped_message());
     EXPECT_EQ(text_of(pause_button(window)), L"&Resume");
