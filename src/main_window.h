@@ -35,7 +35,7 @@ class main_window
     static auto CALLBACK procedure(HWND window, UINT message, WPARAM wparam, LPARAM lparam) noexcept -> LRESULT;
     auto try_handle(UINT message, WPARAM wparam, LPARAM lparam) noexcept -> std::optional<LRESULT>;
     auto handle_message(UINT message, WPARAM wparam, LPARAM lparam) -> std::optional<LRESULT>;
-    [[nodiscard]] auto handle_notification(LPARAM lparam) const -> std::optional<LRESULT>;
+    auto handle_notification(LPARAM lparam) -> std::optional<LRESULT>;
 
     void create_controls();
     void lay_out() const;

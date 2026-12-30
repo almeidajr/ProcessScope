@@ -6,8 +6,10 @@
 #include <array>
 #include <chrono>
 #include <compare>
+#include <cstddef>
 #include <cstdint>
 #include <format>
+#include <optional>
 #include <ranges>
 #include <string>
 #include <string_view>
@@ -135,12 +137,21 @@ void monitoring_view::update_row(table_row& row)
         end_row(row);
         return;
     }
-    row = make_row(std::move(match->second));
+    auto& process = match->second;
+    if (!process.row.creation_time)
+    {
+        // Kept to check, after a degraded capture, whether this is still the same process.
+        process.row.creation_time = row.process.row.creation_time;
+    }
+    auto updated = make_row(std::move(process));
+    row.process = std::move(updated.process);
+    row.cells = std::move(updated.cells);
     waiting.erase(match);
 }
 
 void monitoring_view::move_rows(std::chrono::steady_clock::time_point now)
 {
+    const auto focused = position().focused;
     std::erase_if(shown, [](const auto& row) { return row.has_ended; });
     for (auto& [pid, process] : waiting)
     {
@@ -152,12 +163,50 @@ void monitoring_view::move_rows(std::chrono::steady_clock::time_point now)
         std::ranges::stable_sort(shown, &is_before, {});
         was_sorted = true;
     }
+    if (focused && !position().focused && !shown.empty())
+    {
+        // Without a focused row, the arrow keys would start again at the top.
+        shown.at(std::min(*focused, shown.size() - 1)).is_focused = true;
+    }
     last_move = now;
+}
+
+void monitoring_view::set_position(table_position position)
+{
+    for (std::size_t index = 0; index < shown.size(); ++index)
+    {
+        auto& row = shown.at(index);
+        row.is_selected = position.selected == index;
+        row.is_focused = position.focused == index;
+    }
 }
 
 auto monitoring_view::rows() const -> const std::vector<table_row>&
 {
     return shown;
+}
+
+auto monitoring_view::position() const -> table_position
+{
+    const auto index_of = [this](bool table_row::* mark) -> std::optional<std::size_t> {
+        const auto found = std::ranges::find(shown, true, mark);
+        return found == shown.end() ? std::nullopt : std::optional{static_cast<std::size_t>(found - shown.begin())};
+    };
+    return {.selected = index_of(&table_row::is_selected), .focused = index_of(&table_row::is_focused)};
+}
+
+auto monitoring_view::find_name(std::string_view text, std::size_t first) const -> std::optional<std::size_t>
+{
+    for (std::size_t offset = 0; offset < shown.size(); ++offset)
+    {
+        const auto index = (first + offset) % shown.size();
+        const std::string_view name = shown.at(index).process.row.info.executable;
+        if (compare_names(name.substr(0, text.size()), text) == std::strong_ordering::equal)
+        {
+            return index;
+        }
+    }
+    return std::nullopt;
 }
 
 auto monitoring_view::status_text() const -> std::string
