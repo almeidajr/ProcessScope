@@ -30,5 +30,5 @@ struct collection_api
 auto collect_processes(const collection_api& api) -> collection_result;
 
 auto interpret_processes(std::span<const std::byte> buffer, std::size_t used)
-    -> std::expected<measured_processes, capture_failure>;
+    -> std::expected<process_rows, capture_failure>;
 } // namespace collection_detail

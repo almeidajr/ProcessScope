@@ -1,4 +1,3 @@
-#include "capture_failure.h"
 #include "captured_command.h"
 #include "collection.h"
 #include "command.h"
@@ -43,16 +42,16 @@ static auto local_time(std::chrono::seconds since_start, std::string_view fracti
     return std::format("{:02}:{:02}:{:02}.{}", local.tm_hour, local.tm_min, local.tm_sec, fraction);
 }
 
-static auto snapshot_of(std::string name) -> measured_snapshot
+static auto snapshot_of(std::string name) -> collected_snapshot
 {
     constexpr auto two_digit_pid = 10U;
     constexpr auto one_digit_pid = 9U;
     constexpr auto mebibyte = 1048576U;
-    measured_snapshot snapshot;
+    collected_snapshot snapshot;
     snapshot.rows.push_back({.info = {.pid = two_digit_pid, .executable = std::move(name)},
-                             .memory = {.working_set = mebibyte, .private_bytes = 1}});
-    snapshot.rows.push_back(
-        {.info = {.pid = one_digit_pid, .executable = "b\t.exe"}, .memory = {.working_set = 0, .private_bytes = 0}});
+                             .memory = process_memory{.working_set = mebibyte, .private_bytes = 1}});
+    snapshot.rows.push_back({.info = {.pid = one_digit_pid, .executable = "b\t.exe"},
+                             .memory = process_memory{.working_set = 0, .private_bytes = 0}});
     return snapshot;
 }
 
@@ -60,11 +59,10 @@ TEST(monitor_command, prints_each_outcome_and_keeps_diagnostics_on_stderr)
 {
     const auto previous = std::locale::global(std::locale("de-DE", std::locale::all));
     const auto restore = wil::scope_exit([&previous] { std::locale::global(previous); });
-    listed_processes listed;
-    listed.push_back({.pid = 4, .executable = "System"});
+    auto listed = degraded(denied);
+    listed.rows.push_back({.info = {.pid = 4, .executable = "System"}});
     const std::array script{
-        attempt{.result = snapshot_of("a.exe")},
-        attempt{.result = fallback_snapshot{listed, denied}, .capture = 2600us},
+        attempt{.result = snapshot_of("a.exe")}, attempt{.result = listed, .capture = 2600us},
         attempt{.result = std::unexpected(collection_failure{.native = denied, .fallback = no_snapshot})}};
     auto session = make_session(script);
     const auto [status, error, output] = capture_command(monitor, session, {});
@@ -91,17 +89,24 @@ TEST(monitor_command, marks_each_change_and_prints_a_departure_before_the_arriva
     constexpr auto reused_pid = 8U;
     constexpr auto last_pid = 12U;
     constexpr auto quarter_percent = 25'000;
-    measured_snapshot before;
-    before.rows.push_back({.info = {.pid = last_pid, .executable = "last.exe"}});
-    before.rows.push_back({.info = {.pid = reused_pid, .executable = "old\n.exe"}, .creation_time = 1});
+    collected_snapshot before;
+    before.rows.push_back({.info = {.pid = last_pid, .executable = "last.exe"}, .memory = process_memory{}});
     before.rows.push_back(
-        {.info = {.pid = 4, .executable = "System"}, .creation_time = 1, .user_time = 0, .kernel_time = 0});
-    before.rows.push_back({.info = {.pid = 0, .executable = "Idle"}});
-    measured_snapshot after;
-    after.rows.push_back({.info = {.pid = UINT32_MAX, .executable = "new.exe"}, .creation_time = 2});
-    after.rows.push_back({.info = {.pid = reused_pid, .executable = "old\n.exe"}, .creation_time = 2});
-    after.rows.push_back({.info = {.pid = 0, .executable = "Idle"}});
+        {.info = {.pid = reused_pid, .executable = "old\n.exe"}, .memory = process_memory{}, .creation_time = 1});
+    before.rows.push_back({.info = {.pid = 4, .executable = "System"},
+                           .memory = process_memory{},
+                           .creation_time = 1,
+                           .user_time = 0,
+                           .kernel_time = 0});
+    before.rows.push_back({.info = {.pid = 0, .executable = "Idle"}, .memory = process_memory{}});
+    collected_snapshot after;
+    after.rows.push_back(
+        {.info = {.pid = UINT32_MAX, .executable = "new.exe"}, .memory = process_memory{}, .creation_time = 2});
+    after.rows.push_back(
+        {.info = {.pid = reused_pid, .executable = "old\n.exe"}, .memory = process_memory{}, .creation_time = 2});
+    after.rows.push_back({.info = {.pid = 0, .executable = "Idle"}, .memory = process_memory{}});
     after.rows.push_back({.info = {.pid = 4, .executable = "System"},
+                          .memory = process_memory{},
                           .creation_time = 1,
                           .user_time = quarter_percent,
                           .kernel_time = 0});
@@ -141,8 +146,7 @@ static auto printed_outcomes(std::string_view output) -> std::string
 TEST(monitor_command, warns_once_per_problem_while_printing_every_observation)
 {
     const attempt failed{.result = std::unexpected(collection_failure{.native = denied, .fallback = no_snapshot})};
-    const std::array script{failed, failed, attempt{.result = fallback_snapshot{listed_processes{}, denied}}, attempt{},
-                            attempt{}};
+    const std::array script{failed, failed, attempt{.result = degraded(denied)}, attempt{}, attempt{}};
     auto session = make_session(script);
     const auto [status, error, output] = capture_command(monitor, session, {});
     EXPECT_EQ(status, 0);
@@ -179,8 +183,8 @@ TEST(monitor_command, pipes_plain_utf8_flushed_after_each_observation)
     auto api = scripted_api(session);
     std::vector<std::string> received;
     // The engine waits after each delivery, so reading here blocks if an observation was not flushed.
-    api.wait = [&received, &reader, wait = api.wait](const std::stop_token& token,
-                                                     std::chrono::steady_clock::time_point start) {
+    api.clock.wait = [&received, &reader, wait = api.clock.wait](const std::stop_token& token,
+                                                                 std::chrono::steady_clock::time_point start) {
         received.push_back(read_available(reader.get()));
         wait(token, start);
     };
@@ -191,22 +195,49 @@ TEST(monitor_command, pipes_plain_utf8_flushed_after_each_observation)
     EXPECT_TRUE(received.back().starts_with("Observation 2 | "));
 }
 
-[[noreturn]] static void broken_pipe(std::string_view /*table*/)
+TEST(monitor_command, writes_a_warning_before_its_observation_and_flushes_each_one)
 {
-    throw std::system_error{std::make_error_code(std::errc::broken_pipe), "pipe closed"};
+    const std::array script{attempt{}, attempt{.result = degraded(denied)}, attempt{}};
+    auto session = make_session(script);
+    std::vector<std::string> writes;
+    // The first word of each text is enough to tell what was written.
+    const auto record = [&writes](std::string_view text) { writes.emplace_back(text.substr(0, text.find(' ', 0))); };
+    const command_output output{.print = record,
+                                .flush =
+                                    [&writes] {
+                                        writes.emplace_back("flush");
+                                        return 0;
+                                    },
+                                .diagnose = record};
+    EXPECT_EQ(run_command(monitor, session.cancellation, output, scripted_api(session)), 0);
+    EXPECT_EQ(writes, vector_of<std::string>({"Observation", "flush", "warning:", "Observation", "flush", "Native",
+                                              "Observation", "flush"}));
 }
 
-static auto full_disk(std::FILE* /*stream*/) -> int
+TEST(monitor_command, stops_when_a_warning_cannot_be_written)
 {
-    errno = ENOSPC;
-    return EOF;
+    const std::array script{attempt{.result = degraded(denied)}, attempt{}};
+    auto session = make_session(script);
+    command_result result;
+    auto output = captured_output(result, {});
+    output.diagnose = [&result](std::string_view text) {
+        if (text.starts_with("warning:"))
+        {
+            throw pipe_error();
+        }
+        result.error += text;
+    };
+    EXPECT_NE(run_command(monitor, session.cancellation, output, scripted_api(session)), 0);
+    EXPECT_TRUE(result.error.starts_with("monitoring stopped: pipe closed")) << result.error;
+    EXPECT_EQ(result.output, "");
+    EXPECT_EQ(session.capture_starts.size(), 1U);
 }
 
-static void expect_output_failure(command_output destination, const std::string& prefix)
+static void expect_output_failure(output_failure failure, const std::string& prefix)
 {
     const std::array script{attempt{}, attempt{}};
     auto session = make_session(script);
-    const auto [status, error, output] = capture_command(monitor, session, destination);
+    const auto [status, error, output] = capture_command(monitor, session, failure);
     EXPECT_NE(status, 0);
     EXPECT_TRUE(error.starts_with(prefix)) << error;
     EXPECT_EQ(session.capture_starts.size(), 1U);
@@ -214,28 +245,28 @@ static void expect_output_failure(command_output destination, const std::string&
 
 TEST(monitor_command, stops_with_an_error_when_output_fails)
 {
-    expect_output_failure({.print = &broken_pipe}, "print failed: pipe closed");
-    expect_output_failure({.flush = &full_disk}, std::format("flush failed (errno {})\n", ENOSPC));
+    expect_output_failure(output_failure::print, "print failed: pipe closed");
+    expect_output_failure(output_failure::flush, std::format("flush failed (errno {})\n", ENOSPC));
 }
 
 TEST(monitor_command, reports_an_unrecoverable_engine_error)
 {
-    testing::internal::CaptureStderr();
-    const auto status = run_command(monitor, std::stop_source{}, {}, {.capture = [] -> collection_result {
-                                        throw std::system_error{std::make_error_code(std::errc::io_error), "capture"};
-                                    }});
-    EXPECT_TRUE(testing::internal::GetCapturedStderr().starts_with("monitoring stopped: capture"));
+    command_result result;
+    const auto status =
+        run_command(monitor, std::stop_source{}, captured_output(result, {}), {.capture = [] -> collection_result {
+                        throw std::system_error{std::make_error_code(std::errc::io_error), "capture"};
+                    }});
+    EXPECT_TRUE(result.error.starts_with("monitoring stopped: capture"));
     EXPECT_NE(status, 0);
 }
 
 static auto printed_usage(std::span<const std::int64_t> ticks) -> std::string
 {
-    measured_snapshot before;
-    measured_snapshot after;
+    collected_snapshot before;
+    collected_snapshot after;
     for (const auto& [pid, busy] : std::views::zip(std::views::iota(1U), ticks))
     {
-        measured_process row{
-            .info = {.pid = pid, .executable = ""}, .creation_time = 1, .user_time = 0, .kernel_time = 0};
+        process_row row{.info = {.pid = pid, .executable = ""}, .creation_time = 1, .user_time = 0, .kernel_time = 0};
         before.rows.push_back(row);
         row.user_time = busy;
         after.rows.push_back(row);

@@ -12,7 +12,7 @@ Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' | Select-O
 whoami /groups
 whoami /priv
 cmake --preset x64-release && cmake --build --preset x64-release --target ProcessScope
-cl /nologo /O2 /MD /EHsc /std:c++23 /W4 /WX /permissive- /utf-8 /DNOMINMAX /DUNICODE /D_UNICODE /DWIN32_LEAN_AND_MEAN /Isrc /Iout/build/x64-release/vcpkg_installed/x64-windows/include docs/research/verify.cpp out/build/x64-release/snapshot.lib mincore.lib /Foout/verify.obj /Feout/verify.exe
+cl /nologo /O2 /MD /EHsc /std:c++23 /W4 /WX /permissive- /utf-8 /DNOMINMAX /DUNICODE /D_UNICODE /DWIN32_LEAN_AND_MEAN /Isrc /Iout/build/x64-release/vcpkg_installed/x64-windows/include docs/research/verify.cpp out/build/x64-release/snapshot.lib /Foout/verify.obj /Feout/verify.exe
 Copy-Item out/verify.exe out/prova-雪.exe -Force
 ./out/verify.exe > out/results.txt
 $LASTEXITCODE
@@ -21,7 +21,7 @@ Get-Content out/results.txt
 
 Stop on any failed command. Two consecutive children pause at events in three stages. Stage 0 waits at baseline. Stage 1 reserves and commits 32 MiB without touching it. Stage 2 writes one byte per page to bring that memory into the Working Set. Confirm that commitment and residency changed independently.
 
-For each of ten captures per stage the probe reads [PSAPI WorkingSetSize and PrivateUsage](https://learn.microsoft.com/en-us/windows/win32/api/psapi/ns-psapi-process_memory_counters_ex) on the original child handle before and after calling the public [`collect_processes()`](../../src/collection.h). Compare both byte counts from `measured_snapshot` before display rounding. Record unequal endpoints separately as unstable and repeat if necessary. Equal endpoints cannot exclude changes in between. Require exit 0, at least one stable pair per child and stage, and exact agreement for every stable pair. Investigate any missing or renamed child, fallback, timeout or mismatch. Retain failing samples.
+For each of ten captures per stage the probe reads [PSAPI WorkingSetSize and PrivateUsage](https://learn.microsoft.com/en-us/windows/win32/api/psapi/ns-psapi-process_memory_counters_ex) on the original child handle before and after calling the public [`collect_processes()`](../../src/collection.h). Compare both byte counts from the child's `process_row` before display rounding. Record unequal endpoints separately as unstable and repeat if necessary. Equal endpoints cannot exclude changes in between. Require exit 0, at least one stable pair per child and stage, and exact agreement for every stable pair. Investigate any missing or renamed child, fallback, timeout or mismatch. Retain failing samples.
 
 ## Console and fresh capture
 

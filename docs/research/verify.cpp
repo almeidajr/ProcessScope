@@ -7,7 +7,6 @@
 #include <stdexcept>
 #include <string>
 #include <utility>
-#include <variant>
 #include <wil/resource.h>
 
 namespace
@@ -37,11 +36,12 @@ void sample(HANDLE process, DWORD pid, int stage)
         const auto before = psapi(process);
         const auto result = collect_processes();
         const auto after = psapi(process);
-        require(result && std::holds_alternative<measured_snapshot>(*result), "failed capture or fallback");
-        const auto& rows = std::get<measured_snapshot>(*result).rows;
+        require(result && !result->cause, "failed capture or fallback");
+        const auto& rows = result->rows;
         const auto it = std::ranges::find_if(rows, [pid](const auto& row) { return row.info.pid == pid; });
         require(it != rows.end() && it->info.executable == "prova-雪.exe", "child missing or renamed");
-        const counts actual{it->memory.working_set, it->memory.private_bytes};
+        require(it->memory.has_value(), "no memory measurements");
+        const counts actual{it->memory->working_set, it->memory->private_bytes};
         std::println("{} {} {} {} {} {} {} {} {}", pid, stage, i, before.first, before.second, actual.first,
                      actual.second, after.first, after.second);
         if (before == after)

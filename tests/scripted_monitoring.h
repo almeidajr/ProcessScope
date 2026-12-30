@@ -1,5 +1,6 @@
 #pragma once
 #include "capture_failure.h"
+#include "clock.h"
 #include "collection.h"
 #include "monitoring.h"
 #include <algorithm>
@@ -17,9 +18,14 @@
 inline constexpr native_failure denied{.operation = native_operation::query, .status = -1};
 inline constexpr windows_failure no_snapshot{.operation = windows_operation::create_snapshot, .error = 5};
 
+inline auto degraded(capture_failure native) -> collected_snapshot
+{
+    return collected_snapshot{.rows = {}, .cause = native};
+}
+
 struct attempt
 {
-    collection_result result = measured_snapshot{};
+    collection_result result = collected_snapshot{};
     std::chrono::steady_clock::duration capture{};
     std::chrono::steady_clock::duration delivery{};
     std::optional<std::uint32_t> processors = 1;
@@ -64,7 +70,27 @@ inline void advance(scripted_session& session, std::chrono::steady_clock::durati
     }
 }
 
-// Serves each scripted attempt once and cancels during the wait after the last one. The session must outlive the API.
+// Cancels during the wait after the last scripted attempt. The session must outlive the clock.
+inline auto scripted_clock(scripted_session& session) -> monitoring_clock
+{
+    return {.now = [&session] { return session.now; },
+            .wall_time =
+                [&session] {
+                    return session_wall_start +
+                           std::chrono::floor<std::chrono::milliseconds>(session.now - session_start);
+                },
+            .time_asleep = [&session] { return session.asleep; },
+            .wait =
+                [&session](const std::stop_token& /*cancellation*/, std::chrono::steady_clock::time_point time) {
+                    advance(session, std::max(time - session.now, std::chrono::steady_clock::duration::zero()));
+                    if (session.capture_starts.size() == session.script.size())
+                    {
+                        session.cancellation.request_stop();
+                    }
+                }};
+}
+
+// Serves each scripted attempt once. The session must outlive the API.
 inline auto scripted_api(scripted_session& session) -> monitoring_api
 {
     return {.capture =
@@ -75,22 +101,8 @@ inline auto scripted_api(scripted_session& session) -> monitoring_api
                     advance(session, current.capture);
                     return current.result;
                 },
-            .now = [&session] { return session.now; },
-            .wall_clock =
-                [&session] {
-                    return session_wall_start +
-                           std::chrono::floor<std::chrono::milliseconds>(session.now - session_start);
-                },
             .processor_count = [&session] { return session.script.at(session.capture_starts.size() - 1).processors; },
-            .wait =
-                [&session](const std::stop_token& /*cancellation*/, std::chrono::steady_clock::time_point start) {
-                    advance(session, std::max(start - session.now, std::chrono::steady_clock::duration::zero()));
-                    if (session.capture_starts.size() == session.script.size())
-                    {
-                        session.cancellation.request_stop();
-                    }
-                },
-            .time_asleep = [&session] { return session.asleep; }};
+            .clock = scripted_clock(session)};
 }
 
 inline auto run_script(std::span<const attempt> script, std::chrono::milliseconds interval,

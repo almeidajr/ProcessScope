@@ -1,5 +1,6 @@
 #include "command.h"
 #include "arguments.h"
+#include "capture_failure.h"
 #include "collection.h"
 #include "ctrl_c.h"
 #include "diagnostics.h"
@@ -7,10 +8,9 @@
 #include "table.h"
 #include <cerrno>
 #include <chrono>
-#include <cstdio>
 #include <cstdlib>
 #include <format>
-#include <print>
+#include <optional>
 #include <span>
 #include <stop_token>
 #include <string>
@@ -19,18 +19,7 @@
 #include <utility>
 #include <variant>
 
-static auto render_and_warn_on_fallback(collected_snapshot snapshot) -> std::string
-{
-    if (auto* measured = std::get_if<measured_snapshot>(&snapshot))
-    {
-        return process_table(std::move(measured->rows));
-    }
-    auto& fallback = std::get<fallback_snapshot>(snapshot);
-    std::println(stderr, "{}", fallback_warning(fallback.native()));
-    return process_table(std::move(fallback).rows());
-}
-
-static auto write_output(std::string_view text, command_output output) -> bool
+static auto write_output(std::string_view text, const command_output& output) -> bool
 {
     try
     {
@@ -38,27 +27,31 @@ static auto write_output(std::string_view text, command_output output) -> bool
     }
     catch (const std::system_error& failure)
     {
-        std::println(stderr, "print failed: {}", failure.what());
+        output.diagnose(std::format("print failed: {}\n", failure.what()));
         return false;
     }
-    if (output.flush(stdout) != 0)
+    if (output.flush() != 0)
     {
         const int flush_error = errno;
-        std::println(stderr, "flush failed (errno {})", flush_error);
+        output.diagnose(std::format("flush failed (errno {})\n", flush_error));
         return false;
     }
     return true;
 }
 
-auto run_command(collection_result result, command_output output) -> int
+static auto run_snapshot(collection_result result, const command_output& output) -> int
 {
     if (!result)
     {
-        std::println(stderr, "{}\n{}", describe_capture_failure(result.error().native),
-                     describe_capture_failure(result.error().fallback));
+        output.diagnose(std::format("{}\n{}\n", describe_capture_failure(result.error().native),
+                                    describe_capture_failure(result.error().fallback)));
         return EXIT_FAILURE;
     }
-    return write_output(render_and_warn_on_fallback(std::move(*result)), output) ? EXIT_SUCCESS : EXIT_FAILURE;
+    if (result->cause)
+    {
+        output.diagnose(warning_for(*result->cause) + "\n");
+    }
+    return write_output(process_table(std::move(result->rows)), output) ? EXIT_SUCCESS : EXIT_FAILURE;
 }
 
 static auto header_line(const monitoring_observation& observation, std::string_view outcome) -> std::string
@@ -73,48 +66,41 @@ static auto header_line(const monitoring_observation& observation, std::string_v
     return std::format("Observation {} | {:%T} | {} | {}\n", observation.number, local, elapsed, outcome);
 }
 
-static void print_notice(const monitoring_observation& observation)
+static auto notice_text(const monitoring_notice& notice) -> std::optional<std::string>
 {
-    using enum monitoring_notice;
-    switch (observation.notice)
+    if (const auto* problem = std::get_if<monitoring_problem>(&notice))
     {
-    case none:
-        return;
-    case warning:
-        std::println(stderr, "{}",
-                     observation.result ? fallback_warning(std::get<fallback_snapshot>(*observation.result).native())
-                                        : collection_warning(observation.result.error()));
-        return;
-    case recovery:
-        std::println(stderr, "Native collection recovered.");
-        return;
+        return std::visit([](const auto& failure) { return warning_for(failure); }, *problem) + "\n";
     }
+    if (std::holds_alternative<monitoring_recovery>(notice))
+    {
+        return "Native collection recovered.\n";
+    }
+    return std::nullopt;
 }
 
-static auto render(monitoring_observation observation) -> std::string
+static auto render(const monitoring_observation& observation) -> std::string
 {
-    if (!observation.result)
+    if (!observation.outcome)
     {
         return header_line(observation, "Failed");
     }
-    if (auto* measured = std::get_if<measured_snapshot>(&*observation.result))
-    {
-        return header_line(observation, "Successful") +
-               monitoring_table(std::move(measured->rows), observation.changes);
-    }
-    auto& fallback = std::get<fallback_snapshot>(*observation.result);
-    return header_line(observation, "Degraded") + monitoring_table(std::move(fallback).rows(), observation.changes);
+    const auto& [processes, departures, cause] = *observation.outcome;
+    return header_line(observation, cause ? "Degraded" : "Successful") + monitoring_table(processes, departures);
 }
 
-static auto run_monitor(std::chrono::milliseconds interval, std::stop_source& cancellation, command_output output,
-                        const monitoring_api& api) -> int
+static auto run_monitor(std::chrono::milliseconds interval, std::stop_source& cancellation,
+                        const command_output& output, const monitoring_api& api) -> int
 try
 {
     const auto ctrl_c = cancel_on_ctrl_c(cancellation);
     int status = EXIT_SUCCESS;
-    const auto print = [&status, &cancellation, output](monitoring_observation observation) {
-        print_notice(observation);
-        if (!write_output(render(std::move(observation)), output))
+    const auto print = [&status, &cancellation, &output](const monitoring_observation& observation) {
+        if (const auto notice = notice_text(observation.notice))
+        {
+            output.diagnose(*notice);
+        }
+        if (!write_output(render(observation), output))
         {
             status = EXIT_FAILURE;
             cancellation.request_stop();
@@ -125,24 +111,24 @@ try
 }
 catch (const std::system_error& failure)
 {
-    std::println(stderr, "monitoring stopped: {}", failure.what());
+    output.diagnose(std::format("monitoring stopped: {}\n", failure.what()));
     return EXIT_FAILURE;
 }
 
-auto run_command(std::span<const char* const> arguments, std::stop_source cancellation, command_output output,
+auto run_command(std::span<const char* const> arguments, std::stop_source cancellation, const command_output& output,
                  const monitoring_api& api) -> int
 {
     const auto options = parse_arguments(arguments);
     if (!options)
     {
-        std::print(stderr, "{}\n{}", options.error(), usage_text);
+        output.diagnose(std::format("{}\n{}", options.error(), usage_text));
         return EXIT_FAILURE;
     }
     using enum command_mode;
     switch (options->mode)
     {
     case snapshot:
-        return run_command(api.capture(), output);
+        return run_snapshot(api.capture(), output);
     case monitor:
         return run_monitor(options->interval, cancellation, output, api);
     case help:

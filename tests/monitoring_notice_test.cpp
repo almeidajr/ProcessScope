@@ -2,13 +2,15 @@
 #include "collection.h"
 #include "monitoring.h"
 #include "scripted_monitoring.h"
-#include "snapshot.h"
 #include <gtest/gtest.h>
 
+#include <array>
 #include <chrono>
+#include <cstdint>
 #include <expected>
 #include <initializer_list>
 #include <utility>
+#include <variant>
 #include <vector>
 
 static auto failed(capture_failure native, capture_failure fallback) -> collection_result
@@ -16,55 +18,70 @@ static auto failed(capture_failure native, capture_failure fallback) -> collecti
     return std::unexpected(collection_failure{.native = native, .fallback = fallback});
 }
 
-static auto degraded(capture_failure native) -> collection_result
+namespace
 {
-    return fallback_snapshot{listed_processes{}, native};
+enum class notice_kind : std::uint8_t
+{
+    none,
+    warning,
+    recovery
+};
+} // namespace
+
+static auto kind_of(const monitoring_notice& notice) -> notice_kind
+{
+    using enum notice_kind;
+    if (std::holds_alternative<monitoring_problem>(notice))
+    {
+        return warning;
+    }
+    return std::holds_alternative<monitoring_recovery>(notice) ? recovery : none;
 }
 
-using step = std::pair<collection_result, monitoring_notice>;
+using step = std::pair<collection_result, notice_kind>;
 
 static void expect_notices(std::initializer_list<step> steps)
 {
     std::vector<attempt> script;
-    std::vector<monitoring_notice> expected;
+    std::vector<notice_kind> expected;
     for (const auto& [result, notice] : steps)
     {
         script.push_back({.result = result});
         expected.push_back(notice);
     }
     const auto session = run_script(script, std::chrono::seconds{1});
-    std::vector<monitoring_notice> delivered;
+    std::vector<notice_kind> delivered;
     delivered.reserve(session.observations.size());
     for (const auto& observation : session.observations)
     {
-        delivered.push_back(observation.notice);
+        delivered.push_back(kind_of(observation.notice));
     }
     EXPECT_EQ(delivered, expected);
 }
 
 TEST(monitoring_notice, warns_once_per_problem_and_announces_recovery_once)
 {
-    using enum monitoring_notice;
+    using enum notice_kind;
     expect_notices({{failed(denied, no_snapshot), warning},
                     {failed(denied, no_snapshot), none},
                     {degraded(denied), warning},
-                    {measured_snapshot{}, recovery},
-                    {measured_snapshot{}, none}});
+                    {collected_snapshot{}, recovery},
+                    {collected_snapshot{}, none}});
 }
 
 TEST(monitoring_notice, warns_again_when_a_problem_returns_after_recovery)
 {
-    using enum monitoring_notice;
-    expect_notices({{measured_snapshot{}, none},
+    using enum notice_kind;
+    expect_notices({{collected_snapshot{}, none},
                     {degraded(denied), warning},
                     {degraded(denied), none},
-                    {measured_snapshot{}, recovery},
+                    {collected_snapshot{}, recovery},
                     {degraded(denied), warning}});
 }
 
 static void expect_distinct(const collection_result& first, const collection_result& second)
 {
-    using enum monitoring_notice;
+    using enum notice_kind;
     expect_notices({{first, warning}, {second, warning}, {first, warning}, {first, none}});
 }
 
@@ -82,4 +99,16 @@ TEST(monitoring_notice, warns_again_when_any_part_of_the_cause_changes)
     expect_distinct(failed(denied, no_snapshot), failed(other_status, no_snapshot));
     expect_distinct(failed(denied, no_snapshot), failed(denied, other_error));
     expect_distinct(failed(denied, no_snapshot), failed(denied, other_step));
+}
+
+TEST(monitoring_notice, carries_the_failures_that_a_warning_reports)
+{
+    const std::array script{attempt{.result = degraded(denied)}, attempt{.result = failed(denied, no_snapshot)}};
+    const auto session = run_script(script, std::chrono::seconds{1});
+    ASSERT_EQ(session.observations.size(), 2U);
+    const auto& fallback = std::get<monitoring_problem>(session.observations.at(0).notice);
+    EXPECT_EQ(std::get<capture_failure>(fallback), capture_failure{denied});
+    const auto& failure = std::get<collection_failure>(std::get<monitoring_problem>(session.observations.at(1).notice));
+    EXPECT_EQ(failure.native, capture_failure{denied});
+    EXPECT_EQ(failure.fallback, capture_failure{no_snapshot});
 }

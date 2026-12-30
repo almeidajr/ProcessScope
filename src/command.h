@@ -1,7 +1,7 @@
 #pragma once
-#include "collection.h"
 #include "monitoring.h"
 #include <cstdio>
+#include <functional>
 #include <print>
 #include <span>
 #include <stop_token>
@@ -13,16 +13,20 @@ struct command_output
     {
         std::print("{}", table);
     }
-    static auto flush_stream(std::FILE* stream) -> int
+    static auto flush_stdout() -> int
     {
-        return std::fflush(stream);
+        return std::fflush(stdout);
+    }
+    static void print_diagnostic(std::string_view text)
+    {
+        std::print(stderr, "{}", text);
     }
 
-    void (*print)(std::string_view) = &print_table;
-    int (*flush)(std::FILE*) = &flush_stream;
+    std::function<void(std::string_view)> print = &print_table;
+    // Returns nonzero and sets errno on failure.
+    std::function<int()> flush = &flush_stdout;
+    std::function<void(std::string_view)> diagnose = &print_diagnostic;
 };
 
-auto run_command(collection_result result, command_output output) -> int;
-
-auto run_command(std::span<const char* const> arguments, std::stop_source cancellation, command_output output,
+auto run_command(std::span<const char* const> arguments, std::stop_source cancellation, const command_output& output,
                  const monitoring_api& api) -> int;

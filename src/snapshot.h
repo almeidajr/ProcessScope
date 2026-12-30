@@ -2,7 +2,6 @@
 #include <cstdint>
 #include <optional>
 #include <string>
-#include <variant>
 #include <vector>
 
 struct process_info
@@ -17,10 +16,11 @@ struct process_memory
     std::uint64_t private_bytes;
 };
 
-struct measured_process
+struct process_row
 {
     process_info info;
-    process_memory memory{};
+    // A fallback capture supplies none of the measurements below.
+    std::optional<process_memory> memory = std::nullopt;
     // Raw FILETIME ticks, or empty when Windows reports no valid time.
     std::optional<std::int64_t> creation_time = std::nullopt;
     // Cumulative 100 ns ticks, or empty when Windows reports a negative time.
@@ -28,9 +28,7 @@ struct measured_process
     std::optional<std::int64_t> kernel_time = std::nullopt;
 };
 
-using measured_processes = std::vector<measured_process>;
-using listed_processes = std::vector<process_info>;
-using process_snapshot = std::variant<measured_processes, listed_processes>;
+using process_rows = std::vector<process_row>;
 
 enum class process_change : std::uint8_t
 {
@@ -39,11 +37,10 @@ enum class process_change : std::uint8_t
     unknown_continuity
 };
 
-struct process_changes
+struct observed_process
 {
-    // One entry per snapshot row, in the same order.
-    std::vector<process_change> rows;
-    // Unrounded percentages of the whole machine, one entry per snapshot row.
-    std::vector<std::optional<double>> cpu_usage;
-    std::vector<process_info> departures;
+    process_row row;
+    process_change change = process_change::none;
+    // An unrounded percentage of the whole machine.
+    std::optional<double> cpu_usage;
 };

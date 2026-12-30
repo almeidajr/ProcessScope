@@ -1,6 +1,8 @@
 #pragma once
 #include "snapshot.h"
+#include <span>
 #include <string>
 
-auto process_table(process_snapshot snapshot) -> std::string;
-auto monitoring_table(const process_snapshot& snapshot, const process_changes& changes) -> std::string;
+auto process_table(process_rows rows) -> std::string;
+auto monitoring_table(std::span<const observed_process> processes, std::span<const process_info> departures)
+    -> std::string;

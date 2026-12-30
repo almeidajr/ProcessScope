@@ -5,11 +5,10 @@
 #include <cstdint>
 #include <format>
 #include <optional>
-#include <ranges>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
-#include <variant>
 #include <vector>
 
 static void append_name(std::string& table, std::string_view name)
@@ -72,47 +71,23 @@ static auto percentage(std::optional<double> value) -> std::string
 // Even UINT64_MAX rounds to 17 characters, so these headings cover every value.
 static constexpr std::string_view memory_headings = "Working Set (MiB)  Private Bytes (MiB)  ";
 
-static void append_row(std::string& table, const process_info& info, const process_memory* memory,
+static void append_row(std::string& table, const process_info& info, const std::optional<process_memory>& memory,
                        std::string_view cpu_column)
 {
-    table += std::format("{:10}  {}{:>17}  {:>19}  ", info.pid, cpu_column,
-                         memory != nullptr ? mib(memory->working_set) : "N/A",
-                         memory != nullptr ? mib(memory->private_bytes) : "N/A");
+    table += std::format("{:10}  {}{:>17}  {:>19}  ", info.pid, cpu_column, memory ? mib(memory->working_set) : "N/A",
+                         memory ? mib(memory->private_bytes) : "N/A");
     append_name(table, info.executable);
     table += '\n';
 }
 
-static void append_row(std::string& table, const measured_process& row, std::string_view cpu_column)
-{
-    append_row(table, row.info, &row.memory, cpu_column);
-}
-
-static void append_row(std::string& table, const process_info& row, std::string_view cpu_column)
-{
-    append_row(table, row, nullptr, cpu_column);
-}
-
-static auto pid_of(const measured_process& row) -> std::uint32_t
-{
-    return row.info.pid;
-}
-
-static auto pid_of(const process_info& row) -> std::uint32_t
-{
-    return row.pid;
-}
-
-auto process_table(process_snapshot snapshot) -> std::string
+auto process_table(process_rows rows) -> std::string
 {
     auto table = std::format("       PID  {}Executable\n", memory_headings);
-    const auto append_rows = [&table](auto& rows) {
-        std::ranges::sort(rows, {}, [](const auto& row) { return pid_of(row); });
-        for (const auto& row : rows)
-        {
-            append_row(table, row, "");
-        }
-    };
-    std::visit(append_rows, snapshot);
+    std::ranges::sort(rows, {}, [](const auto& row) { return row.info.pid; });
+    for (const auto& row : rows)
+    {
+        append_row(table, row.info, row.memory, "");
+    }
     return table;
 }
 
@@ -131,25 +106,24 @@ static auto marker(process_change change) -> std::string_view
     std::unreachable();
 }
 
-auto monitoring_table(const process_snapshot& snapshot, const process_changes& changes) -> std::string
+auto monitoring_table(std::span<const observed_process> processes, std::span<const process_info> departures)
+    -> std::string
 {
     std::vector<std::pair<std::uint32_t, std::string>> lines;
-    const auto add_line = [&lines](std::string_view change, const auto& row, std::optional<double> cpu_usage) {
+    const auto add_line = [&lines](std::string_view change, const process_info& info,
+                                   const std::optional<process_memory>& memory, std::optional<double> cpu_usage) {
         auto line = std::format("{:<6}  ", change);
-        append_row(line, row, std::format("{:>6}  ", percentage(cpu_usage)));
-        lines.emplace_back(pid_of(row), std::move(line));
+        append_row(line, info, memory, std::format("{:>6}  ", percentage(cpu_usage)));
+        lines.emplace_back(info.pid, std::move(line));
     };
-    for (const auto& departure : changes.departures)
+    for (const auto& departure : departures)
     {
-        add_line("\u{2212}", departure, std::nullopt);
+        add_line("\u{2212}", departure, std::nullopt, std::nullopt);
     }
-    const auto add_rows = [&add_line, &changes](const auto& rows) {
-        for (const auto& [row, change, cpu_usage] : std::views::zip(rows, changes.rows, changes.cpu_usage))
-        {
-            add_line(marker(change), row, cpu_usage);
-        }
-    };
-    std::visit(add_rows, snapshot);
+    for (const auto& [row, change, cpu_usage] : processes)
+    {
+        add_line(marker(change), row.info, row.memory, cpu_usage);
+    }
     // Stable, so that a departure stays before the arrival that reused its PID.
     std::ranges::stable_sort(lines, {}, [](const auto& line) { return line.first; });
     auto table = std::format("Change         PID     CPU  {}Name\n", memory_headings);

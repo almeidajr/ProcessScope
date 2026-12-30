@@ -86,13 +86,13 @@ auto describe_capture_failure(capture_failure failure) -> std::string
     return std::visit([](auto reason) -> std::string { return describe(reason); }, failure);
 }
 
-auto fallback_warning(capture_failure native) -> std::string
+auto warning_for(capture_failure native) -> std::string
 {
     return std::format("warning: {}. Tool Help supplied the process list without memory measurements.",
                        describe_capture_failure(native));
 }
 
-auto collection_warning(collection_failure failure) -> std::string
+auto warning_for(collection_failure failure) -> std::string
 {
     return std::format("warning: {}. {}. No process list is available.", describe_capture_failure(failure.native),
                        describe_capture_failure(failure.fallback));

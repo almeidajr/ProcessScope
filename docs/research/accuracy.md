@@ -52,6 +52,8 @@ This run measured the first limit, 101% at every interval. Its results led to th
 
 **With the current limit, a one-minute run (`saturate 60`) at 6c29c68 passed.** The limit rejected none of 599, 119 and 59 valid samples at 100, 500 and 1,000 ms. The highest values were 113.9096%, 101.2826% and 99.3280%, with mean usage of 98.0%. No sample of the 10-minute run below exceeded 100% by more than one clock step per processor either.
 
+**It passed again at f432065,** after the comparison with the preceding snapshot moved into one class. The limit rejected none of 599, 119 and 59 valid samples, and the engine agreed with every recomputed value. The highest values were 116.2663%, 101.6683% and 100.3231%, with mean usage of 98.6%.
+
 **The 10-minute run (`saturate 600`) met the 99.9% requirement only at 1,000 ms.** It exited 1. Builds were paused during the run, and the child used 98.1% of the machine on average.
 
 | Uncapped CPU Usage | 100 ms | 500 ms | 1,000 ms |
