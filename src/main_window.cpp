@@ -845,6 +845,10 @@ void main_window::open_interval_menu() const
     THROW_IF_WIN32_BOOL_FALSE(CheckMenuRadioItem(menu.get(), first_interval_command, last, chosen, MF_BYCOMMAND));
     const auto button = area_of(interval_button);
     TPMPARAMS beside{.cbSize = sizeof(beside), .rcExclude = button};
+    // A press through UI Automation first activates the button, but Windows delivers the press before the activation.
+    // This handles the activation now, because it would close the menu.
+    MSG unused{};
+    PeekMessageW(&unused, nullptr, 0, 0, PM_NOREMOVE | PM_QS_INPUT);
     // Returns after the menu has closed, and possibly also the window. Fails if a menu is already open.
     TrackPopupMenuEx(menu.get(), TPM_VERTICAL, button.left, button.bottom, window, &beside);
 }
