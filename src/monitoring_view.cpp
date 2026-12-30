@@ -28,15 +28,16 @@ static constexpr std::chrono::seconds mark_time{3};
 
 static auto mark_text(process_mark mark) -> std::string_view
 {
+    using enum process_mark;
     switch (mark)
     {
-    case process_mark::none:
+    case none:
         return "";
-    case process_mark::arrived:
+    case arrived:
         return " (new)";
-    case process_mark::unknown_continuity:
+    case unknown_continuity:
         return " (may have restarted)";
-    case process_mark::ended:
+    case ended:
         return " (ended)";
     }
     std::unreachable();
@@ -96,19 +97,20 @@ static auto is_narrator_in(const std::vector<observed_process>& processes) -> bo
 // Empty if the value is unavailable.
 static auto number_in(table_column column, const observed_process& process) -> std::optional<double>
 {
+    using enum table_column;
     const auto& memory = process.row.memory;
     switch (column)
     {
-    case table_column::name:
+    case name:
         // Names are always available, and compared as text.
         return 0;
-    case table_column::pid:
+    case pid:
         return process.row.info.pid;
-    case table_column::cpu_usage:
+    case cpu_usage:
         return process.cpu_usage;
-    case table_column::working_set:
+    case working_set:
         return memory.transform([](const auto& sizes) { return static_cast<double>(sizes.working_set); });
-    case table_column::private_bytes:
+    case private_bytes:
         return memory.transform([](const auto& sizes) { return static_cast<double>(sizes.private_bytes); });
     }
     std::unreachable();
@@ -124,9 +126,9 @@ static auto is_before(const table_row& left, const table_row& right, const table
     {
         return is_descending ? names > 0 : names < 0;
     }
-    const auto shown = std::to_underlying(column);
     // Values that look equal are ties.
-    if (column != table_column::name && left.cells.at(shown) != right.cells.at(shown))
+    if (const auto shown = std::to_underlying(column);
+        column != table_column::name && left.cells.at(shown) != right.cells.at(shown))
     {
         const auto one = number_in(column, left.process);
         const auto other = number_in(column, right.process);
@@ -313,7 +315,7 @@ void monitoring_view::forget_session()
 
 void monitoring_view::release_rows(std::chrono::steady_clock::time_point now)
 {
-    if (last_input.has_value() && now - *last_input >= hold_time)
+    if (!is_menu_open && last_input.has_value() && now - *last_input >= hold_time)
     {
         last_input.reset();
     }
@@ -443,6 +445,12 @@ auto monitoring_view::hold_rows(std::chrono::steady_clock::time_point now) -> bo
     return !was_held && state == monitoring_state::running;
 }
 
+void monitoring_view::set_menu_open(bool is_open, std::chrono::steady_clock::time_point now)
+{
+    is_menu_open = is_open;
+    last_input = now;
+}
+
 auto monitoring_view::sorting() const -> const table_sorting&
 {
     return current_sorting;
@@ -500,6 +508,14 @@ auto monitoring_view::find_name(std::string_view text, std::size_t first) const 
         }
     }
     return std::nullopt;
+}
+
+auto monitoring_view::copied_text() const -> std::optional<std::string>
+{
+    const auto selected = position().selected;
+    return selected.transform([this](auto row) {
+        return shown.at(row).cells | std::views::join_with('\t') | std::ranges::to<std::string>();
+    });
 }
 
 auto monitoring_view::message() const -> const std::optional<monitoring_message>&

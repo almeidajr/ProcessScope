@@ -8,11 +8,11 @@
 // WIL offers its COM types only after this header.
 #include <objbase.h>
 
-#include <OleAcc.h>
 #include <chrono>
 #include <exception>
 #include <functional>
 #include <memory>
+#include <oleacc.h>
 #include <optional>
 #include <string>
 #include <wil/com.h>
@@ -24,6 +24,9 @@ inline constexpr WORD first_interval_command = 110;
 
 // Returns the result of a message, or nothing for the default handling.
 using message_handler = std::function<std::optional<LRESULT>(UINT message, WPARAM wparam, LPARAM lparam)>;
+
+// The window sends itself this message when another program blocks the clipboard. The default handling plays a sound.
+inline constexpr UINT copy_failed = WM_USER + 103;
 
 class main_window
 {
@@ -53,6 +56,10 @@ class main_window
     auto handle_notification(LPARAM lparam) -> std::optional<LRESULT>;
     auto handle_command(WORD command) -> std::optional<LRESULT>;
     void handle_table_input(UINT message, LPARAM lparam);
+
+    // Takes the LPARAM of WM_CONTEXTMENU.
+    void open_table_menu(LPARAM lparam);
+    void copy_row() const;
 
     void create_controls();
     void open_at_default_size();

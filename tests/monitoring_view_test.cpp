@@ -219,7 +219,8 @@ TEST(monitoring_view, removes_ended_rows_only_when_they_are_due_even_if_the_user
 
 TEST(monitoring_view, keeps_ended_rows_last_in_both_directions)
 {
-    const auto columns = {table_column::cpu_usage, table_column::working_set, table_column::private_bytes};
+    using enum table_column;
+    const auto columns = {cpu_usage, working_set, private_bytes};
     for (const auto column : columns)
     {
         auto view = make_view();
@@ -611,16 +612,16 @@ static void sort_by(monitoring_view& view, std::chrono::seconds time, table_colu
 
 TEST(monitoring_view, sorts_ascending_by_another_column_and_then_reverses)
 {
+    using enum table_column;
     auto view = make_view();
     const auto processes = {with_memory(process(10, "b", 3), {.working_set = 2 * mib, .private_bytes = 30 * mib}),
                             with_memory(process(9, "c", 1), {.working_set = 10 * mib, .private_bytes = 4 * mib}),
                             with_memory(process(11, "a", 2), {.working_set = 3 * mib, .private_bytes = 5 * mib})};
     show(view, 0s, processes);
-    const auto expected = {std::pair{table_column::name, texts({"11", "10", "9"})},
-                           std::pair{table_column::pid, texts({"9", "10", "11"})},
-                           std::pair{table_column::cpu_usage, texts({"9", "11", "10"})},
-                           std::pair{table_column::working_set, texts({"10", "11", "9"})},
-                           std::pair{table_column::private_bytes, texts({"9", "11", "10"})}};
+    const auto expected = {std::pair{name, texts({"11", "10", "9"})}, std::pair{pid, texts({"9", "10", "11"})},
+                           std::pair{cpu_usage, texts({"9", "11", "10"})},
+                           std::pair{working_set, texts({"10", "11", "9"})},
+                           std::pair{private_bytes, texts({"9", "11", "10"})}};
     for (auto [column, order] : expected)
     {
         sort_by(view, 1s, column);
@@ -641,7 +642,8 @@ TEST(monitoring_view, reverses_the_order_at_start_with_the_first_click_on_cpu)
 
 TEST(monitoring_view, keeps_unavailable_values_last_in_both_directions)
 {
-    const auto columns = {table_column::cpu_usage, table_column::working_set, table_column::private_bytes};
+    using enum table_column;
+    const auto columns = {cpu_usage, working_set, private_bytes};
     for (const auto column : columns)
     {
         auto view = make_view();
@@ -655,11 +657,11 @@ TEST(monitoring_view, keeps_unavailable_values_last_in_both_directions)
 
 TEST(monitoring_view, orders_ties_the_same_in_both_directions_of_every_column)
 {
+    using enum table_column;
     // The memory of the first process is larger, but looks equal.
     const auto processes = {with_memory(process(3, "b", 1), {.working_set = mib + 1, .private_bytes = (2 * mib) + 1}),
                             process(2, "B", 1), process(1, "b", 1)};
-    const auto columns = {table_column::name, table_column::cpu_usage, table_column::working_set,
-                          table_column::private_bytes};
+    const auto columns = {name, cpu_usage, working_set, private_bytes};
     for (const auto column : columns)
     {
         auto view = make_view();
@@ -725,6 +727,37 @@ TEST(monitoring_view, holds_the_rows_until_three_seconds_after_the_last_input)
     }
     show(view, 4s + hold_time, {process(1, "a", 1), process(3, "c", 3)});
     EXPECT_EQ(pids(view), texts({"3", "1", "2"}));
+}
+
+TEST(monitoring_view, holds_the_rows_from_opening_the_menu_until_three_seconds_after_it_closes)
+{
+    auto view = make_view();
+    show(view, 0s, {process(1, "a", 2), process(2, "b", 1)});
+    select(view, 1);
+    view.set_menu_open(true, session_start + 1s);
+    constexpr auto closing_time = 60s;
+    for (const auto time : {move_interval, closing_time})
+    {
+        show(view, time, {process(1, "a", 1), process(3, "c", 3)});
+        EXPECT_EQ(names(view), texts({"a", "b (ended)"}));
+        EXPECT_EQ(cpu_usages(view), texts({"1.0%", ""}));
+    }
+    view.set_menu_open(false, session_start + closing_time);
+    EXPECT_EQ(view.copied_text(), "b (ended)\t2\t\t\t");
+    show(view, closing_time + hold_time - 1s, {process(1, "a", 1), process(3, "c", 3)});
+    EXPECT_EQ(pids(view), texts({"1", "2"}));
+    show(view, closing_time + hold_time, {process(1, "a", 1), process(3, "c", 3)});
+    EXPECT_EQ(pids(view), texts({"3", "1"}));
+}
+
+TEST(monitoring_view, copies_the_selected_row_as_shown)
+{
+    auto view = make_view();
+    EXPECT_EQ(view.copied_text(), std::nullopt);
+    show(view, 0s, {process(1, "a", 2), process(2, "b\t", 1)});
+    EXPECT_EQ(view.copied_text(), std::nullopt);
+    view.set_position({.selected = 1, .focused = 0});
+    EXPECT_EQ(view.copied_text(), "b\\u0009\t2\t1.0%\t1.0\t2.0");
 }
 
 TEST(monitoring_view, fills_the_table_but_does_not_sort_it_while_it_is_in_use)
