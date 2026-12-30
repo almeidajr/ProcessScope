@@ -1164,8 +1164,8 @@ struct failure_cause
 
 static auto cause_of(const std::exception_ptr& failure) noexcept -> failure_cause
 {
-    const auto describe_code = [](HRESULT code) -> failure_cause {
-        return {.code = code, .text = std::system_category().message(code)};
+    const auto describe_code = [](HRESULT code) {
+        return failure_cause{.code = code, .text = std::system_category().message(code)};
     };
     try
     {
