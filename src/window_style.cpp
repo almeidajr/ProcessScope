@@ -1,0 +1,32 @@
+#include "window_style.h"
+
+// The sizes at 100% display scaling and text size.
+static constexpr window_style base{.text = {.family = "Segoe UI Variable Text", .size = 14},
+                                   // The digits of the other font have different widths.
+                                   .numbers = {.family = "Cascadia Code", .size = 14},
+                                   .status_line_height = 21,
+                                   // A long name with "(new)", the largest PID, and the headings of the measurements.
+                                   .column_widths = {400, 96, 80, 140, 140},
+                                   .window_width = 900,
+                                   .window_height = 760};
+
+auto choose_style(const style_settings& settings) -> window_style
+{
+    // The product is rounded only once, half up.
+    const auto scaled = [dpi = settings.display_dpi](int size, unsigned percent) {
+        constexpr auto unit = base_dpi * base_text_percent;
+        return static_cast<int>(((static_cast<unsigned>(size) * dpi * percent) + (unit / 2)) / unit);
+    };
+    const auto scaled_text = [&scaled, percent = settings.text_percent](int size) { return scaled(size, percent); };
+    auto style = base;
+    style.text.size = scaled_text(base.text.size);
+    style.numbers.size = scaled_text(base.numbers.size);
+    style.status_line_height = scaled_text(base.status_line_height);
+    for (auto& width : style.column_widths)
+    {
+        width = scaled_text(width);
+    }
+    style.window_width = scaled(base.window_width, base_text_percent);
+    style.window_height = scaled(base.window_height, base_text_percent);
+    return style;
+}
