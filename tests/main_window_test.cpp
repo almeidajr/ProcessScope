@@ -580,6 +580,67 @@ TEST(main_window, follows_the_text_size)
     });
 }
 
+static auto placed_controls(HWND window) -> std::vector<HWND>
+{
+    return vector_of(
+        {pause_button(window), interval_button(window), child(window, WC_LISTVIEWW), child(window, STATUSCLASSNAMEW)});
+}
+
+static auto areas_of_controls(HWND window) -> std::vector<std::array<LONG, 4>>
+{
+    std::vector<std::array<LONG, 4>> areas;
+    for (auto* const control : placed_controls(window))
+    {
+        const auto area = area_of(control);
+        areas.push_back({area.left, area.top, area.right, area.bottom});
+    }
+    return areas;
+}
+
+static void shrink_controls(HWND window, UINT flags)
+{
+    for (auto* const control : placed_controls(window))
+    {
+        constexpr int side = 10;
+        THROW_IF_WIN32_BOOL_FALSE(
+            SetWindowPos(control, nullptr, 0, 0, side, side, flags | SWP_NOZORDER | SWP_NOACTIVATE));
+    }
+}
+
+// Windows does this after a text size change.
+TEST(main_window, keeps_its_layout_when_windows_restores_the_previous_sizes)
+{
+    std::counting_semaphore<> has_moved{0};
+    main_window window{quiet_api(), [&has_moved](UINT message, WPARAM, LPARAM) -> std::optional<LRESULT> {
+                           if (message == test_message)
+                           {
+                               has_moved.release(1);
+                           }
+                           return std::nullopt;
+                       }};
+    run_with(window, [&has_moved](HWND handle) {
+        const auto expected = areas_of_controls(handle);
+        shrink_controls(handle, SWP_ASYNCWINDOWPOS);
+        // Arrives after the moves, which wait in the same queue.
+        PostMessageW(handle, test_message, 0, 0);
+        ASSERT_TRUE(is_signalled(has_moved));
+        EXPECT_EQ(areas_of_controls(handle), expected);
+    });
+}
+
+TEST(main_window, lays_out_again_after_a_new_frame)
+{
+    main_window window{quiet_api(), {}};
+    run_with(window, [](HWND handle) {
+        const auto expected = areas_of_controls(handle);
+        shrink_controls(handle, 0);
+        EXPECT_NE(areas_of_controls(handle), expected);
+        constexpr UINT only_frame = SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
+        THROW_IF_WIN32_BOOL_FALSE(SetWindowPos(handle, nullptr, 0, 0, 0, 0, only_frame));
+        EXPECT_EQ(areas_of_controls(handle), expected);
+    });
+}
+
 TEST(main_window, keeps_the_users_column_widths_in_proportion)
 {
     main_window window{quiet_api(), {}};
