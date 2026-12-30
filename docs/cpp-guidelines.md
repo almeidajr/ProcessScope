@@ -37,6 +37,14 @@ CI blocks a PR on any new SonarQube issue, and SonarQube's C++ rules do not run 
 - **S7172:** Test presence with `has_value()` when an `std::optional` or `std::expected` holds a value that itself converts to `bool`, such as an integer.
 - **S3608:** Name each captured variable in a lambda capture list.
 - **S6004:** Declare a variable in the `if` or `switch` initializer when only that statement uses it.
+- **S936:** Take a function's address with `&`, such as `&CreateToolhelp32Snapshot`.
+- **S2738, S1181:** Catch the specific type you can handle, such as `std::system_error`. Keep `catch (...)` and `catch (const std::exception&)` for `main` and `noexcept` boundaries.
+- **S112:** Throw a specific exception type, such as `std::system_error` or `std::invalid_argument`, in tests too.
+- **S5008:** Give a pointer a meaningful type, such as `HANDLE`, instead of `void*`.
+- **S1669:** Choose names other than context-sensitive keywords such as `module`, `import`, `final` and `override`.
+- **S5213:** Take a callable that is only used during the call as a template parameter. Keep `std::function` for callables that are stored.
+- **S1238:** Pass large structs, such as a table of API functions, by reference to `const`.
+- **S5827:** Use `auto` when the initializer already names the type.
 
 When SonarQube reports issues on a PR, list them before pushing the fix:
 
