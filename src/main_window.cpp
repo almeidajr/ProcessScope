@@ -2,13 +2,14 @@
 #include "monitoring.h"
 #include "monitoring_view.h"
 #include "monitoring_worker.h"
+#include "system_theme.h"
+#include "window_style.h"
 
 // CommCtrl.h does not include what it needs.
 #include <Windows.h>
 
 #include <CommCtrl.h>
 #include <algorithm>
-#include <array>
 #include <bit>
 #include <chrono>
 #include <cstddef>
@@ -24,6 +25,7 @@
 #include <system_error>
 #include <utility>
 #include <vector>
+#include <wil/resource.h>
 #include <wil/result_macros.h>
 #include <wil/win32_helpers.h>
 
@@ -146,10 +148,18 @@ catch (...)
     return std::nullopt;
 }
 
+static auto area_of(HWND window) -> RECT
+{
+    RECT area{};
+    THROW_IF_WIN32_BOOL_FALSE(GetWindowRect(window, &area));
+    return area;
+}
+
 auto main_window::handle_message(UINT message, WPARAM wparam, LPARAM lparam) -> std::optional<LRESULT>
 {
     if (message == WM_DESTROY)
     {
+        theme = nullptr;
         // Waits for a running capture.
         worker = nullptr;
         PostQuitMessage(EXIT_SUCCESS);
@@ -163,13 +173,27 @@ auto main_window::handle_message(UINT message, WPARAM wparam, LPARAM lparam) -> 
     {
     case WM_CREATE:
         create_controls();
+        theme = std::make_unique<system_theme>(window);
+        open_at_default_size();
         start_monitoring();
         return 0;
     case WM_SIZE:
-        if (wparam != SIZE_MINIMIZED)
+        lay_out();
+        return 0;
+    case WM_GETMINMAXINFO:
+        // The first one arrives before the controls exist.
+        if (status_line != nullptr)
         {
-            lay_out();
+            limit_size(*std::bit_cast<MINMAXINFO*>(lparam));
         }
+        return 0;
+    case WM_DPICHANGED:
+        settings.display_dpi = HIWORD(wparam);
+        apply_style(*std::bit_cast<const RECT*>(lparam));
+        return 0;
+    case text_size_changed:
+        settings.text_percent = static_cast<unsigned>(wparam);
+        apply_style(area_of(window));
         return 0;
     case WM_SETFOCUS:
         SetFocus(table);
@@ -197,6 +221,23 @@ static void fill_cell(const std::vector<table_row>& rows, LVITEMW& item)
     std::ranges::copy_n(text.c_str(), std::ssize(text) + 1, item.pszText);
 }
 
+static auto draw_cell(const NMLVCUSTOMDRAW& drawing, HFONT text, HFONT numbers) -> LRESULT
+{
+    switch (drawing.nmcd.dwDrawStage)
+    {
+    case CDDS_PREPAINT:
+    case CDDS_ITEMPREPAINT:
+        // Asks for the rows and then for their cells. CDRF_NOTIFYSUBITEMDRAW has the same value.
+        return CDRF_NOTIFYITEMDRAW;
+    case CDDS_ITEMPREPAINT | CDDS_SUBITEM:
+        SelectObject(drawing.nmcd.hdc,
+                     static_cast<table_column>(drawing.iSubItem) == table_column::name ? text : numbers);
+        return CDRF_NEWFONT;
+    default:
+        return CDRF_DODEFAULT;
+    }
+}
+
 auto main_window::handle_notification(LPARAM lparam) const -> std::optional<LRESULT>
 {
     const auto& header = *std::bit_cast<const NMHDR*>(lparam);
@@ -204,6 +245,10 @@ auto main_window::handle_notification(LPARAM lparam) const -> std::optional<LRES
     {
         fill_cell(view.rows(), std::bit_cast<NMLVDISPINFOW*>(lparam)->item);
         return 0;
+    }
+    if (header.hwndFrom == table && header.code == NM_CUSTOMDRAW)
+    {
+        return draw_cell(*std::bit_cast<const NMLVCUSTOMDRAW*>(lparam), text_font.get(), number_font.get());
     }
     return std::nullopt;
 }
@@ -224,7 +269,6 @@ void main_window::create_controls()
     status_line = create_control(window, STATUSCLASSNAMEW, SBARS_SIZEGRIP);
     SetWindowTextW(status_line, to_utf16(view.status_text()).c_str());
 
-    static constexpr std::array<int, table_headings.size()> widths{360, 80, 80, 140, 140};
     for (std::size_t index = 0; index < table_headings.size(); ++index)
     {
         const auto& heading = table_headings.at(index);
@@ -232,18 +276,87 @@ void main_window::create_controls()
         LVCOLUMNW column{};
         column.mask = LVCF_FMT | LVCF_WIDTH | LVCF_TEXT;
         column.fmt = heading.is_right_aligned ? LVCFMT_RIGHT : LVCFMT_LEFT;
-        column.cx = widths.at(index);
+        column.cx = style.column_widths.at(index);
         column.pszText = text.data();
         THROW_LAST_ERROR_IF(SendMessageW(table, LVM_INSERTCOLUMNW, index, std::bit_cast<LPARAM>(&column)) == -1);
     }
+}
+
+void main_window::open_at_default_size()
+{
+    settings = {.display_dpi = GetDpiForWindow(window), .text_percent = theme->text_percent()};
+    const auto initial = choose_style(settings);
+    MONITORINFO monitor{};
+    monitor.cbSize = sizeof(monitor);
+    THROW_IF_WIN32_BOOL_FALSE(GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &monitor));
+    const auto& screen = monitor.rcWork;
+    // Windows has chosen a position for another size.
+    auto area = area_of(window);
+    area.left = std::clamp(area.left, screen.left, std::max(screen.left, screen.right - initial.window_width));
+    area.top = std::clamp(area.top, screen.top, std::max(screen.top, screen.bottom - initial.window_height));
+    area.right = std::min(area.left + initial.window_width, screen.right);
+    area.bottom = std::min(area.top + initial.window_height, screen.bottom);
+    apply_style(area);
+}
+
+static auto create_font(const font_style& font) -> wil::unique_hfont
+{
+    // A negative height is the size of the characters without the space above them.
+    wil::unique_hfont created{CreateFontW(-font.size, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                                          OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, DEFAULT_QUALITY, DEFAULT_PITCH,
+                                          to_utf16(font.family).c_str())};
+    THROW_LAST_ERROR_IF_NULL(created);
+    return created;
+}
+
+// Uses the settings for everything in the window, and moves the window to the area.
+void main_window::apply_style(const RECT& area)
+{
+    const auto previous = std::exchange(style, choose_style(settings));
+    number_font = create_font(style.numbers);
+    auto font = create_font(style.text);
+    for (auto* const control : {table, status_line})
+    {
+        SendMessageW(control, WM_SETFONT, std::bit_cast<WPARAM>(font.get()), TRUE);
+    }
+    // The controls have used the previous font until now.
+    text_font = std::move(font);
+    // The status line does not grow with its font.
+    SendMessageW(status_line, SB_SETMINHEIGHT, static_cast<WPARAM>(style.status_line_height), 0);
+    for (std::size_t index = 0; index < table_headings.size(); ++index)
+    {
+        // Keeps the proportions that the user has chosen.
+        const auto width = MulDiv(static_cast<int>(SendMessageW(table, LVM_GETCOLUMNWIDTH, index, 0)),
+                                  style.column_widths.at(index), previous.column_widths.at(index));
+        SendMessageW(table, LVM_SETCOLUMNWIDTH, index, width);
+    }
+    lay_out();
+    // Also makes the window larger if it is now below its smallest size.
+    THROW_IF_WIN32_BOOL_FALSE(SetWindowPos(window, nullptr, area.left, area.top, area.right - area.left,
+                                           area.bottom - area.top, SWP_NOZORDER | SWP_NOACTIVATE));
+}
+
+void main_window::limit_size(MINMAXINFO& limits) const
+{
+    // The list adds one row, which leaves room for a horizontal scroll bar.
+    constexpr WPARAM rows = 3;
+    const auto table_size = SendMessageW(table, LVM_APPROXIMATEVIEWRECT, rows, MAKELPARAM(-1, -1));
+    const auto status_area = area_of(status_line);
+    RECT frame{};
+    frame.bottom = HIWORD(table_size) + status_area.bottom - status_area.top;
+    THROW_IF_WIN32_BOOL_FALSE(AdjustWindowRectExForDpi(&frame, WS_OVERLAPPEDWINDOW, FALSE, 0, settings.display_dpi));
+    limits.ptMinTrackSize.y = frame.bottom - frame.top;
 }
 
 void main_window::lay_out() const
 {
     // The status line places itself.
     SendMessageW(status_line, WM_SIZE, 0, 0);
-    RECT status_area{};
-    THROW_IF_WIN32_BOOL_FALSE(GetWindowRect(status_line, &status_area));
+    if (IsIconic(window) != FALSE)
+    {
+        return;
+    }
+    const auto status_area = area_of(status_line);
     RECT area{};
     THROW_IF_WIN32_BOOL_FALSE(GetClientRect(window, &area));
     const auto height = area.bottom - (status_area.bottom - status_area.top);

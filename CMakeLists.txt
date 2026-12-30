@@ -24,8 +24,12 @@ add_library(snapshot STATIC
     src/diagnostics.cpp
     src/arguments.cpp
     src/ctrl_c.cpp
+    src/window_style.cpp
+    src/system_theme.cpp
     src/main_window.cpp
 )
+# The clang-tidy from Visual Studio lacks a header that the intrinsics behind C++/WinRT need.
+set_source_files_properties(src/system_theme.cpp PROPERTIES COMPILE_DEFINITIONS _XM_NO_INTRINSICS_)
 add_executable(ProcessScope src/main.cpp)
 target_link_libraries(ProcessScope PRIVATE snapshot)
 add_executable(ProcessScopeGui WIN32 src/gui_main.cpp src/ProcessScope.manifest)

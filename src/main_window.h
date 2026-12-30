@@ -2,12 +2,15 @@
 #include "monitoring.h"
 #include "monitoring_view.h"
 #include "monitoring_worker.h"
+#include "system_theme.h"
+#include "window_style.h"
 #include <Windows.h>
 #include <exception>
 #include <functional>
 #include <memory>
 #include <optional>
 #include <string>
+#include <wil/resource.h>
 
 // Returns the result of a message, or nothing for the default handling.
 using message_handler = std::function<std::optional<LRESULT>(UINT message, WPARAM wparam, LPARAM lparam)>;
@@ -38,6 +41,9 @@ class main_window
     [[nodiscard]] auto handle_notification(LPARAM lparam) const -> std::optional<LRESULT>;
 
     void create_controls();
+    void open_at_default_size();
+    void apply_style(const RECT& area);
+    void limit_size(MINMAXINFO& limits) const;
     void lay_out() const;
     void start_monitoring();
     void show_update();
@@ -49,6 +55,12 @@ class main_window
     HWND window = nullptr;
     HWND table = nullptr;
     HWND status_line = nullptr;
+    style_settings settings;
+    window_style style = choose_style(settings);
+    wil::unique_hfont text_font;
+    wil::unique_hfont number_font;
+    // Exists from WM_CREATE until WM_DESTROY.
+    std::unique_ptr<system_theme> theme;
     // Exists from the end of WM_CREATE until WM_DESTROY.
     std::unique_ptr<monitoring_worker> worker;
     std::exception_ptr failure;

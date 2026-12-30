@@ -4,6 +4,7 @@
 #include "scripted_monitoring.h"
 #include "snapshot.h"
 #include "stepped_engine.h"
+#include "system_theme.h"
 #include <gtest/gtest.h>
 
 // These headers do not include what they need.
@@ -13,6 +14,7 @@
 #include <CommCtrl.h>
 #include <UIAutomationClient.h>
 #include <UIAutomationCore.h>
+#include <algorithm>
 #include <atomic>
 #include <bit>
 #include <chrono>
@@ -340,6 +342,225 @@ TEST(main_window, aligns_names_and_pids_left_and_measurements_right)
     });
 }
 
+static auto area_of(HWND window) -> RECT
+{
+    RECT area{};
+    THROW_IF_WIN32_BOOL_FALSE(GetWindowRect(window, &area));
+    return area;
+}
+
+static auto height_of(HWND window) -> LONG
+{
+    const auto area = area_of(window);
+    return area.bottom - area.top;
+}
+
+static auto column_widths(HWND table) -> std::vector<LRESULT>
+{
+    std::vector<LRESULT> widths;
+    for (const int column : columns)
+    {
+        widths.push_back(SendMessageW(table, LVM_GETCOLUMNWIDTH, static_cast<WPARAM>(column), 0));
+    }
+    return widths;
+}
+
+// Asks the window to draw a cell, as the list does, and leaves its font selected.
+static void select_cell_font(HWND window, HDC canvas, int column)
+{
+    NMLVCUSTOMDRAW drawing{};
+    drawing.nmcd.hdr = {.hwndFrom = child(window, WC_LISTVIEWW), .idFrom = 0, .code = NM_CUSTOMDRAW};
+    drawing.nmcd.dwDrawStage = CDDS_SUBITEM | CDDS_ITEMPREPAINT;
+    drawing.nmcd.hdc = canvas;
+    drawing.iSubItem = column;
+    EXPECT_EQ(SendMessageW(window, WM_NOTIFY, 0, std::bit_cast<LPARAM>(&drawing)), CDRF_NEWFONT);
+}
+
+static auto cell_fonts(HWND window) -> std::vector<std::pair<std::wstring, LONG>>
+{
+    const wil::unique_hdc canvas{CreateCompatibleDC(nullptr)};
+    std::vector<std::pair<std::wstring, LONG>> fonts;
+    for (const int column : columns)
+    {
+        select_cell_font(window, canvas.get(), column);
+        LOGFONTW font{};
+        GetObjectW(GetCurrentObject(canvas.get(), OBJ_FONT), sizeof(font), &font);
+        // Windows stores the size of the characters as a negative height.
+        fonts.emplace_back(&font.lfFaceName[0], -font.lfHeight);
+    }
+    return fonts;
+}
+
+using fonts_and_widths = std::pair<std::vector<std::pair<std::wstring, LONG>>, std::vector<LRESULT>>;
+
+static auto cell_style(HWND window) -> fonts_and_widths
+{
+    return {cell_fonts(window), column_widths(child(window, WC_LISTVIEWW))};
+}
+
+static auto expected_style(LONG font_size, std::initializer_list<LRESULT> widths) -> fonts_and_widths
+{
+    std::vector<std::pair<std::wstring, LONG>> fonts;
+    fonts.resize(columns.size(), {L"Cascadia Code", font_size});
+    fonts.front().first = L"Segoe UI Variable Text";
+    return {std::move(fonts), vector_of(widths)};
+}
+
+static void change_display_scale(HWND window, WORD dpi, RECT suggested)
+{
+    SendMessageW(window, WM_DPICHANGED, MAKEWPARAM(dpi, dpi), std::bit_cast<LPARAM>(&suggested));
+}
+
+static constexpr WORD double_dpi = 192;
+static constexpr WPARAM normal_text = 100;
+static constexpr WPARAM largest_text = 225;
+// Fits on the small display of a build server.
+static constexpr RECT suggested_area{.left = 40, .top = 40, .right = 940, .bottom = 740};
+
+static void expect_area(const RECT& actual, const RECT& expected)
+{
+    EXPECT_EQ(std::tie(actual.left, actual.top, actual.right, actual.bottom),
+              std::tie(expected.left, expected.top, expected.right, expected.bottom));
+}
+
+static auto header_and_status_line_heights(HWND window) -> std::pair<LONG, LONG>
+{
+    return {height_of(child(child(window, WC_LISTVIEWW), WC_HEADERW)), height_of(child(window, STATUSCLASSNAMEW))};
+}
+
+TEST(main_window, follows_the_display_scale_and_area_from_the_message)
+{
+    main_window window{quiet_api(), {}};
+    run_with(window, [](HWND handle) {
+        // The user's own setting does not matter here.
+        SendMessageW(handle, text_size_changed, normal_text, 0);
+        change_display_scale(handle, USER_DEFAULT_SCREEN_DPI, suggested_area);
+        EXPECT_EQ(cell_style(handle), expected_style(14, {400, 96, 80, 140, 140}));
+        const auto [header, status_line] = header_and_status_line_heights(handle);
+        change_display_scale(handle, double_dpi, suggested_area);
+        EXPECT_EQ(cell_style(handle), expected_style(28, {800, 192, 160, 280, 280}));
+        const auto [large_header, large_status_line] = header_and_status_line_heights(handle);
+        EXPECT_GT(large_header, header * 3 / 2);
+        EXPECT_GT(large_status_line, status_line * 3 / 2);
+        expect_area(area_of(handle), suggested_area);
+    });
+}
+
+TEST(main_window, follows_the_text_size)
+{
+    main_window window{quiet_api(), {}};
+    run_with(window, [](HWND handle) {
+        change_display_scale(handle, USER_DEFAULT_SCREEN_DPI, suggested_area);
+        SendMessageW(handle, text_size_changed, largest_text, 0);
+        EXPECT_EQ(cell_style(handle), expected_style(32, {900, 216, 180, 315, 315}));
+        expect_area(area_of(handle), suggested_area);
+        SendMessageW(handle, text_size_changed, normal_text, 0);
+        EXPECT_EQ(cell_style(handle), expected_style(14, {400, 96, 80, 140, 140}));
+    });
+}
+
+TEST(main_window, keeps_the_users_column_widths_in_proportion)
+{
+    main_window window{quiet_api(), {}};
+    run_with(window, [](HWND handle) {
+        constexpr LPARAM chosen = 200;
+        auto* const table = child(handle, WC_LISTVIEWW);
+        change_display_scale(handle, USER_DEFAULT_SCREEN_DPI, suggested_area);
+        SendMessageW(table, LVM_SETCOLUMNWIDTH, 0, chosen);
+        change_display_scale(handle, double_dpi, suggested_area);
+        EXPECT_EQ(column_widths(table).front(), chosen * 2);
+    });
+}
+
+static auto visible_row_count(HWND window) -> LRESULT
+{
+    return SendMessageW(child(window, WC_LISTVIEWW), LVM_GETCOUNTPERPAGE, 0, 0);
+}
+
+// At this width, the table has a horizontal scroll bar.
+static void expect_three_rows_at_the_smallest_size(HWND window)
+{
+    constexpr UINT flags = SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE;
+    THROW_IF_WIN32_BOOL_FALSE(SetWindowPos(window, nullptr, 0, 0, 1, 1, flags));
+    const auto rows = visible_row_count(window);
+    EXPECT_GE(rows, 3);
+    EXPECT_LE(rows, 4);
+}
+
+TEST(main_window, always_has_room_for_three_rows)
+{
+    main_window window{quiet_api(), {}};
+    run_with(window, [](HWND handle) {
+        SendMessageW(handle, text_size_changed, normal_text, 0);
+        expect_three_rows_at_the_smallest_size(handle);
+        // The window grows by itself.
+        SendMessageW(handle, text_size_changed, largest_text, 0);
+        EXPECT_GE(visible_row_count(handle), 3);
+        change_display_scale(handle, double_dpi, suggested_area);
+        expect_three_rows_at_the_smallest_size(handle);
+    });
+}
+
+TEST(main_window, opens_at_its_default_size_or_as_large_as_the_screen_allows)
+{
+    main_window window{quiet_api(), {}};
+    run_with(window, [](HWND handle) {
+        MONITORINFO monitor{};
+        monitor.cbSize = sizeof(monitor);
+        THROW_IF_WIN32_BOOL_FALSE(GetMonitorInfoW(MonitorFromWindow(handle, MONITOR_DEFAULTTONEAREST), &monitor));
+        const auto& screen = monitor.rcWork;
+        const auto scaled = [dpi = static_cast<int>(GetDpiForWindow(handle))](int size) {
+            return LONG{MulDiv(size, dpi, USER_DEFAULT_SCREEN_DPI)};
+        };
+        const auto area = area_of(handle);
+        EXPECT_EQ(area.right - area.left, std::min(scaled(900), screen.right - screen.left));
+        EXPECT_EQ(area.bottom - area.top, std::min(scaled(760), screen.bottom - screen.top));
+        RECT visible{};
+        IntersectRect(&visible, &area, &screen);
+        expect_area(visible, area);
+    });
+}
+
+TEST(main_window, fills_the_window_with_the_table_and_the_status_line)
+{
+    main_window window{quiet_api(), {}};
+    run_with(window, [](HWND handle) {
+        change_display_scale(handle, double_dpi, suggested_area);
+        RECT client{};
+        THROW_IF_WIN32_BOOL_FALSE(GetClientRect(handle, &client));
+        POINT origin{};
+        ClientToScreen(handle, &origin);
+        OffsetRect(&client, origin.x, origin.y);
+        const auto table = area_of(child(handle, WC_LISTVIEWW));
+        const auto status_line = area_of(child(handle, STATUSCLASSNAMEW));
+        RECT both{};
+        UnionRect(&both, &table, &status_line);
+        expect_area(both, client);
+        EXPECT_EQ(table.bottom, status_line.top);
+    });
+}
+
+TEST(main_window, fits_the_longest_expected_values_in_the_default_columns)
+{
+    main_window window{quiet_api(), {}};
+    run_with(window, [](HWND handle) {
+        const auto texts = vector_of<std::wstring>({L"Microsoft.Management.Services.IntuneWindowsAgent.exe",
+                                                    L"4294967295", L"100.0%", L"9999999.9", L"9999999.9"});
+        const auto widths = column_widths(child(handle, WC_LISTVIEWW));
+        const wil::unique_hdc canvas{CreateCompatibleDC(nullptr)};
+        for (const int column : columns)
+        {
+            const auto& text = texts.at(static_cast<std::size_t>(column));
+            select_cell_font(handle, canvas.get(), column);
+            SIZE size{};
+            THROW_IF_WIN32_BOOL_FALSE(
+                GetTextExtentPoint32W(canvas.get(), text.c_str(), static_cast<int>(text.size()), &size));
+            // The list leaves 6 pixels at each side.
+            EXPECT_LE(size.cx + 12, widths.at(static_cast<std::size_t>(column))) << column;
+        }
+    });
+}
+
 static void use_table_and_status_line(stepped_window& target, HWND window)
 {
     auto* const table = child(window, WC_LISTVIEWW);
@@ -437,6 +658,7 @@ TEST(main_window, closes_with_a_wake_up_still_queued)
     stepped_engine engine{.results = vector_of<collection_result>({snapshot_of({})})};
     main_window window{stepped_api(engine), {}};
     ASSERT_TRUE(is_signalled(engine.idle));
+    PostMessageW(window.handle(), text_size_changed, normal_text, 0);
     SendMessageW(window.handle(), WM_CLOSE, 0, 0);
     window.run(SW_SHOWNOACTIVATE);
     EXPECT_EQ(window.handle(), nullptr);
