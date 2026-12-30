@@ -353,6 +353,22 @@ static auto row_of(std::initializer_list<std::wstring> texts) -> std::vector<std
     return vector_of(texts);
 }
 
+// Still answers messages that other threads send, as a busy window does now and then.
+static auto is_signalled_while_answering(std::counting_semaphore<>& signal) -> bool
+{
+    constexpr auto pause = 10ms;
+    for ([[maybe_unused]] const auto attempt : std::views::iota(0, deadline / pause))
+    {
+        MSG unused{};
+        PeekMessageW(&unused, nullptr, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
+        if (signal.try_acquire_for(pause))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
 namespace
 {
 // Shows what a stepped engine delivers.
@@ -375,7 +391,7 @@ struct stepped_window
                            }
                            if (message == hold_message)
                            {
-                               EXPECT_TRUE(is_signalled(released));
+                               EXPECT_TRUE(is_signalled_while_answering(released));
                            }
                            focus_events += message == focus_event_message ? 1 : 0;
                            failed_copies += message == copy_failed ? 1 : 0;
@@ -1773,7 +1789,10 @@ static void open_menu_through_ui_automation(stepped_window& target, HWND window)
     wil::com_ptr<IUIAutomationInvokePattern> pattern;
     THROW_IF_FAILED(
         element_of(interval_button(window))->GetCurrentPatternAs(UIA_InvokePatternId, IID_PPV_ARGS(&pattern)));
+    // UI Automation also activates the button. A busy window gets the press before the activation.
+    PostMessageW(window, hold_message, 0, 0);
     THROW_IF_FAILED(pattern->Invoke());
+    target.released.release(1);
     // The first one handles the press, and the second one the message that opens the menu.
     wait_until_shown(target);
     wait_until_shown(target);
@@ -2351,7 +2370,7 @@ TEST(main_window, announces_each_new_message_once)
     run_with_messages(compare_announcements);
 }
 
-static void choose_interval_while_stopped(stepped_window& target, HWND window)
+static void choose_interval_while_stopped(const stepped_window& target, HWND window)
 {
     expect_message(window, stopped_message());
     EXPECT_EQ(text_of(pause_button(window)), L"&Resume");
