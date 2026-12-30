@@ -33,6 +33,11 @@ TEST(window_style, uses_the_chosen_light_colors)
     EXPECT_EQ(style.arrived_background, 0xDDF4DDU);
     EXPECT_EQ(style.ended_background, 0xFAE2E2U);
     EXPECT_EQ(style.ended_text, 0x5F5F5FU);
+}
+
+TEST(window_style, colors_each_message_and_a_stop_like_a_failure)
+{
+    const auto style = choose_style({});
     const auto message_colors = [&style](message_kind kind) {
         const auto& message = style.messages.at(std::to_underlying(kind));
         return std::pair{message.background, message.icon_color};
@@ -40,6 +45,7 @@ TEST(window_style, uses_the_chosen_light_colors)
     EXPECT_EQ(message_colors(message_kind::degraded), (std::pair{0xFFF4CEU, 0x9D5D00U}));
     EXPECT_EQ(message_colors(message_kind::failed), (std::pair{0xFDE7E9U, 0xC42B1CU}));
     EXPECT_EQ(message_colors(message_kind::recovered), (std::pair{0xDFF6DDU, 0x0F7B0FU}));
+    EXPECT_EQ(message_colors(message_kind::stopped), message_colors(message_kind::failed));
 }
 
 TEST(window_style, grows_everything_with_the_display_scale)

@@ -36,6 +36,7 @@
 #include <print>
 #include <ranges>
 #include <semaphore>
+#include <stdexcept>
 #include <stop_token>
 #include <string>
 #include <string_view>
@@ -1892,6 +1893,17 @@ static auto message_steps() -> std::vector<message_step>
                                     {.result = normal, .expected = recovered}});
 }
 
+// Nothing else tells when the worker has handed over an error.
+static void wait_until_stopped(stepped_window& target)
+{
+    const auto end = std::chrono::steady_clock::now() + deadline;
+    while (text_of(target.window.handle()) != L"Stopped - ProcessScope")
+    {
+        ASSERT_LT(std::chrono::steady_clock::now(), end);
+        wait_until_shown(target);
+    }
+}
+
 // Runs a window that shows the first of these steps.
 static void run_with_messages(const auto& action)
 {
@@ -1927,6 +1939,22 @@ static void step_through_messages(stepped_window& target, HWND window, const aut
     auto missed = steps.back().expected;
     missed.start = L"Some captures failed or were incomplete. ";
     action(window, missed);
+}
+
+// Without a further result, the engine throws.
+static void stop_by_error(stepped_window& target)
+{
+    target.engine.due.release(1);
+    wait_until_stopped(target);
+}
+
+static auto stopped_message() -> shown_message
+{
+    return {.title = L"Stopped - ProcessScope",
+            .background = RGB(0xFD, 0xE7, 0xE9),
+            .start =
+                L"Monitoring has stopped because of an error. Resume to try again. The table shows processes from ",
+            .end = L" Cause: invalid vector subscript"};
 }
 
 static void expect_message(HWND window, const shown_message& expected)
@@ -1968,6 +1996,8 @@ TEST(main_window, DISABLED_shows_each_message_for_five_seconds)
         };
         show(window, message_steps().front().expected);
         step_through_messages(target, window, show);
+        stop_by_error(target);
+        show(window, stopped_message());
     });
 }
 
@@ -2017,6 +2047,9 @@ static void compare_announcements(stepped_window& target, HWND window)
             expected_texts.push_back(text_of(message_bar(shown)));
         }
     });
+    stop_by_error(target);
+    EXPECT_TRUE(is_signalled(heard.arrived));
+    expected_texts.push_back(text_of(message_bar(window)));
     LiveSetting setting = Off;
     THROW_IF_FAILED(element_of(message_bar(window)).query<IUIAutomationElement2>()->get_CurrentLiveSetting(&setting));
     EXPECT_EQ(setting, Polite);
@@ -2029,12 +2062,55 @@ TEST(main_window, announces_each_new_message_once)
     run_with_messages(compare_announcements);
 }
 
-TEST(main_window, closes_after_an_engine_error)
+static void choose_interval_while_stopped(stepped_window& target, HWND window)
 {
-    const auto capture = [] -> collection_result { THROW_WIN32(ERROR_ACCESS_DENIED); };
-    main_window window{{.capture = capture}, {}};
-    EXPECT_EQ(failure_text<wil::ResultException>([&window] { window.run(SW_SHOWNOACTIVATE); }),
-              L"ProcessScope has to close because of an error.\n\nError code: 0x8007023e");
+    expect_message(window, stopped_message());
+    EXPECT_EQ(text_of(pause_button(window)), L"&Resume");
+    EXPECT_EQ(cell(child(window, WC_LISTVIEWW), {0, 2}), L"0.0%");
+    const auto captures = target.engine.captures;
+    SendMessageW(window, WM_COMMAND, first_interval_command + interval_choices.size() - 1, 0);
+    EXPECT_EQ(text_of(interval_button(window)), L"&Interval: 5 seconds  \u{25be}");
+    expect_message(window, stopped_message());
+    EXPECT_EQ(target.engine.captures, captures);
+}
+
+static void resume_after_an_error(stepped_window& target, HWND window)
+{
+    expect_first_observation(target);
+    expect_interval(target, 1s);
+    stop_by_error(target);
+    choose_interval_while_stopped(target, window);
+    // The new session gets the same results again.
+    target.engine.captures = 0;
+    click(pause_button(window));
+    EXPECT_EQ(message_bar(window), nullptr);
+    EXPECT_FALSE(is_paused(window));
+    expect_first_observation(target);
+    constexpr auto chosen = 5s;
+    expect_interval(target, chosen);
+    EXPECT_EQ(message_bar(window), nullptr);
+}
+
+TEST(main_window, resumes_after_an_engine_error)
+{
+    const collection_result result = snapshot_of({process(1, "a", 0)});
+    stepped_window target{.engine = {.results = vector_of({result, result})}};
+    run_with(target.window, [&target](HWND window) { resume_after_an_error(target, window); });
+}
+
+TEST(main_window, shows_an_accented_engine_error_unchanged)
+{
+    static constexpr auto cause = L"Mem\u{f3}ria insuficiente. A\u{e7}\u{e3}o n\u{e3}o conclu\u{ed}da.";
+    const auto capture = [] -> collection_result {
+        // In the code page of the process, like the texts from Windows in exceptions.
+        throw std::invalid_argument{std::filesystem::path{std::wstring{cause}}.string()};
+    };
+    stepped_window target{.engine = {}, .api = {.capture = capture}};
+    run_with(target.window, [&target](HWND window) {
+        wait_until_stopped(target);
+        EXPECT_EQ(text_of(message_bar(window)),
+                  std::wstring{L"Monitoring has stopped because of an error. Resume to try again. Cause: "} + cause);
+    });
 }
 
 TEST(main_window, closes_with_a_wake_up_still_queued)
