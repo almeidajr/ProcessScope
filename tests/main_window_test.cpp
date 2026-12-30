@@ -26,6 +26,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <dwmapi.h>
 #include <exception>
 #include <expected>
 #include <filesystem>
@@ -149,6 +150,12 @@ static auto center_pixel(HWND window) -> COLORREF
         .front();
 }
 
+// Simulates a change of the Windows setting on a computer with the dark theme.
+static void set_colors(HWND window, bool is_dark)
+{
+    SendMessageW(window, colors_changed, WPARAM{is_dark}, TRUE);
+}
+
 TEST(main_window, paints_when_shown_without_activation)
 {
     std::counting_semaphore<> painted{0};
@@ -163,6 +170,7 @@ TEST(main_window, paints_when_shown_without_activation)
     run_with(window, [&painted](HWND handle) {
         ASSERT_TRUE(painted.try_acquire_for(deadline));
         print_desktop(handle);
+        set_colors(handle, false);
         const auto pixel = center_pixel(handle);
         std::println("Painted, client pixel: {:#08x}", pixel);
         EXPECT_EQ(pixel, GetSysColor(COLOR_WINDOW));
@@ -708,7 +716,7 @@ static void grow_message_bar(stepped_window& target, HWND window)
     expect_bar_in_place(window, two_line_bar_height);
 }
 
-TEST(main_window, grows_the_message_bar_upwards_without_moving_a_row)
+static auto many_processes() -> collected_snapshot
 {
     constexpr std::uint32_t last = 100;
     collected_snapshot processes;
@@ -716,6 +724,12 @@ TEST(main_window, grows_the_message_bar_upwards_without_moving_a_row)
     {
         processes.rows.push_back(process(pid, "a", 0));
     }
+    return processes;
+}
+
+TEST(main_window, grows_the_message_bar_upwards_without_moving_a_row)
+{
+    const auto processes = many_processes();
     auto without_memory = processes;
     without_memory.cause = denied;
     stepped_window target{.engine = {.results = vector_of<collection_result>({processes, without_memory})}};
@@ -914,8 +928,9 @@ static auto background_of(HWND table, int row) -> COLORREF
         .front();
 }
 
-// The red part of the darkest pixel in the name. Smoothing makes the edges of the text lighter.
-static auto darkest_red_of(HWND table, int row) -> int
+// The red parts of the darkest and the lightest pixel in the name. Smoothing brings the edges of the text closer to
+// the background.
+static auto reds_of_name(HWND table, int row) -> std::pair<int, int>
 {
     constexpr LONG border = 3;
     constexpr LONG text_width = 60;
@@ -929,7 +944,8 @@ static auto darkest_red_of(HWND table, int row) -> int
         }
     }
     const auto red_of = [](COLORREF color) { return int{GetRValue(color)}; };
-    return red_of(std::ranges::min(pixels_of(table, points), {}, red_of));
+    const auto [darkest, lightest] = std::ranges::minmax(pixels_of(table, points), {}, red_of);
+    return {red_of(darkest), red_of(lightest)};
 }
 
 static auto selected_background(HWND table, int row) -> COLORREF
@@ -938,32 +954,245 @@ static auto selected_background(HWND table, int row) -> COLORREF
     return background_of(table, row);
 }
 
-static void compare_row_colors(stepped_window& target, HWND window)
+// Of an unmarked row, an ended one and a new one.
+static void expect_row_backgrounds(HWND table, std::initializer_list<COLORREF> expected)
 {
-    constexpr auto green = RGB(0xDD, 0xF4, 0xDD);
-    constexpr auto red = RGB(0xFA, 0xE2, 0xE2);
-    auto* const table = child(window, WC_LISTVIEWW);
-    ASSERT_TRUE(is_signalled(target.engine.idle));
-    wait_until_shown(target);
-    step(target.engine);
-    wait_until_shown(target);
     const auto backgrounds = {background_of(table, 0), background_of(table, 1), background_of(table, 2)};
-    EXPECT_EQ(vector_of(backgrounds), vector_of({GetSysColor(COLOR_WINDOW), red, green}));
-    constexpr int grey = 0x5F;
-    EXPECT_LT(darkest_red_of(table, 0), grey);
-    EXPECT_GE(darkest_red_of(table, 1), grey);
+    EXPECT_EQ(vector_of(backgrounds), vector_of(expected));
+}
+
+static void expect_same_selection_on_each_row(HWND table)
+{
     const auto selection = selected_background(table, 0);
     const auto marked_selections = {selected_background(table, 2), selected_background(table, 1)};
     EXPECT_EQ(vector_of(marked_selections), vector_of({selection, selection}));
-    EXPECT_GE(darkest_red_of(table, 1), grey);
+}
+
+static constexpr int dark_grey = 0x5F;
+static constexpr int light_grey = 0xB8;
+
+static void expect_dark_rows(HWND table)
+{
+    expect_row_backgrounds(table, {RGB(0x20, 0x20, 0x20), RGB(0x4C, 0x26, 0x29), RGB(0x1E, 0x42, 0x26)});
+    EXPECT_GT(reds_of_name(table, 0).second, light_grey);
+    EXPECT_LE(reds_of_name(table, 1).second, light_grey);
+}
+
+static void expect_light_rows(HWND table)
+{
+    expect_row_backgrounds(table, {GetSysColor(COLOR_WINDOW), RGB(0xFA, 0xE2, 0xE2), RGB(0xDD, 0xF4, 0xDD)});
+    EXPECT_LT(reds_of_name(table, 0).first, dark_grey);
+    EXPECT_GE(reds_of_name(table, 1).first, dark_grey);
+}
+
+static void compare_row_colors(HWND window)
+{
+    auto* const table = child(window, WC_LISTVIEWW);
+    set_colors(window, true);
+    expect_dark_rows(table);
+    set_colors(window, false);
+    expect_light_rows(table);
+    expect_same_selection_on_each_row(table);
+    EXPECT_GE(reds_of_name(table, 1).first, dark_grey);
+    set_colors(window, true);
+    EXPECT_LE(reds_of_name(table, 1).second, light_grey);
 }
 
 TEST(main_window, colors_new_and_ended_rows_unless_they_are_selected)
 {
-    stepped_window target{
-        .engine = {.results = vector_of<collection_result>({snapshot_of({process(1, "a", 0), process(2, "b", 0)}),
-                                                            snapshot_of({process(1, "a", 0), process(3, "c", 0)})})}};
-    run_with(target.window, [&target](HWND window) { compare_row_colors(target, window); });
+    run_after(
+        {snapshot_of({process(1, "a", 0), process(2, "b", 0)}), snapshot_of({process(1, "a", 0), process(3, "c", 0)})},
+        compare_row_colors);
+}
+
+// The pixels at both ends of the row.
+static auto ends_of(HWND table, int row) -> std::vector<COLORREF>
+{
+    const auto area = row_area(table, row);
+    const auto middle = (area.top + area.bottom) / 2;
+    return pixels_of(table, vector_of<POINT>({{.x = area.left, .y = middle}, {.x = area.right - 1, .y = middle}}));
+}
+
+static void expect_outline(HWND window, bool is_expected)
+{
+    auto* const table = child(window, WC_LISTVIEWW);
+    select(table, 1);
+    for (const auto& [is_dark, color] :
+         {std::pair{false, RGB(0x76, 0x76, 0x76)}, std::pair{true, RGB(0x9A, 0x9A, 0x9A)}})
+    {
+        set_colors(window, is_dark);
+        EXPECT_EQ(ends_of(table, 1) == vector_of({color, color}), is_expected);
+        EXPECT_NE(ends_of(table, 0), vector_of({color, color}));
+    }
+}
+
+TEST(main_window, outlines_the_selected_row_without_the_focus)
+{
+    run_after({snapshot_of({process(1, "a", 0), process(2, "b", 0)})},
+              [](HWND window) { expect_outline(window, true); });
+}
+
+static auto is_dark_pixel(COLORREF color) -> bool
+{
+    constexpr int middle = 128;
+    return std::max({GetRValue(color), GetGValue(color), GetBValue(color)}) < middle;
+}
+
+static void expect_title_bar(HWND window, bool is_dark)
+{
+    BOOL has_dark_title = FALSE;
+    THROW_IF_FAILED(
+        DwmGetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE, &has_dark_title, sizeof(has_dark_title)));
+    EXPECT_EQ(has_dark_title != FALSE, is_dark);
+}
+
+// The parts of the window that have no color of their own.
+static void expect_darkness(HWND window, bool is_dark)
+{
+    expect_title_bar(window, is_dark);
+    const auto whole = area_of(window);
+    auto* const table = child(window, WC_LISTVIEWW);
+    const auto button = area_of(pause_button(window));
+    const auto list = area_of(table);
+    const auto header = area_of(child(table, WC_HEADERW));
+    const auto status_line = area_of(child(window, STATUSCLASSNAMEW));
+    constexpr LONG inside = 4;
+    const std::array places{std::pair{"command bar", POINT{.x = list.right - inside, .y = button.top}},
+                            std::pair{"corner of a button", POINT{.x = button.left, .y = button.top}},
+                            std::pair{"button", POINT{.x = button.left + inside, .y = button.top + inside}},
+                            std::pair{"header", POINT{.x = header.left + inside, .y = header.top + inside}},
+                            std::pair{"scroll bar", POINT{.x = list.right - 2, .y = (list.top + list.bottom) / 2}},
+                            std::pair{"status line", POINT{.x = status_line.left + 2, .y = status_line.bottom - 2}}};
+    std::vector<POINT> points;
+    std::ranges::transform(places, std::back_inserter(points),
+                           [&whole](const auto& place) {
+                               return POINT{.x = place.second.x - whole.left, .y = place.second.y - whole.top};
+                           },
+                           {});
+    for (const auto& [place, color] : std::views::zip(places, pixels_of(window, points)))
+    {
+        EXPECT_EQ(is_dark_pixel(color), is_dark) << place.first;
+    }
+}
+
+// The red part of the text color that the header gets when it draws a heading.
+static auto heading_text_red(HWND window) -> int
+{
+    const wil::unique_hdc canvas{CreateCompatibleDC(nullptr)};
+    auto* const table = child(window, WC_LISTVIEWW);
+    NMCUSTOMDRAW drawing{};
+    drawing.hdr = {.hwndFrom = child(table, WC_HEADERW), .idFrom = 0, .code = NM_CUSTOMDRAW};
+    drawing.dwDrawStage = CDDS_ITEMPREPAINT;
+    drawing.hdc = canvas.get();
+    SendMessageW(table, WM_NOTIFY, 0, std::bit_cast<LPARAM>(&drawing));
+    return GetRValue(GetTextColor(canvas.get()));
+}
+
+TEST(main_window, follows_the_light_and_dark_setting)
+{
+    if (!has_dark_theme())
+    {
+        GTEST_SKIP() << "This Windows has no dark theme.";
+    }
+    run_after({many_processes()}, [](HWND window) {
+        constexpr int white = 0xFF;
+        for (const bool is_dark : {true, false, true})
+        {
+            set_colors(window, is_dark);
+            expect_darkness(window, is_dark);
+            EXPECT_EQ(heading_text_red(window), is_dark ? white : 0);
+        }
+    });
+}
+
+TEST(main_window, stays_light_without_the_dark_theme)
+{
+    run_after({many_processes()}, [](HWND window) {
+        SendMessageW(window, colors_changed, TRUE, FALSE);
+        expect_darkness(window, false);
+        EXPECT_EQ(background_of(child(window, WC_LISTVIEWW), 0), GetSysColor(COLOR_WINDOW));
+        EXPECT_EQ(heading_text_red(window), 0);
+    });
+}
+
+TEST(main_window, opens_with_the_colors_of_windows)
+{
+    main_window window{quiet_api(), {}};
+    run_with(window, [](HWND handle) {
+        DWORD is_light = TRUE;
+        DWORD size = sizeof(is_light);
+        // Keeps the default if the user has never chosen.
+        RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+                     L"AppsUseLightTheme", RRF_RT_REG_DWORD, nullptr, &is_light, &size);
+        expect_title_bar(handle, is_light == 0 && has_dark_theme());
+    });
+}
+
+namespace
+{
+struct used_resources
+{
+    DWORD drawing_objects = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+    DWORD user_objects = GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS);
+    DWORD handles = [] {
+        DWORD count = 0;
+        THROW_IF_WIN32_BOOL_FALSE(GetProcessHandleCount(GetCurrentProcess(), &count));
+        return count;
+    }();
+};
+} // namespace
+
+static void change_everything(HWND window, int rounds, std::counting_semaphore<>& captured)
+{
+    for (const int round : std::views::iota(0, rounds))
+    {
+        set_colors(window, round % 2 == 0);
+        change_display_scale(window, round % 2 == 0 ? double_dpi : USER_DEFAULT_SCREEN_DPI, suggested_area);
+        // Pauses and resumes.
+        SendMessageW(window, WM_COMMAND, pause_or_resume_command, 0);
+        SendMessageW(window, WM_COMMAND, pause_or_resume_command, 0);
+        ASSERT_TRUE(is_signalled(captured));
+        UpdateWindow(window);
+    }
+}
+
+static void expect_no_more_than(const used_resources& before)
+{
+    // The thread of an ended session closes its handles a little later.
+    constexpr DWORD poll_milliseconds = 10;
+    constexpr int attempts = 1'000;
+    for (int attempt = 0; attempt < attempts; ++attempt)
+    {
+        if (used_resources{}.handles <= before.handles)
+        {
+            break;
+        }
+        Sleep(poll_milliseconds);
+    }
+    const used_resources after;
+    EXPECT_LE(after.drawing_objects, before.drawing_objects);
+    EXPECT_LE(after.user_objects, before.user_objects);
+    EXPECT_LE(after.handles, before.handles);
+}
+
+TEST(main_window, keeps_no_resources_after_changes_and_sessions)
+{
+    std::counting_semaphore<> captured{0};
+    const auto capture = [&captured] {
+        captured.release(1);
+        return snapshot_of({process(1, "a", 0)});
+    };
+    main_window window{{.capture = capture}, {}};
+    run_with(window, [&captured](HWND handle) {
+        // Windows loads and keeps some things at their first use.
+        constexpr int first_rounds = 10;
+        constexpr int rounds = 100;
+        ASSERT_TRUE(is_signalled(captured));
+        change_everything(handle, first_rounds, captured);
+        const used_resources before;
+        change_everything(handle, rounds, captured);
+        expect_no_more_than(before);
+    });
 }
 
 static void type_name(HWND table)
@@ -1443,6 +1672,51 @@ TEST(main_window, pauses_resumes_and_chooses_the_interval_with_access_keys)
     EXPECT_EXIT(exit_after(use_access_keys_on_own_desktop), testing::ExitedWithCode(EXIT_SUCCESS), "");
 }
 
+// Whether the open menu is dark. Closes it.
+static auto is_menu_dark(stepped_window& target) -> bool
+{
+    auto* const menu = menu_window(target.window.handle());
+    const auto color = menu == nullptr ? CLR_INVALID : center_pixel(menu);
+    EXPECT_NE(color, CLR_INVALID);
+    press(target, VK_ESCAPE, false);
+    return is_dark_pixel(color);
+}
+
+static void open_menus_in_light_and_dark(stepped_window& target, HWND window)
+{
+    expect_first_observation(target);
+    const auto expect_menus = [&target, window](bool is_dark) {
+        press(target, 'I', true);
+        EXPECT_EQ(is_menu_dark(target), is_dark);
+        PostMessageW(window, WM_CONTEXTMENU, std::bit_cast<WPARAM>(child(window, WC_LISTVIEWW)), -1);
+        wait_until_shown(target);
+        EXPECT_EQ(is_menu_dark(target), is_dark);
+    };
+    for (const bool is_dark : {true, false, true})
+    {
+        set_colors(window, is_dark);
+        expect_menus(is_dark);
+    }
+    SendMessageW(window, colors_changed, TRUE, FALSE);
+    expect_menus(false);
+    // The table has the focus, whose own mark replaces the outline.
+    expect_outline(window, false);
+}
+
+static void open_menus_in_light_and_dark_on_own_desktop()
+{
+    clear_key_state();
+    const auto desktop = use_own_desktop();
+    stepped_window target{
+        .engine = {.results = vector_of<collection_result>({snapshot_of({process(1, "a", 0), process(2, "b", 0)})})}};
+    run_on_own_desktop(target, desktop, open_menus_in_light_and_dark);
+}
+
+TEST(main_window, opens_menus_in_the_colors_of_the_window)
+{
+    EXPECT_EXIT(exit_after(open_menus_in_light_and_dark_on_own_desktop), testing::ExitedWithCode(EXIT_SUCCESS), "");
+}
+
 static void move_focus_and_press(stepped_window& target, HWND window)
 {
     auto* const table = child(window, WC_LISTVIEWW);
@@ -1846,6 +2120,7 @@ struct shown_message
 {
     std::wstring_view title;
     COLORREF background;
+    COLORREF dark_background;
     std::wstring_view start;
     std::wstring_view end;
     bool is_new = true;
@@ -1861,17 +2136,24 @@ struct message_step
 static auto message_steps() -> std::vector<message_step>
 {
     constexpr auto yellow = RGB(0xFF, 0xF4, 0xCE);
+    constexpr auto dark_yellow = RGB(0x43, 0x35, 0x19);
     constexpr auto red = RGB(0xFD, 0xE7, 0xE9);
+    constexpr auto dark_red = RGB(0x44, 0x27, 0x26);
     constexpr auto green = RGB(0xDF, 0xF6, 0xDD);
+    constexpr auto dark_green = RGB(0x2B, 0x3D, 0x1B);
     const collection_result normal = snapshot_of({process(1, "a", 0), process(2, "b", 0)});
     const collection_result bare =
         collected_snapshot{.rows = vector_of<process_row>(
                                {{.info = {.pid = 1, .executable = "a"}}, {.info = {.pid = 2, .executable = "b"}}}),
                            .cause = denied};
-    const shown_message recovered{
-        .title = L"ProcessScope", .background = green, .start = L"Monitoring has ", .end = L"recovered."};
+    const shown_message recovered{.title = L"ProcessScope",
+                                  .background = green,
+                                  .dark_background = dark_green,
+                                  .start = L"Monitoring has ",
+                                  .end = L"recovered."};
     const shown_message without_memory{.title = L"Degraded - ProcessScope",
                                        .background = yellow,
+                                       .dark_background = dark_yellow,
                                        .start = L"CPU Usage and memory are unavailable. ",
                                        .end = L"Cause: NtQuerySystemInformation (NTSTATUS 0xffffffff)"};
     auto still_without_memory = without_memory;
@@ -1880,6 +2162,7 @@ static auto message_steps() -> std::vector<message_step>
                             L"CreateToolhelp32Snapshot failed (Windows error 5)";
     const shown_message nothing_to_show{.title = L"Failed - ProcessScope",
                                         .background = red,
+                                        .dark_background = dark_red,
                                         .start = L"Could not read the process list. There is nothing to show yet.",
                                         .end = causes};
     auto old_table = nothing_to_show;
@@ -1941,6 +2224,9 @@ static void expect_message(HWND window, const shown_message& expected)
     const auto whole = area_of(window);
     const auto place = area_of(bar);
     const POINT inside{.x = place.left - whole.left + 1, .y = place.top - whole.top + 1};
+    set_colors(window, true);
+    EXPECT_EQ(pixels_of(window, vector_of({inside})).front(), expected.dark_background);
+    set_colors(window, false);
     EXPECT_EQ(pixels_of(window, vector_of({inside})).front(), expected.background);
 }
 
@@ -1963,7 +2249,9 @@ TEST(main_window, DISABLED_shows_each_message_for_five_seconds)
     run_with_messages([](stepped_window& target, HWND window) {
         const auto show = [](HWND shown, const shown_message& expected) {
             expect_message(shown, expected);
-            constexpr DWORD reading_milliseconds = 5'000;
+            constexpr DWORD reading_milliseconds = 2'500;
+            Sleep(reading_milliseconds);
+            set_colors(shown, true);
             Sleep(reading_milliseconds);
         };
         show(window, message_steps().front().expected);
@@ -2037,12 +2325,13 @@ TEST(main_window, closes_after_an_engine_error)
               L"ProcessScope has to close because of an error.\n\nError code: 0x8007023e");
 }
 
-TEST(main_window, closes_with_a_wake_up_still_queued)
+TEST(main_window, closes_with_a_wake_up_and_changed_settings_still_queued)
 {
     stepped_engine engine{.results = vector_of<collection_result>({snapshot_of({})})};
     main_window window{stepped_api(engine), {}};
     ASSERT_TRUE(is_signalled(engine.idle));
     PostMessageW(window.handle(), text_size_changed, normal_text, 0);
+    PostMessageW(window.handle(), colors_changed, TRUE, TRUE);
     SendMessageW(window.handle(), WM_CLOSE, 0, 0);
     window.run(SW_SHOWNOACTIVATE);
     EXPECT_EQ(window.handle(), nullptr);

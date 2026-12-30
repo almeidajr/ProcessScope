@@ -3,7 +3,12 @@
 #include <gtest/gtest.h>
 
 #include <array>
+#include <cstdint>
+#include <optional>
+#include <ranges>
+#include <tuple>
 #include <utility>
+#include <vector>
 
 TEST(window_style, uses_the_chosen_fonts_and_sizes_at_100_percent)
 {
@@ -27,19 +32,59 @@ TEST(window_style, uses_the_chosen_fonts_and_sizes_at_100_percent)
     EXPECT_EQ(style.window_height, 760);
 }
 
-TEST(window_style, uses_the_chosen_light_colors)
+using row_colors = std::array<std::uint32_t, 4>;
+
+// Of a new row, of an ended row and its text, and around the selection.
+static auto row_colors_of(const color_style& colors) -> row_colors
 {
-    const auto style = choose_style({});
-    EXPECT_EQ(style.arrived_background, 0xDDF4DDU);
-    EXPECT_EQ(style.ended_background, 0xFAE2E2U);
-    EXPECT_EQ(style.ended_text, 0x5F5F5FU);
-    const auto message_colors = [&style](message_kind kind) {
-        const auto& message = style.messages.at(std::to_underlying(kind));
-        return std::pair{message.background, message.icon_color};
+    return {colors.arrived_background, colors.ended_background, colors.ended_text, colors.selection_outline};
+}
+
+static auto message_colors(const color_style& colors, message_kind kind) -> std::pair<std::uint32_t, std::uint32_t>
+{
+    const auto& message = colors.messages.at(std::to_underlying(kind));
+    return {message.background, message.icon_color};
+}
+
+static void expect_light_colors(const style_settings& settings)
+{
+    const auto colors = choose_style(settings).colors;
+    EXPECT_FALSE(colors.is_dark);
+    EXPECT_EQ((std::pair{colors.background, colors.foreground}), (std::pair{std::nullopt, std::nullopt}));
+    EXPECT_EQ(row_colors_of(colors), (row_colors{0xDDF4DD, 0xFAE2E2, 0x5F5F5F, 0x767676}));
+    EXPECT_EQ(message_colors(colors, message_kind::degraded), (std::pair{0xFFF4CEU, 0x9D5D00U}));
+    EXPECT_EQ(message_colors(colors, message_kind::failed), (std::pair{0xFDE7E9U, 0xC42B1CU}));
+    EXPECT_EQ(message_colors(colors, message_kind::recovered), (std::pair{0xDFF6DDU, 0x0F7B0FU}));
+}
+
+TEST(window_style, uses_the_chosen_light_colors_without_the_dark_setting_or_theme)
+{
+    expect_light_colors({});
+    expect_light_colors({.is_dark = false, .has_dark_theme = true});
+    expect_light_colors({.is_dark = true, .has_dark_theme = false});
+}
+
+TEST(window_style, uses_the_chosen_dark_colors_with_the_dark_setting_and_theme)
+{
+    const auto colors = choose_style({.is_dark = true, .has_dark_theme = true}).colors;
+    EXPECT_TRUE(colors.is_dark);
+    EXPECT_EQ((std::pair{colors.background, colors.foreground}), (std::pair{0x202020U, 0xFFFFFFU}));
+    EXPECT_EQ(row_colors_of(colors), (row_colors{0x1E4226, 0x4C2629, 0xB8B8B8, 0x9A9A9A}));
+    EXPECT_EQ(message_colors(colors, message_kind::degraded), (std::pair{0x433519U, 0xFCE100U}));
+    EXPECT_EQ(message_colors(colors, message_kind::failed), (std::pair{0x442726U, 0xFF99A4U}));
+    EXPECT_EQ(message_colors(colors, message_kind::recovered), (std::pair{0x2B3D1BU, 0x6CCB5FU}));
+}
+
+TEST(window_style, changes_only_colors_with_the_dark_setting)
+{
+    const auto sizes_and_icons = [](bool is_dark) {
+        const auto style =
+            choose_style({.display_dpi = 144, .text_percent = 150, .is_dark = is_dark, .has_dark_theme = true});
+        return std::tuple{style.text.size, style.button_height, style.column_widths, style.window_width,
+                          style.colors.messages | std::views::transform(&message_style::icon) |
+                              std::ranges::to<std::vector>()};
     };
-    EXPECT_EQ(message_colors(message_kind::degraded), (std::pair{0xFFF4CEU, 0x9D5D00U}));
-    EXPECT_EQ(message_colors(message_kind::failed), (std::pair{0xFDE7E9U, 0xC42B1CU}));
-    EXPECT_EQ(message_colors(message_kind::recovered), (std::pair{0xDFF6DDU, 0x0F7B0FU}));
+    EXPECT_EQ(sizes_and_icons(true), sizes_and_icons(false));
 }
 
 TEST(window_style, grows_everything_with_the_display_scale)
