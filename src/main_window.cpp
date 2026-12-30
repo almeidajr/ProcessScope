@@ -24,6 +24,7 @@
 #include <cstdlib>
 #include <exception>
 #include <format>
+#include <functional>
 #include <memory>
 #include <oaidl.h>
 #include <optional>
@@ -47,7 +48,6 @@ static constexpr UINT table_input = WM_USER + 100;
 static constexpr UINT open_menu = WM_USER + 102;
 // Commands. The first numbers belong to standard buttons.
 static constexpr WORD update_row_order = 100;
-static constexpr WORD pause_or_resume = 101;
 static constexpr WORD choose_interval = 102;
 static constexpr UINT_PTR input_reporter = 1;
 
@@ -83,7 +83,13 @@ static auto to_utf8(std::wstring_view text) -> std::string
     return result;
 }
 
-main_window::main_window(monitoring_api api, message_handler handler) : api{std::move(api)}, handler{std::move(handler)}
+main_window::main_window(monitoring_api api, message_handler handler)
+    : main_window{std::move(api), std::move(handler), &is_screen_reader_flag_set}
+{
+}
+
+main_window::main_window(monitoring_api api, message_handler handler, std::function<bool()> read_screen_reader_flag)
+    : api{std::move(api)}, handler{std::move(handler)}, read_screen_reader_flag{std::move(read_screen_reader_flag)}
 {
     auto* const instance = wil::GetModuleInstanceHandle();
     WNDCLASSEXW window_class{};
@@ -279,7 +285,7 @@ auto main_window::handle_command(WORD command) -> std::optional<LRESULT>
         show_rows();
         show_status();
         return 0;
-    case pause_or_resume:
+    case pause_or_resume_command:
         change_session(view.pause_or_resume(std::chrono::steady_clock::now()));
         show_message(false);
         show_state();
@@ -470,7 +476,7 @@ void main_window::create_controls()
 {
     constexpr INITCOMMONCONTROLSEX classes{.dwSize = sizeof(classes), .dwICC = ICC_LISTVIEW_CLASSES | ICC_BAR_CLASSES};
     THROW_IF_WIN32_BOOL_FALSE(InitCommonControlsEx(&classes));
-    pause_button = create_button(window, pause_or_resume);
+    pause_button = create_button(window, pause_or_resume_command);
     interval_button = create_button(window, choose_interval);
     show_state();
     show_interval();
@@ -735,7 +741,9 @@ void main_window::show_update()
     if (update.observation)
     {
         const bool is_new_message =
-            view.observe(std::move(*update.observation), update.has_problem, std::chrono::steady_clock::now());
+            view.observe(std::move(*update.observation),
+                         {.has_problem = update.has_problem, .is_screen_reader_flag_set = read_screen_reader_flag()},
+                         std::chrono::steady_clock::now());
         show_message(is_new_message);
         show_rows();
         show_status();

@@ -106,6 +106,15 @@ struct table_position
     std::optional<std::size_t> focused;
 };
 
+// What the window knows besides an observation.
+struct observation_context
+{
+    // Whether any observation since the last one shown was degraded or failed, including this one.
+    bool has_problem;
+    // The flag alone does not reveal Narrator.
+    bool is_screen_reader_flag_set;
+};
+
 // Decides everything the window shows. All text is UTF-8.
 class monitoring_view
 {
@@ -113,10 +122,10 @@ class monitoring_view
     // The zone is for the times shown.
     explicit monitoring_view(const std::chrono::time_zone& local_zone);
 
-    // Also takes whether any observation since the last one shown had a problem, including this one. Returns whether
-    // there is a new message to announce.
-    auto observe(monitoring_observation observation, bool has_problem, std::chrono::steady_clock::time_point now)
-        -> bool;
+    // While a screen reader runs, rows move only when the user asks for it. Returns whether there is a new message to
+    // announce.
+    auto observe(monitoring_observation observation, observation_context context,
+                 std::chrono::steady_clock::time_point now) -> bool;
 
     auto pause_or_resume(std::chrono::steady_clock::time_point now) -> session_change;
     // Takes an index of interval_choices.

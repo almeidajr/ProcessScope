@@ -83,6 +83,16 @@ static auto compare_names(std::string_view left, std::string_view right) -> std:
                                                   [&fold](char one, char other) { return fold(one) <=> fold(other); });
 }
 
+static auto is_narrator_in(const std::vector<observed_process>& processes) -> bool
+{
+    return std::ranges::any_of(processes,
+                               [](const auto& process) {
+                                   return compare_names(process.row.info.executable, "Narrator.exe") ==
+                                          std::strong_ordering::equal;
+                               },
+                               {});
+}
+
 // Empty if the value is unavailable.
 static auto number_in(table_column column, const observed_process& process) -> std::optional<double>
 {
@@ -157,12 +167,12 @@ static auto local_time(const std::chrono::time_zone& zone, std::chrono::system_c
 
 monitoring_view::monitoring_view(const std::chrono::time_zone& local_zone) : zone{&local_zone} {}
 
-auto monitoring_view::observe(monitoring_observation observation, bool has_problem,
+auto monitoring_view::observe(monitoring_observation observation, observation_context context,
                               std::chrono::steady_clock::time_point now) -> bool
 {
     count_skipped(observation.number, now);
     release_rows(now);
-    const bool is_new_message = update_message(problem_in(observation), has_problem, now);
+    const bool is_new_message = update_message(problem_in(observation), context.has_problem, now);
     if (!observation.outcome)
     {
         if (last_snapshot)
@@ -179,6 +189,7 @@ auto monitoring_view::observe(monitoring_observation observation, bool has_probl
     };
     const bool is_first = !last_snapshot.has_value();
     const bool is_first_sort = !was_sorted && has_values_in(current_sorting.column);
+    const bool is_screen_reader_running = context.is_screen_reader_flag_set || is_narrator_in(processes);
     const bool is_degraded = observation.outcome->cause.has_value();
     const bool can_mark_unknown = !is_first && !last_snapshot->is_degraded && !is_degraded;
     last_snapshot = {.process_count = processes.size(),
@@ -192,7 +203,7 @@ auto monitoring_view::observe(monitoring_observation observation, bool has_probl
     {
         add_waiting(process_mark::none, now);
     }
-    if (const bool is_due = is_first_sort || now - last_move >= move_interval;
+    if (const bool is_due = is_first_sort || (!is_screen_reader_running && now - last_move >= move_interval);
         is_first || (is_due && !last_input.has_value()))
     {
         move_rows(now);
