@@ -47,6 +47,22 @@ static auto to_utf16(std::string_view text) -> std::wstring
     return result;
 }
 
+// Invalid text becomes replacement characters.
+static auto to_utf8(std::wstring_view text) -> std::string
+{
+    if (text.empty())
+    {
+        return {};
+    }
+    constexpr std::size_t max_bytes_per_unit = 3;
+    std::string result(text.size() * max_bytes_per_unit, '\0');
+    const int size = WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), result.data(),
+                                         static_cast<int>(result.size()), nullptr, nullptr);
+    THROW_LAST_ERROR_IF(size == 0);
+    result.resize(static_cast<std::size_t>(size), '\0');
+    return result;
+}
+
 main_window::main_window(monitoring_api api, message_handler handler)
     : api{std::move(api)}, handler{std::move(handler)}, view{*std::chrono::current_zone()}
 {
@@ -197,15 +213,51 @@ static void fill_cell(const std::vector<table_row>& rows, LVITEMW& item)
     std::ranges::copy_n(text.c_str(), std::ssize(text) + 1, item.pszText);
 }
 
-auto main_window::handle_notification(LPARAM lparam) const -> std::optional<LRESULT>
+// Stands for no row in a result, and for all rows when setting a state.
+static constexpr LRESULT no_row = -1;
+
+static auto find_typed_name(const monitoring_view& view, const NMLVFINDITEMW& search) -> LRESULT
+{
+    constexpr UINT by_text = LVFI_STRING | LVFI_PARTIAL;
+    if ((search.lvfi.flags & by_text) == 0)
+    {
+        return no_row;
+    }
+    const auto row = view.find_name(to_utf8(search.lvfi.psz), static_cast<std::size_t>(std::max(search.iStart, 0)));
+    return row ? static_cast<LRESULT>(*row) : no_row;
+}
+
+static auto row_with(HWND table, UINT state) -> std::optional<std::size_t>
+{
+    const auto row = SendMessageW(table, LVM_GETNEXTITEM, static_cast<WPARAM>(no_row), state);
+    return row == no_row ? std::nullopt : std::optional{static_cast<std::size_t>(row)};
+}
+
+static auto position_in(HWND table) -> table_position
+{
+    return {.selected = row_with(table, LVNI_SELECTED), .focused = row_with(table, LVNI_FOCUSED)};
+}
+
+auto main_window::handle_notification(LPARAM lparam) -> std::optional<LRESULT>
 {
     const auto& header = *std::bit_cast<const NMHDR*>(lparam);
-    if (header.hwndFrom == table && header.code == LVN_GETDISPINFOW)
+    if (header.hwndFrom != table)
     {
+        return std::nullopt;
+    }
+    switch (header.code)
+    {
+    case LVN_GETDISPINFOW:
         fill_cell(view.rows(), std::bit_cast<NMLVDISPINFOW*>(lparam)->item);
         return 0;
+    case LVN_ITEMCHANGED:
+        view.set_position(position_in(table));
+        return 0;
+    case LVN_ODFINDITEMW:
+        return find_typed_name(view, *std::bit_cast<const NMLVFINDITEMW*>(lparam));
+    default:
+        return std::nullopt;
     }
-    return std::nullopt;
 }
 
 static auto create_control(HWND parent, const wchar_t* type, DWORD style) -> HWND
@@ -278,20 +330,44 @@ void main_window::show_update()
     }
 }
 
+static void move_state(HWND table, UINT state, std::optional<std::size_t> row)
+{
+    LVITEMW item{};
+    item.state = row ? state : 0;
+    item.stateMask = state;
+    SendMessageW(table, LVM_SETITEMSTATE, row.value_or(static_cast<std::size_t>(no_row)), std::bit_cast<LPARAM>(&item));
+}
+
+// Changes only what differs, because each change raises an event for screen readers.
+static void move_position(HWND table, table_position target)
+{
+    const auto current = position_in(table);
+    if (current.selected != target.selected)
+    {
+        move_state(table, LVIS_SELECTED, target.selected);
+    }
+    if (current.focused != target.focused)
+    {
+        move_state(table, LVIS_FOCUSED, target.focused);
+    }
+}
+
 void main_window::show_rows() const
 {
     const auto count = view.rows().size();
     const auto shown = static_cast<std::size_t>(SendMessageW(table, LVM_GETITEMCOUNT, 0, 0));
     // LVM_SETITEMCOUNT would raise a focus event. Only one of the loops has work to do.
-    for (const auto row : std::views::iota(count, std::max(count, shown)) | std::views::reverse)
-    {
-        SendMessageW(table, LVM_DELETEITEM, row, 0);
-    }
     for (const auto row : std::views::iota(std::min(count, shown), count))
     {
         LVITEMW item{};
         item.iItem = static_cast<int>(row);
         THROW_LAST_ERROR_IF(SendMessageW(table, LVM_INSERTITEMW, 0, std::bit_cast<LPARAM>(&item)) == -1);
+    }
+    // Before deleting, which would move the focus from a deleted row to another one.
+    move_position(table, view.position());
+    for (const auto row : std::views::iota(count, std::max(count, shown)) | std::views::reverse)
+    {
+        SendMessageW(table, LVM_DELETEITEM, row, 0);
     }
     if (count > 0)
     {
