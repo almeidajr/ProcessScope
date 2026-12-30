@@ -39,18 +39,18 @@ distinguish one **Process Instance** from another.
 
 **Process Continuity**
 
-Whether two observations of the same PID in consecutive **Process Snapshots**
-represent the same **Process Instance**.
+Whether the same PID in two compared **Process Snapshots** represents the same
+**Process Instance**.
 
 **Process Arrival**
 
-A **Process Instance** appears in the current **Process Snapshot** after
-being absent from the preceding one.
+A **Process Instance** appears in a **Process Snapshot** after being absent
+from the earlier one it is compared with.
 
 **Process Departure**
 
-A **Process Instance** observed in the preceding **Process Snapshot** is
-absent from the current one.
+A **Process Instance** in the earlier of two compared **Process Snapshots** is
+absent from the later one.
 
 **Working Set**
 
