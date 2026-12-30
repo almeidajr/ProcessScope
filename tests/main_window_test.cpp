@@ -1,3 +1,4 @@
+#include "capture_failure.h"
 #include "collection.h"
 #include "main_window.h"
 #include "monitoring.h"
@@ -25,9 +26,11 @@
 #include <cstdint>
 #include <cstdlib>
 #include <exception>
+#include <expected>
 #include <filesystem>
 #include <format>
 #include <initializer_list>
+#include <iterator>
 #include <optional>
 #include <print>
 #include <ranges>
@@ -45,6 +48,8 @@
 #include <wil/result_macros.h>
 #include <wil/win32_helpers.h>
 #include <wil/windowing.h>
+#include <wrl/client.h>
+#include <wrl/implements.h>
 #include <wtypesbase.h>
 
 using namespace std::chrono_literals;
@@ -52,6 +57,7 @@ using namespace std::chrono_literals;
 // The window itself uses the first number.
 static constexpr UINT test_message = WM_APP + 1;
 static constexpr UINT focus_event_message = WM_APP + 3;
+static constexpr UINT hold_message = WM_APP + 4;
 
 static auto process(std::uint32_t pid, std::string name, std::int64_t used_ticks) -> process_row
 {
@@ -292,7 +298,7 @@ static auto interval_button(HWND window) -> HWND
     return THROW_LAST_ERROR_IF_NULL(FindWindowExW(window, pause_button(window), WC_BUTTONW, nullptr));
 }
 
-static constexpr std::size_t longest_text = 200;
+static constexpr std::size_t longest_text = 300;
 
 static auto text_of(HWND window) -> std::wstring
 {
@@ -345,6 +351,8 @@ struct stepped_window
     stepped_engine engine;
     monitoring_api api = stepped_api(engine);
     std::counting_semaphore<> handled{0};
+    // The window's thread waits for this one after it has received hold_message.
+    std::counting_semaphore<> released{0};
     std::atomic<bool> is_screen_reader_flag_set = false;
     // Focus and selection events. Belongs to the window's thread.
     int focus_events = 0;
@@ -353,6 +361,10 @@ struct stepped_window
                            if (message == test_message)
                            {
                                handled.release(1);
+                           }
+                           if (message == hold_message)
+                           {
+                               EXPECT_TRUE(is_signalled(released));
                            }
                            focus_events += message == focus_event_message ? 1 : 0;
                            return std::nullopt;
@@ -557,21 +569,74 @@ static void expect_both_buttons_to_fit(HWND window)
     }
 }
 
-// At this width, the table has a horizontal scroll bar.
-static void expect_three_rows_at_the_smallest_size(HWND window)
+// Null while the message bar is hidden.
+static auto message_bar(HWND window) -> HWND
 {
-    constexpr UINT flags = SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE;
-    THROW_IF_WIN32_BOOL_FALSE(SetWindowPos(window, nullptr, 0, 0, 1, 1, flags));
-    const auto rows = visible_row_count(window);
-    EXPECT_GE(rows, 3);
-    EXPECT_LE(rows, 4);
-    expect_both_buttons_to_fit(window);
+    // The first one names the table.
+    auto* const label = child(window, WC_STATICW);
+    auto* const bar = THROW_LAST_ERROR_IF_NULL(FindWindowExW(window, label, WC_STATICW, nullptr));
+    return IsWindowVisible(bar) != FALSE ? bar : nullptr;
 }
 
-TEST(main_window, always_has_room_for_the_buttons_and_three_rows)
+static auto failed() -> collection_result
+{
+    // STATUS_INFO_LENGTH_MISMATCH.
+    constexpr std::int32_t status = -1'073'741'820;
+    return std::unexpected(
+        collection_failure{.native = native_failure{.operation = native_operation::retry_exhaustion, .status = status},
+                           .fallback = no_snapshot});
+}
+
+// Runs a window that shows the given results.
+static void run_after(std::initializer_list<collection_result> results, const auto& action)
+{
+    stepped_window target{.engine = {.results = vector_of(results)}};
+    run_with(target.window, [&target, &action](HWND window) {
+        ASSERT_TRUE(is_signalled(target.engine.idle));
+        wait_until_shown(target);
+        for ([[maybe_unused]] const auto& next : target.engine.results | std::views::drop(1))
+        {
+            step(target.engine);
+            wait_until_shown(target);
+        }
+        action(window);
+    });
+}
+
+static void resize(HWND window, SIZE size)
+{
+    constexpr UINT flags = SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE;
+    THROW_IF_WIN32_BOOL_FALSE(SetWindowPos(window, nullptr, 0, 0, size.cx, size.cy, flags));
+}
+
+static constexpr SIZE smallest{.cx = 1, .cy = 1};
+
+TEST(main_window, always_has_room_for_the_buttons)
 {
     main_window window{quiet_api(), {}};
     run_with(window, [](HWND handle) {
+        resize(handle, smallest);
+        expect_both_buttons_to_fit(handle);
+        SendMessageW(handle, text_size_changed, largest_text, 0);
+        change_display_scale(handle, double_dpi, suggested_area);
+        resize(handle, smallest);
+        expect_both_buttons_to_fit(handle);
+    });
+}
+
+// At this width, the table has a horizontal scroll bar.
+static void expect_three_rows_at_the_smallest_size(HWND window)
+{
+    resize(window, smallest);
+    const auto rows = visible_row_count(window);
+    EXPECT_GE(rows, 3);
+    EXPECT_LE(rows, 4);
+}
+
+TEST(main_window, always_has_room_for_three_rows_and_a_message)
+{
+    run_after({failed(), snapshot_of({})}, [](HWND handle) {
+        EXPECT_EQ(text_of(message_bar(handle)), L"Monitoring has recovered.");
         SendMessageW(handle, text_size_changed, normal_text, 0);
         expect_three_rows_at_the_smallest_size(handle);
         // The window grows by itself.
@@ -580,6 +645,78 @@ TEST(main_window, always_has_room_for_the_buttons_and_three_rows)
         change_display_scale(handle, double_dpi, suggested_area);
         expect_three_rows_at_the_smallest_size(handle);
     });
+}
+
+// Between the table and the status line, at their full width.
+static void expect_bar_in_place(HWND window, LONG height)
+{
+    const auto bar = area_of(message_bar(window));
+    const auto table = area_of(child(window, WC_LISTVIEWW));
+    const auto status_line = area_of(child(window, STATUSCLASSNAMEW));
+    expect_area(bar, {.left = table.left, .top = table.bottom, .right = table.right, .bottom = status_line.top});
+    EXPECT_EQ(bar.bottom - bar.top, height);
+}
+
+// At 100%.
+static constexpr LONG one_line_bar_height = 44;
+
+TEST(main_window, grows_the_message_bar_with_the_scale_and_the_text)
+{
+    run_after({failed(), snapshot_of({})}, [](HWND window) {
+        SendMessageW(window, text_size_changed, normal_text, 0);
+        change_display_scale(window, USER_DEFAULT_SCREEN_DPI, suggested_area);
+        expect_bar_in_place(window, one_line_bar_height);
+        change_display_scale(window, double_dpi, suggested_area);
+        expect_bar_in_place(window, 2 * one_line_bar_height);
+        change_display_scale(window, USER_DEFAULT_SCREEN_DPI, suggested_area);
+        SendMessageW(window, text_size_changed, largest_text, 0);
+        EXPECT_GT(height_of(message_bar(window)), one_line_bar_height * 3 / 2);
+    });
+}
+
+static auto row_area(HWND table, int row) -> RECT
+{
+    RECT area{};
+    area.left = LVIR_BOUNDS;
+    SendMessageW(table, LVM_GETITEMRECT, static_cast<WPARAM>(row), std::bit_cast<LPARAM>(&area));
+    return area;
+}
+
+static void grow_message_bar(stepped_window& target, HWND window)
+{
+    auto* const table = child(window, WC_LISTVIEWW);
+    ASSERT_TRUE(is_signalled(target.engine.idle));
+    SendMessageW(window, text_size_changed, normal_text, 0);
+    change_display_scale(window, USER_DEFAULT_SCREEN_DPI, suggested_area);
+    wait_until_shown(target);
+    SendMessageW(table, WM_VSCROLL, SB_BOTTOM, 0);
+    const auto top_row = static_cast<int>(SendMessageW(table, LVM_GETTOPINDEX, 0, 0));
+    EXPECT_GT(top_row, 0);
+    const auto place = row_area(table, top_row);
+    step(target.engine);
+    wait_until_shown(target);
+    expect_bar_in_place(window, one_line_bar_height);
+    EXPECT_EQ(SendMessageW(table, LVM_GETTOPINDEX, 0, 0), top_row);
+    expect_area(row_area(table, top_row), place);
+    // The message no longer fits on one line.
+    constexpr SIZE narrow{.cx = 600, .cy = 600};
+    constexpr LONG two_line_bar_height = 62;
+    resize(window, narrow);
+    expect_bar_in_place(window, two_line_bar_height);
+}
+
+TEST(main_window, grows_the_message_bar_upwards_without_moving_a_row)
+{
+    constexpr std::uint32_t last = 100;
+    collected_snapshot processes;
+    for (const auto pid : std::views::iota(1U, last))
+    {
+        processes.rows.push_back(process(pid, "a", 0));
+    }
+    auto without_memory = processes;
+    without_memory.cause = denied;
+    stepped_window target{.engine = {.results = vector_of<collection_result>({processes, without_memory})}};
+    run_with(target.window, [&target](HWND window) { grow_message_bar(target, window); });
 }
 
 TEST(main_window, opens_at_its_default_size_or_as_large_as_the_screen_allows)
@@ -761,14 +898,6 @@ TEST(main_window, clears_the_selection_when_an_ended_row_leaves)
     results.front() = snapshot_of({process(1, "a", 0), process(2, "b", 0), process(3, "c", 0)});
     stepped_window target{.engine = {.results = std::move(results)}};
     run_with(target.window, [&target](HWND window) { wait_until_row_leaves(target, window); });
-}
-
-static auto row_area(HWND table, int row) -> RECT
-{
-    RECT area{};
-    area.left = LVIR_BOUNDS;
-    SendMessageW(table, LVM_GETITEMRECT, static_cast<WPARAM>(row), std::bit_cast<LPARAM>(&area));
-    return area;
 }
 
 // A pixel right of the name.
@@ -1455,6 +1584,195 @@ TEST(main_window, scrolls_and_updates_the_row_order_while_paused)
     stepped_window target{.engine = {.results = vector_of<collection_result>({before, before, after})}};
     clear_key_state();
     run_with(target.window, [&target](HWND window) { use_paused_table(target, window); });
+}
+
+namespace
+{
+struct shown_message
+{
+    std::wstring_view title;
+    COLORREF background;
+    std::wstring_view start;
+    std::wstring_view end;
+    bool is_new = true;
+};
+
+struct message_step
+{
+    collection_result result;
+    shown_message expected;
+};
+} // namespace
+
+static auto message_steps() -> std::vector<message_step>
+{
+    constexpr COLORREF yellow = RGB(0xFF, 0xF4, 0xCE);
+    constexpr COLORREF red = RGB(0xFD, 0xE7, 0xE9);
+    constexpr COLORREF green = RGB(0xDF, 0xF6, 0xDD);
+    const collection_result normal = snapshot_of({process(1, "a", 0), process(2, "b", 0)});
+    const collection_result bare =
+        collected_snapshot{.rows = vector_of<process_row>(
+                               {{.info = {.pid = 1, .executable = "a"}}, {.info = {.pid = 2, .executable = "b"}}}),
+                           .cause = denied};
+    const shown_message recovered{
+        .title = L"ProcessScope", .background = green, .start = L"Monitoring has ", .end = L"recovered."};
+    const shown_message without_memory{.title = L"Degraded - ProcessScope",
+                                       .background = yellow,
+                                       .start = L"CPU Usage and memory are unavailable. ",
+                                       .end = L"Cause: NtQuerySystemInformation (NTSTATUS 0xffffffff)"};
+    auto still_without_memory = without_memory;
+    still_without_memory.is_new = false;
+    constexpr auto causes = L" Causes: NtQuerySystemInformation exhausted eight attempts (NTSTATUS 0xc0000004); "
+                            L"CreateToolhelp32Snapshot failed (Windows error 5)";
+    const shown_message nothing_to_show{.title = L"Failed - ProcessScope",
+                                        .background = red,
+                                        .start = L"Could not read the process list. There is nothing to show yet.",
+                                        .end = causes};
+    auto old_table = nothing_to_show;
+    old_table.start = L"Could not read the process list. The table shows processes from ";
+    return vector_of<message_step>({{.result = failed(), .expected = nothing_to_show},
+                                    {.result = normal, .expected = recovered},
+                                    {.result = bare, .expected = without_memory},
+                                    {.result = bare, .expected = still_without_memory},
+                                    {.result = failed(), .expected = old_table},
+                                    {.result = normal, .expected = recovered}});
+}
+
+// Runs a window that shows the first of these steps.
+static void run_with_messages(const auto& action)
+{
+    const auto steps = message_steps();
+    std::vector<collection_result> results;
+    std::ranges::transform(steps, std::back_inserter(results), &message_step::result, {});
+    // For the failure that the window does not see, and the recovery from it.
+    results.push_back(failed());
+    results.push_back(steps.back().result);
+    stepped_window target{.engine = {.results = std::move(results)}};
+    run_with(target.window, [&target, &action](HWND window) {
+        ASSERT_TRUE(is_signalled(target.engine.idle));
+        wait_until_shown(target);
+        action(target, window);
+    });
+}
+
+// Calls the action with each further message while the window shows it.
+static void step_through_messages(stepped_window& target, HWND window, const auto& action)
+{
+    const auto steps = message_steps();
+    for (const auto& [result, expected] : steps | std::views::drop(1))
+    {
+        step(target.engine);
+        wait_until_shown(target);
+        action(window, expected);
+    }
+    PostMessageW(window, hold_message, 0, 0);
+    step(target.engine);
+    step(target.engine);
+    target.released.release(1);
+    wait_until_shown(target);
+    auto missed = steps.back().expected;
+    missed.start = L"Some captures failed or were incomplete. ";
+    action(window, missed);
+}
+
+static void expect_message(HWND window, const shown_message& expected)
+{
+    auto* const bar = message_bar(window);
+    ASSERT_NE(bar, nullptr);
+    const auto text = text_of(bar);
+    EXPECT_EQ(text.substr(0, expected.start.size()), expected.start);
+    EXPECT_TRUE(text.ends_with(expected.end));
+    EXPECT_EQ(text_of(window), expected.title);
+    // Windows cannot print this control by itself.
+    const auto whole = area_of(window);
+    const auto place = area_of(bar);
+    const POINT inside{.x = place.left - whole.left + 1, .y = place.top - whole.top + 1};
+    EXPECT_EQ(pixels_of(window, vector_of({inside})).front(), expected.background);
+}
+
+TEST(main_window, shows_each_message_in_the_bar_and_the_title)
+{
+    run_with_messages([](stepped_window& target, HWND window) {
+        expect_message(window, message_steps().front().expected);
+        step_through_messages(target, window, expect_message);
+        // Pausing removes a recovery message.
+        click(pause_button(window));
+        EXPECT_EQ(message_bar(window), nullptr);
+        EXPECT_EQ(area_of(child(window, WC_LISTVIEWW)).bottom, area_of(child(window, STATUSCLASSNAMEW)).top);
+        EXPECT_TRUE(is_paused(window));
+    });
+}
+
+// Started by hand, to look at the message bar. One of the messages wraps.
+TEST(main_window, DISABLED_shows_each_message_for_five_seconds)
+{
+    run_with_messages([](stepped_window& target, HWND window) {
+        const auto show = [](HWND shown, const shown_message& expected) {
+            expect_message(shown, expected);
+            constexpr DWORD reading_milliseconds = 5'000;
+            Sleep(reading_milliseconds);
+        };
+        show(window, message_steps().front().expected);
+        step_through_messages(target, window, show);
+    });
+}
+
+namespace
+{
+struct announcements
+{
+    std::vector<std::wstring> texts;
+    std::counting_semaphore<> arrived{0};
+};
+
+class announcement_listener
+    : public Microsoft::WRL::RuntimeClass<Microsoft::WRL::RuntimeClassFlags<Microsoft::WRL::ClassicCom>,
+                                          IUIAutomationEventHandler>
+{
+  public:
+    explicit announcement_listener(announcements& heard) : target{&heard} {}
+
+    auto STDMETHODCALLTYPE HandleAutomationEvent(IUIAutomationElement* sender, EVENTID /*event*/) -> HRESULT override
+    {
+        wil::unique_bstr name;
+        const auto result = sender->get_CurrentName(&name);
+        target->texts.emplace_back(name ? name.get() : L"");
+        target->arrived.release(1);
+        return result;
+    }
+
+  private:
+    announcements* target;
+};
+} // namespace
+
+// Listens to the whole window, including the status line, whose text changes with each step.
+static void compare_announcements(stepped_window& target, HWND window)
+{
+    const auto com = wil::CoInitializeEx(COINIT_MULTITHREADED);
+    const auto automation = wil::CoCreateInstance<CUIAutomation8, IUIAutomation>(CLSCTX_INPROC_SERVER);
+    announcements heard;
+    const auto listener = Microsoft::WRL::Make<announcement_listener>(heard);
+    THROW_IF_FAILED(automation->AddAutomationEventHandler(UIA_LiveRegionChangedEventId, element_of(window).get(),
+                                                          TreeScope_Subtree, nullptr, listener.Get()));
+    std::vector<std::wstring> expected_texts;
+    step_through_messages(target, window, [&heard, &expected_texts](HWND shown, const shown_message& expected) {
+        if (expected.is_new)
+        {
+            EXPECT_TRUE(is_signalled(heard.arrived));
+            expected_texts.push_back(text_of(message_bar(shown)));
+        }
+    });
+    LiveSetting setting = Off;
+    THROW_IF_FAILED(element_of(message_bar(window)).query<IUIAutomationElement2>()->get_CurrentLiveSetting(&setting));
+    EXPECT_EQ(setting, Polite);
+    THROW_IF_FAILED(automation->RemoveAllEventHandlers());
+    EXPECT_EQ(heard.texts, expected_texts);
+}
+
+TEST(main_window, announces_each_new_message_once)
+{
+    run_with_messages(compare_announcements);
 }
 
 TEST(main_window, closes_after_an_engine_error)

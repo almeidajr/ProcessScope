@@ -1,4 +1,7 @@
 #include "monitoring_view.h"
+#include "capture_failure.h"
+#include "collection.h"
+#include "diagnostics.h"
 #include "formatting.h"
 #include "monitoring.h"
 #include "snapshot.h"
@@ -14,10 +17,12 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
 #include <vector>
 
 static constexpr std::chrono::seconds move_interval{5};
 static constexpr std::chrono::seconds skipped_display_time{5};
+static constexpr std::chrono::seconds recovery_display_time{5};
 static constexpr std::chrono::seconds hold_time{3};
 static constexpr std::chrono::seconds mark_time{3};
 
@@ -146,16 +151,36 @@ static auto is_before(const table_row& left, const table_row& right, const table
     return left.mark == process_mark::ended && right.mark != process_mark::ended;
 }
 
+static auto problem_in(const monitoring_observation& observation) -> std::optional<monitoring_problem>
+{
+    if (!observation.outcome)
+    {
+        return observation.outcome.error();
+    }
+    return observation.outcome->cause;
+}
+
+static auto local_time(const std::chrono::time_zone& zone, std::chrono::system_clock::time_point time) -> std::string
+{
+    return std::format("{:%T}", zone.to_local(std::chrono::floor<std::chrono::seconds>(time)));
+}
+
 monitoring_view::monitoring_view(const std::chrono::time_zone& local_zone) : zone{&local_zone} {}
 
-void monitoring_view::observe(monitoring_observation observation, bool is_screen_reader_flag_set,
-                              std::chrono::steady_clock::time_point now)
+auto monitoring_view::observe(monitoring_observation observation, observation_context context,
+                              std::chrono::steady_clock::time_point now) -> bool
 {
     count_skipped(observation.number, now);
     release_rows(now);
+    const bool is_new_message = update_message(problem_in(observation), context.has_problem, now);
     if (!observation.outcome)
     {
-        return;
+        if (last_snapshot)
+        {
+            // The next snapshot after a failure has no CPU Usage either.
+            last_snapshot->is_awaiting_cpu_usage = false;
+        }
+        return is_new_message;
     }
     auto& processes = observation.outcome->processes;
     const auto has_values_in = [&processes](table_column column) {
@@ -164,7 +189,7 @@ void monitoring_view::observe(monitoring_observation observation, bool is_screen
     };
     const bool is_first = !last_snapshot.has_value();
     const bool is_first_sort = !was_sorted && has_values_in(current_sorting.column);
-    const bool is_screen_reader_running = is_screen_reader_flag_set || is_narrator_in(processes);
+    const bool is_screen_reader_running = context.is_screen_reader_flag_set || is_narrator_in(processes);
     const bool is_degraded = observation.outcome->cause.has_value();
     const bool can_mark_unknown = !is_first && !last_snapshot->is_degraded && !is_degraded;
     last_snapshot = {.process_count = processes.size(),
@@ -183,11 +208,64 @@ void monitoring_view::observe(monitoring_observation observation, bool is_screen
     {
         move_rows(now);
     }
+    return is_new_message;
+}
+
+auto monitoring_view::update_message(const std::optional<monitoring_problem>& problem, bool has_problem,
+                                     std::chrono::steady_clock::time_point now) -> bool
+{
+    const bool was_problem_shown = shown_problem.has_value();
+    const bool is_changed = shown_problem != problem;
+    shown_problem = problem;
+    if (problem.has_value())
+    {
+        if (is_changed)
+        {
+            current_message = describe(*problem);
+        }
+        return is_changed;
+    }
+    if (was_problem_shown || has_problem)
+    {
+        current_message = {.kind = message_kind::recovered,
+                           .text = was_problem_shown
+                                       ? "Monitoring has recovered."
+                                       : "Some captures failed or were incomplete. Monitoring has recovered."};
+        recovered_at = now;
+        return true;
+    }
+    if (now - recovered_at >= recovery_display_time)
+    {
+        current_message.reset();
+    }
+    return false;
+}
+
+auto monitoring_view::describe(const monitoring_problem& problem) const -> monitoring_message
+{
+    if (const auto* const cause = std::get_if<capture_failure>(&problem))
+    {
+        return {.kind = message_kind::degraded,
+                .text =
+                    std::format("CPU Usage and memory are unavailable. Cause: {}", describe_capture_failure(*cause))};
+    }
+    const auto& [native, fallback] = std::get<collection_failure>(problem);
+    const auto table = last_snapshot ? std::format("The table shows processes from {}.",
+                                                   local_time(*zone, last_snapshot->completed_at))
+                                     : "There is nothing to show yet.";
+    return {.kind = message_kind::failed,
+            .text = std::format("Could not read the process list. {} Causes: {}; {}", table,
+                                describe_capture_failure(native), describe_capture_failure(fallback))};
 }
 
 auto monitoring_view::pause_or_resume(std::chrono::steady_clock::time_point now) -> session_change
 {
     is_paused = !is_paused;
+    if (!shown_problem.has_value())
+    {
+        // Only a recovery can still be shown.
+        current_message.reset();
+    }
     forget_session();
     release_rows(now);
     return is_paused ? session_change::end : session_change::start;
@@ -405,14 +483,19 @@ auto monitoring_view::find_name(std::string_view text, std::size_t first) const 
     return std::nullopt;
 }
 
+auto monitoring_view::message() const -> const std::optional<monitoring_message>&
+{
+    return current_message;
+}
+
 auto monitoring_view::status_text() const -> std::string
 {
     if (!last_snapshot)
     {
         return is_paused ? "Paused" : "Reading processes\u{2026}";
     }
-    const auto completed = zone->to_local(std::chrono::floor<std::chrono::seconds>(last_snapshot->completed_at));
-    auto text = std::format("Processes: {}  \u{2022}  Updated: {:%T}", last_snapshot->process_count, completed);
+    auto text = std::format("Processes: {}  \u{2022}  Updated: {}", last_snapshot->process_count,
+                            local_time(*zone, last_snapshot->completed_at));
     if (last_snapshot->is_awaiting_cpu_usage)
     {
         text += "  \u{2022}  CPU Usage appears after the next observation";
@@ -443,7 +526,16 @@ auto monitoring_view::status_text() const -> std::string
 
 auto monitoring_view::title() const -> std::string
 {
-    return is_paused ? "Paused - ProcessScope" : "ProcessScope";
+    if (is_paused)
+    {
+        return "Paused - ProcessScope";
+    }
+    if (shown_problem.has_value())
+    {
+        return std::holds_alternative<collection_failure>(*shown_problem) ? "Failed - ProcessScope"
+                                                                          : "Degraded - ProcessScope";
+    }
+    return "ProcessScope";
 }
 
 auto monitoring_view::pause_command_text() const -> std::string

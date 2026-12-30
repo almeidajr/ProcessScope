@@ -13,6 +13,8 @@
 
 #include <CommCtrl.h>
 #include <OleAcc.h>
+#include <UIAutomationCore.h>
+#include <UIAutomationCoreApi.h>
 #include <Uxtheme.h>
 #include <algorithm>
 #include <bit>
@@ -24,7 +26,9 @@
 #include <format>
 #include <functional>
 #include <memory>
+#include <oaidl.h>
 #include <optional>
+#include <propvarutil.h>
 #include <ranges>
 #include <string>
 #include <string_view>
@@ -207,6 +211,8 @@ auto main_window::handle_message(UINT message, WPARAM wparam, LPARAM lparam) -> 
         worker = nullptr;
         accessible_names->ClearHwndProps(interval_button, static_cast<DWORD>(OBJID_CLIENT), CHILDID_SELF,
                                          &PROPID_ACC_NAME, 1);
+        accessible_names->ClearHwndProps(message_bar, static_cast<DWORD>(OBJID_CLIENT), CHILDID_SELF,
+                                         &LiveSetting_Property_GUID, 1);
         PostQuitMessage(EXIT_SUCCESS);
         return 0;
     }
@@ -246,6 +252,9 @@ auto main_window::handle_message(UINT message, WPARAM wparam, LPARAM lparam) -> 
     case WM_CTLCOLORBTN:
         // The background around the buttons.
         return std::bit_cast<LRESULT>(GetSysColorBrush(COLOR_WINDOW));
+    case WM_DRAWITEM:
+        draw_message(*std::bit_cast<const DRAWITEMSTRUCT*>(lparam));
+        return TRUE;
     case WM_NOTIFY:
         return handle_notification(lparam);
     case WM_COMMAND:
@@ -278,6 +287,7 @@ auto main_window::handle_command(WORD command) -> std::optional<LRESULT>
         return 0;
     case pause_or_resume_command:
         change_session(view.pause_or_resume(std::chrono::steady_clock::now()));
+        show_message(false);
         show_state();
         show_status();
         return 0;
@@ -480,6 +490,12 @@ void main_window::create_controls()
     SendMessageW(table, LVM_SETEXTENDEDLISTVIEWSTYLE, 0, LVS_EX_DOUBLEBUFFER | LVS_EX_FULLROWSELECT);
     status_line = create_control(window, STATUSCLASSNAMEW, SBARS_SIZEGRIP);
     show_status();
+    message_bar = create_control(window, WC_STATICW, SS_OWNERDRAW | SS_NOPREFIX);
+    ShowWindow(message_bar, SW_HIDE);
+    VARIANT polite{};
+    THROW_IF_FAILED(InitVariantFromInt32(Polite, &polite));
+    THROW_IF_FAILED(accessible_names->SetHwndProp(message_bar, static_cast<DWORD>(OBJID_CLIENT), CHILDID_SELF,
+                                                  LiveSetting_Property_GUID, polite));
 
     for (std::size_t index = 0; index < table_headings.size(); ++index)
     {
@@ -531,6 +547,7 @@ void main_window::apply_style(const RECT& area)
 {
     const auto previous = std::exchange(style, choose_style(settings));
     number_font = create_font(style.numbers);
+    icon_font = create_font(style.icons);
     auto font = create_font(style.text);
     for (auto* const control : {pause_button, interval_button, table, status_line})
     {
@@ -558,6 +575,66 @@ static auto command_bar_height(const window_style& style) -> int
     return style.button_height + (2 * style.button_margin);
 }
 
+// A long word without a place to break continues on the next line too.
+static constexpr UINT message_format = DT_WORDBREAK | DT_EDITCONTROL | DT_NOPREFIX;
+
+static auto text_height(HFONT font, std::wstring_view text, int width) -> int
+{
+    const auto canvas = wil::GetDC(nullptr);
+    const auto selected = wil::SelectObject(canvas.get(), font);
+    RECT area{.left = 0, .top = 0, .right = width, .bottom = 0};
+    return DrawTextW(canvas.get(), text.data(), static_cast<int>(text.size()), &area, message_format | DT_CALCRECT);
+}
+
+static auto line_height(HFONT font) -> int
+{
+    constexpr int enough = 100;
+    return text_height(font, L"X", enough);
+}
+
+static auto message_text_left(const window_style& style) -> int
+{
+    return style.message_margin + style.icons.size + style.message_gap;
+}
+
+static auto message_bar_height(const window_style& style, int text) -> int
+{
+    return (2 * style.message_padding) + std::max(style.icons.size, text);
+}
+
+void main_window::draw_message(const DRAWITEMSTRUCT& drawing) const
+{
+    const auto& message = view.message();
+    if (!message.has_value())
+    {
+        return;
+    }
+    const auto& look = style.messages.at(std::to_underlying(message->kind));
+    auto* const canvas = drawing.hDC;
+    SetDCBrushColor(canvas, to_colorref(look.background));
+    FillRect(canvas, &drawing.rcItem, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+    SetBkMode(canvas, TRANSPARENT);
+
+    // The icon and the first line have the same center.
+    const auto line = line_height(text_font.get());
+    const auto first_row = std::max(style.icons.size, line);
+    RECT place{.left = style.message_margin,
+               .top = style.message_padding,
+               .right = message_text_left(style),
+               .bottom = style.message_padding + first_row};
+    const auto previous = wil::SelectObject(canvas, icon_font.get());
+    SetTextColor(canvas, to_colorref(look.icon_color));
+    DrawTextW(canvas, to_utf16(look.icon).c_str(), -1, &place, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+
+    place = {.left = message_text_left(style),
+             .top = style.message_padding + ((first_row - line) / 2),
+             .right = drawing.rcItem.right - style.message_margin,
+             .bottom = drawing.rcItem.bottom};
+    SelectObject(canvas, text_font.get());
+    SetTextColor(canvas, GetSysColor(COLOR_WINDOWTEXT));
+    DrawTextW(canvas, to_utf16(message->text).c_str(), -1, &place, message_format);
+}
+
 void main_window::limit_size(MINMAXINFO& limits) const
 {
     // The list adds one row, which leaves room for a horizontal scroll bar.
@@ -566,7 +643,8 @@ void main_window::limit_size(MINMAXINFO& limits) const
     const auto status_area = area_of(status_line);
     RECT frame{};
     frame.right = style.pause_button_width + style.interval_button_width + (4 * style.button_margin);
-    frame.bottom = command_bar_height(style) + HIWORD(table_size) + status_area.bottom - status_area.top;
+    frame.bottom = command_bar_height(style) + HIWORD(table_size) + status_area.bottom - status_area.top +
+                   message_bar_height(style, line_height(text_font.get()));
     THROW_IF_WIN32_BOOL_FALSE(AdjustWindowRectExForDpi(&frame, WS_OVERLAPPEDWINDOW, FALSE, 0, settings.display_dpi));
     limits.ptMinTrackSize.x = frame.right - frame.left;
     limits.ptMinTrackSize.y = frame.bottom - frame.top;
@@ -584,9 +662,21 @@ void main_window::lay_out() const
     RECT area{};
     THROW_IF_WIN32_BOOL_FALSE(GetClientRect(window, &area));
     const auto top = command_bar_height(style);
-    const auto height = area.bottom - top - (status_area.bottom - status_area.top);
+    const auto height = static_cast<int>(area.bottom - top - (status_area.bottom - status_area.top));
+    int bar_height = 0;
+    if (const auto& message = view.message(); message.has_value())
+    {
+        const auto width = area.right - message_text_left(style) - style.message_margin;
+        const auto text = text_height(text_font.get(), to_utf16(message->text), width);
+        // A long message in a small window can need more than the space of the table.
+        bar_height = std::min(message_bar_height(style, text), height);
+    }
+    const auto table_height = height - bar_height;
     constexpr UINT flags = SWP_NOZORDER | SWP_NOACTIVATE;
-    THROW_IF_WIN32_BOOL_FALSE(SetWindowPos(table, nullptr, 0, top, area.right, height, flags));
+    THROW_IF_WIN32_BOOL_FALSE(SetWindowPos(table, nullptr, 0, top, area.right, table_height, flags));
+    THROW_IF_WIN32_BOOL_FALSE(SetWindowPos(message_bar, nullptr, 0, top + table_height, area.right, bar_height, flags));
+    // Windows would keep what is already drawn, but the text can wrap at other places.
+    InvalidateRect(message_bar, nullptr, FALSE);
     const auto margin = style.button_margin;
     THROW_IF_WIN32_BOOL_FALSE(
         SetWindowPos(pause_button, nullptr, margin, margin, style.pause_button_width, style.button_height, flags));
@@ -650,7 +740,11 @@ void main_window::show_update()
     auto update = worker->take();
     if (update.observation)
     {
-        view.observe(std::move(*update.observation), read_screen_reader_flag(), std::chrono::steady_clock::now());
+        const bool is_new_message =
+            view.observe(std::move(*update.observation),
+                         {.has_problem = update.has_problem, .is_screen_reader_flag_set = read_screen_reader_flag()},
+                         std::chrono::steady_clock::now());
+        show_message(is_new_message);
         show_rows();
         show_status();
     }
@@ -727,9 +821,31 @@ void main_window::show_status() const
     SetWindowTextW(status_line, to_utf16(view.status_text()).c_str());
 }
 
-void main_window::show_state() const
+void main_window::show_message(bool is_new) const
+{
+    const bool has_message = view.message().has_value();
+    if (!is_new && has_message == (IsWindowVisible(message_bar) != FALSE))
+    {
+        return;
+    }
+    show_title();
+    SetWindowTextW(message_bar, has_message ? to_utf16(view.message()->text).c_str() : L"");
+    lay_out();
+    ShowWindow(message_bar, has_message ? SW_SHOWNA : SW_HIDE);
+    if (is_new)
+    {
+        NotifyWinEvent(EVENT_OBJECT_LIVEREGIONCHANGED, message_bar, OBJID_CLIENT, CHILDID_SELF);
+    }
+}
+
+void main_window::show_title() const
 {
     SetWindowTextW(window, to_utf16(view.title()).c_str());
+}
+
+void main_window::show_state() const
+{
+    show_title();
     SetWindowTextW(pause_button, with_access_key(view.pause_command_text()).c_str());
 }
 
