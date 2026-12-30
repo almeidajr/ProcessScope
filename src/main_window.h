@@ -70,7 +70,7 @@ class main_window
     // Announces a new message to screen readers.
     void show_message(bool is_new) const;
     void show_title() const;
-    // Whether monitoring is running or paused.
+    // Whether monitoring is running, paused or stopped.
     void show_state() const;
     void show_interval() const;
 

@@ -1159,6 +1159,83 @@ TEST(monitoring_view, removes_a_recovery_message_on_pausing)
     EXPECT_EQ(message_of(view), std::nullopt);
 }
 
+static constexpr auto stopped_text = "Monitoring has stopped because of an error. Resume to try again. "
+                                     "The table shows processes from 11:00:00. Cause: bad allocation";
+
+TEST(monitoring_view, reports_why_monitoring_stopped_until_the_user_resumes)
+{
+    auto view = make_view();
+    show(view, 0s, {process(1, "a", 1)});
+    view.stop("bad allocation");
+    EXPECT_EQ(message_of(view), (optional_message{{message_kind::stopped, stopped_text}}));
+    EXPECT_EQ(view.title(), "Stopped - ProcessScope");
+    EXPECT_EQ(view.pause_command_text(), "Resume");
+    EXPECT_EQ(cpu_usages(view), texts({"1.0%"}));
+    EXPECT_EQ(view.pause_or_resume(session_start), session_change::start);
+    EXPECT_EQ(message_of(view), std::nullopt);
+    EXPECT_EQ(view.title(), "ProcessScope");
+    EXPECT_EQ(view.pause_command_text(), "Pause");
+    EXPECT_EQ(view.pause_or_resume(session_start), session_change::end);
+}
+
+TEST(monitoring_view, reports_a_stop_before_there_is_anything_to_show)
+{
+    auto view = make_view();
+    view.stop("bad allocation");
+    EXPECT_EQ(message_text(view),
+              "Monitoring has stopped because of an error. Resume to try again. Cause: bad allocation");
+    EXPECT_EQ(view.status_text(), "Stopped");
+    view.pause_or_resume(session_start);
+    EXPECT_EQ(view.status_text(), "Reading processes\u{2026}");
+}
+
+TEST(monitoring_view, only_stores_an_interval_chosen_after_monitoring_stopped)
+{
+    auto view = make_view();
+    show(view, 0s, {process(1, "a", 1)});
+    view.stop("bad allocation");
+    EXPECT_EQ(view.choose_interval(five_seconds), session_change::none);
+    EXPECT_EQ(view.interval_command_text(), "Interval: 5 seconds");
+    EXPECT_EQ(message_text(view), stopped_text);
+    EXPECT_EQ(view.title(), "Stopped - ProcessScope");
+    EXPECT_EQ(view.pause_or_resume(session_start), session_change::start);
+    EXPECT_EQ(interval_choices.at(view.chosen_interval()).length, 5s);
+}
+
+TEST(monitoring_view, replaces_a_problem_when_monitoring_stops_and_reports_it_again_if_it_lasts)
+{
+    auto view = make_view();
+    show(view, 0s, {process(1, "a", 1)});
+    show_failed(view, 1s);
+    view.stop("bad allocation");
+    EXPECT_EQ(message_text(view), stopped_text);
+    EXPECT_EQ(view.title(), "Stopped - ProcessScope");
+    view.pause_or_resume(session_start + 1s);
+    EXPECT_EQ(message_of(view), std::nullopt);
+    EXPECT_EQ(view.title(), "ProcessScope");
+    EXPECT_TRUE(show_failed(view, 0s));
+    EXPECT_EQ(view.title(), "Failed - ProcessScope");
+}
+
+TEST(monitoring_view, begins_again_after_monitoring_stopped)
+{
+    auto view = make_view();
+    show(view, 4s, {process(1, "a", 1), process(2, "b", 2)});
+    view.stop("bad allocation");
+    view.pause_or_resume(session_start);
+    expect_new_session(view);
+}
+
+TEST(monitoring_view, promises_nothing_in_the_status_line_after_monitoring_stopped)
+{
+    auto view = make_view();
+    show(view, 0s, {process(1, "a")});
+    view.hold_rows(session_start);
+    view.stop("bad allocation");
+    EXPECT_EQ(view.status_text(), "Processes: 1  \u{2022}  Updated: 11:00:00");
+    EXPECT_FALSE(view.hold_rows(session_start + hold_time));
+}
+
 TEST(monitoring_view, promises_no_cpu_usage_after_a_failure)
 {
     auto view = make_view();

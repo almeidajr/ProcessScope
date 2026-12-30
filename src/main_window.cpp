@@ -738,20 +738,23 @@ void main_window::open_interval_menu() const
 void main_window::show_update()
 {
     auto update = worker->take();
+    bool is_new_message = false;
     if (update.observation)
     {
-        const bool is_new_message =
+        is_new_message =
             view.observe(std::move(*update.observation),
                          {.has_problem = update.has_problem, .is_screen_reader_flag_set = read_screen_reader_flag()},
                          std::chrono::steady_clock::now());
-        show_message(is_new_message);
         show_rows();
-        show_status();
     }
     if (update.failure)
     {
-        THROW_WIN32(ERROR_UNHANDLED_EXCEPTION);
+        view.stop(*update.failure);
+        is_new_message = true;
+        show_state();
     }
+    show_message(is_new_message);
+    show_status();
 }
 
 static void move_state(HWND table, UINT state, std::optional<std::size_t> row)

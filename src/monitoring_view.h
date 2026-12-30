@@ -63,6 +63,14 @@ enum class session_change : std::uint8_t
     end
 };
 
+enum class monitoring_state : std::uint8_t
+{
+    running,
+    paused,
+    // By an error, until the user resumes.
+    stopped
+};
+
 // What changed since the table last showed a process.
 enum class process_mark : std::uint8_t
 {
@@ -77,7 +85,8 @@ enum class message_kind : std::uint8_t
 {
     degraded,
     failed,
-    recovered
+    recovered,
+    stopped
 };
 
 // What the message bar shows.
@@ -127,6 +136,8 @@ class monitoring_view
     auto observe(monitoring_observation observation, observation_context context,
                  std::chrono::steady_clock::time_point now) -> bool;
 
+    // For an error that ended the session. There is always a new message to announce.
+    void stop(std::string_view cause);
     auto pause_or_resume(std::chrono::steady_clock::time_point now) -> session_change;
     // Takes an index of interval_choices.
     auto choose_interval(std::size_t choice) -> session_change;
@@ -176,6 +187,8 @@ class monitoring_view
     auto update_message(const std::optional<monitoring_problem>& problem, bool has_problem,
                         std::chrono::steady_clock::time_point now) -> bool;
     [[nodiscard]] auto describe(const monitoring_problem& problem) const -> monitoring_message;
+    // Empty before the first snapshot.
+    [[nodiscard]] auto table_time_text() const -> std::string;
     void forget_session();
     void release_rows(std::chrono::steady_clock::time_point now);
     void count_skipped(std::uint64_t number, std::chrono::steady_clock::time_point now);
@@ -188,7 +201,7 @@ class monitoring_view
     void sort_rows();
 
     const std::chrono::time_zone* zone;
-    bool is_paused = false;
+    monitoring_state state = monitoring_state::running;
     // One second.
     std::size_t interval_index = 1;
     std::vector<table_row> shown;

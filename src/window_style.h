@@ -55,7 +55,7 @@ struct window_style
     std::uint32_t ended_background = 0;
     std::uint32_t ended_text = 0;
     // Indexed by message_kind.
-    std::array<message_style, 3> messages{};
+    std::array<message_style, 4> messages{};
 };
 
 auto choose_style(const style_settings& settings) -> window_style;

@@ -22,10 +22,11 @@ static constexpr window_style base{
     .arrived_background = 0xDDF4DD,
     .ended_background = 0xFAE2E2,
     .ended_text = 0x5F5F5F,
-    // Warning, ErrorBadge and Completed.
+    // Warning, ErrorBadge, Completed and ErrorBadge.
     .messages = {{{.icon = "\u{e7ba}", .icon_color = 0x9D5D00, .background = 0xFFF4CE},
                   {.icon = "\u{ea39}", .icon_color = 0xC42B1C, .background = 0xFDE7E9},
-                  {.icon = "\u{e930}", .icon_color = 0x0F7B0F, .background = 0xDFF6DD}}}};
+                  {.icon = "\u{e930}", .icon_color = 0x0F7B0F, .background = 0xDFF6DD},
+                  {.icon = "\u{ea39}", .icon_color = 0xC42B1C, .background = 0xFDE7E9}}}};
 
 auto choose_style(const style_settings& settings) -> window_style
 {

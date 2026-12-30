@@ -250,30 +250,49 @@ auto monitoring_view::describe(const monitoring_problem& problem) const -> monit
                     std::format("CPU Usage and memory are unavailable. Cause: {}", describe_capture_failure(*cause))};
     }
     const auto& [native, fallback] = std::get<collection_failure>(problem);
-    const auto table = last_snapshot ? std::format("The table shows processes from {}.",
-                                                   local_time(*zone, last_snapshot->completed_at))
-                                     : "There is nothing to show yet.";
     return {.kind = message_kind::failed,
-            .text = std::format("Could not read the process list. {} Causes: {}; {}", table,
+            .text = std::format("Could not read the process list. {}Causes: {}; {}",
+                                last_snapshot ? table_time_text() : "There is nothing to show yet. ",
                                 describe_capture_failure(native), describe_capture_failure(fallback))};
+}
+
+auto monitoring_view::table_time_text() const -> std::string
+{
+    return last_snapshot
+               ? std::format("The table shows processes from {}. ", local_time(*zone, last_snapshot->completed_at))
+               : "";
+}
+
+void monitoring_view::stop(std::string_view cause)
+{
+    state = monitoring_state::stopped;
+    // No longer on display, so it is new again if it lasts.
+    shown_problem.reset();
+    current_message = {.kind = message_kind::stopped,
+                       .text =
+                           std::format("Monitoring has stopped because of an error. Resume to try again. {}Cause: {}",
+                                       table_time_text(), cause)};
+    forget_session();
 }
 
 auto monitoring_view::pause_or_resume(std::chrono::steady_clock::time_point now) -> session_change
 {
-    is_paused = !is_paused;
+    using enum monitoring_state;
+    const bool was_running = state == running;
+    state = was_running ? paused : running;
     if (!shown_problem.has_value())
     {
-        // Only a recovery can still be shown.
+        // Only a recovery or a stop can still be shown.
         current_message.reset();
     }
     forget_session();
     release_rows(now);
-    return is_paused ? session_change::end : session_change::start;
+    return was_running ? session_change::end : session_change::start;
 }
 
 auto monitoring_view::choose_interval(std::size_t choice) -> session_change
 {
-    if (std::exchange(interval_index, choice) == choice || is_paused)
+    if (std::exchange(interval_index, choice) == choice || state != monitoring_state::running)
     {
         return session_change::none;
     }
@@ -421,7 +440,7 @@ auto monitoring_view::hold_rows(std::chrono::steady_clock::time_point now) -> bo
 {
     const bool was_held = last_input.has_value();
     last_input = now;
-    return !was_held && !is_paused;
+    return !was_held && state == monitoring_state::running;
 }
 
 auto monitoring_view::sorting() const -> const table_sorting&
@@ -490,9 +509,14 @@ auto monitoring_view::message() const -> const std::optional<monitoring_message>
 
 auto monitoring_view::status_text() const -> std::string
 {
+    using enum monitoring_state;
     if (!last_snapshot)
     {
-        return is_paused ? "Paused" : "Reading processes\u{2026}";
+        if (state == running)
+        {
+            return "Reading processes\u{2026}";
+        }
+        return state == paused ? "Paused" : "Stopped";
     }
     auto text = std::format("Processes: {}  \u{2022}  Updated: {}", last_snapshot->process_count,
                             local_time(*zone, last_snapshot->completed_at));
@@ -508,8 +532,8 @@ auto monitoring_view::status_text() const -> std::string
     {
         text += "  \u{2022}  Processes may have restarted";
     }
-    // While paused, no row moves by itself anyway.
-    if (last_input.has_value() && !is_paused)
+    // Otherwise no row moves by itself anyway.
+    if (last_input.has_value() && state == running)
     {
         text += "  \u{2022}  Order held while you use the table";
     }
@@ -517,7 +541,7 @@ auto monitoring_view::status_text() const -> std::string
     {
         text += std::format("  \u{2022}  Skipped observations: {}", skipped->count);
     }
-    if (is_paused)
+    if (state == paused)
     {
         text += "  \u{2022}  Paused";
     }
@@ -526,7 +550,12 @@ auto monitoring_view::status_text() const -> std::string
 
 auto monitoring_view::title() const -> std::string
 {
-    if (is_paused)
+    using enum monitoring_state;
+    if (state == stopped)
+    {
+        return "Stopped - ProcessScope";
+    }
+    if (state == paused)
     {
         return "Paused - ProcessScope";
     }
@@ -540,7 +569,7 @@ auto monitoring_view::title() const -> std::string
 
 auto monitoring_view::pause_command_text() const -> std::string
 {
-    return is_paused ? "Resume" : "Pause";
+    return state == monitoring_state::running ? "Pause" : "Resume";
 }
 
 auto monitoring_view::interval_command_text() const -> std::string
