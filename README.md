@@ -8,74 +8,54 @@ The intended scope includes exploring process details and hierarchy, monitoring 
 
 ## Current status
 
-Run ProcessScope without elevation to print a fresh Process Snapshot sorted by numeric PID. Each row shows the PID, two current memory measurements and the full executable name. Control and text direction characters appear as visible escapes. Files and pipes receive UTF-8 without a byte order mark.
+ProcessScope opens one window with a live table of every process that Windows lists. It needs no elevation and has no options. The window follows the Windows light, dark and contrast settings, display scaling and text size.
 
-- **Working Set** counts pageable memory resident in RAM. Shared pages can appear in multiple rows.
-- **Private Bytes** counts private committed memory, including memory outside the Working Set. It does not measure pagefile use.
-
-Both columns use MiB (1,048,576 bytes), rounded to two decimals with ties up. `0.00` means exactly zero. `<0.01` means a positive value that would round to zero.
-
-A private resident page can contribute to both columns. Adding them double-counts some memory, and their difference does not measure sharing. One snapshot cannot establish a leak or predict how much RAM exiting a process would free.
-
-ProcessScope reads each PID, name and pair of counters from the same Windows record, even if the process exits before display. Rows can reflect different moments during collection. ProcessScope treats the native WorkingSetSize and PrivatePageCount fields as bytes. Structural checks cannot detect changes to their units on untested Windows builds.
-
-If native collection fails, ProcessScope prints a fresh Tool Help list with `N/A` in both columns throughout and one warning on stderr. If both sources fail, it reports both causes on stderr and prints no table. Collection, print and flush failures return a nonzero exit status. Output failures can leave a partial table.
-
-### Options
-
-| Command | Behavior |
+| Column | Meaning |
 | --- | --- |
-| `ProcessScope.exe` | Print one Process Snapshot |
-| `ProcessScope.exe --monitor` | Monitor every 1,000 ms |
-| `ProcessScope.exe --monitor --interval 500` | Monitor at the given whole number of milliseconds, at least 100 |
-| `ProcessScope.exe --help` | Print usage |
+| Name | The executable name. Control and text direction characters appear as visible escapes |
+| PID | The process identifier |
+| CPU | The share of all logical processors that the process used since the previous capture |
+| Working Set | Pageable memory resident in RAM. Shared pages can appear in multiple rows |
+| Private Bytes | Private committed memory, including memory outside the Working Set. It does not measure pagefile use |
 
-ProcessScope rejects any other arguments, prints the problem and usage on stderr and exits with a nonzero status.
+### Using the window
 
-### Continuous monitoring
+- **Pause** and **Resume** stop and start monitoring. **Interval** sets the time between captures to 0.5, 1, 2 or 5 seconds.
+- Choose a column heading to sort by it, and again to reverse the order.
+- The context menu of a row copies it, sorts the table and updates the row order. Ctrl+C copies the selected row and F5 updates the order.
+- Values change with every capture, but rows move at most every 5 seconds. They stay in place while you use the table and for 3 seconds afterwards. While a screen reader runs, they move only when you sort or update the order.
 
-Run `ProcessScope.exe --monitor` to capture immediately and then at each [interval](#options) until Ctrl+C, which exits with status zero. Each capture appends a numbered Monitoring Observation, starting with a line such as:
+A process is marked for about 3 seconds after a change:
 
-```text
-Observation 12 | 14:32:05.123 | 1003 ms | Successful
-```
-
-The line shows the observation number, the local time when the capture completed, the actual time since the previous observation (`N/A` for the first) and the outcome:
-
-- **Successful** has a fresh table with CPU Usage and the memory measurements described above.
-- **Degraded** has a fresh Tool Help list with `N/A` in the CPU and memory columns because native collection failed.
-- **Failed** has no table because both sources failed.
-
-Rows are sorted by numeric PID. The Change column compares each table with the one before it:
-
-| Change | Meaning |
+| Mark | Meaning |
 | --- | --- |
-| Blank | No earlier table to compare with, or the same process as before |
-| `+` | The process appeared |
-| `−` | The process went away. Shown once with its previous PID and name, and `N/A` in the CPU and memory columns |
-| `?` | The PID is in both tables, but ProcessScope cannot tell whether it is the same process |
+| `(new)` | The process appeared |
+| `(ended)` | The process went away |
+| `(may have restarted)` | The PID is still in use, but ProcessScope cannot tell whether it is the same process |
 
-ProcessScope identifies a process by its PID and creation time. If Windows gave a PID to a new process between captures, the old one is marked `−` directly above the new one marked `+`, even if both have the same name. The `?` marker means that a creation time is missing, which is the case for every process in a degraded capture. The first table after a failed capture is a new starting point and marks no changes.
+ProcessScope identifies a process by its PID and creation time. If Windows gives a PID to a new process between two captures, the old one ends and the new one appears, even if both have the same name. A process that starts and exits between two captures never appears.
 
-A process that starts and exits between two captures never appears.
+### What the numbers mean
 
-The CPU column shows CPU Usage: the time a process spent running in user and kernel mode since the previous observation, as a share of the time that actually elapsed on all active logical processors. A process that keeps one of 16 logical processors busy shows about 6.3%. Values are not smoothed.
+**Memory** is in MiB (1,048,576 bytes), rounded to one decimal with ties up. `0.0` means exactly zero. `<0.1` means a smaller positive value. A private resident page can contribute to both columns. Adding them double-counts some memory, and their difference does not measure sharing. One capture cannot establish a leak or predict how much RAM exiting a process would free.
+
+**CPU Usage** is the time a process spent running in user and kernel mode since the previous capture, as a share of the time that actually elapsed on all active logical processors. A process that keeps one of 16 logical processors busy shows about 6.3%. Values are not smoothed.
 
 - `0.0%` means that the process used no processor time that Windows recorded.
 - `<0.1%` means a positive value below 0.1%. Other values are rounded to one decimal with ties up.
-- `N/A` means that there is no trustworthy value. CPU Usage needs the same process with valid times in two consecutive observations without a sleep between them, so the first table, the first table after the computer resumes from sleep and the rows marked `+`, `−` or `?` have none. The next observation can show a value again.
+- `N/A` means that there is no trustworthy value. CPU Usage needs the same process with valid times in two consecutive captures, without a sleep or a pause between them. The next capture can show a value again.
 
-CPU Usage is also `N/A` for PID 0, which stands for idle time, and when the processor count changed, a recorded time went backwards or the result is too high to be explained by timing. Windows counts processor time in steps of 15.625 ms, so a result can include one step too many for each processor. ProcessScope accepts up to that much above 100%, or up to 101% if that is more, and shows it as `100.0%`. The limit is about 101.6% for one second between observations and 115.6% for 100 ms.
+CPU Usage is also `N/A` for PID 0, which stands for idle time, and when the processor count changed, a recorded time went backwards or the result is too high to be explained by timing. Windows counts processor time in steps of 15.625 ms, so a result can include one step too many for each processor. ProcessScope accepts up to that much above 100%, or up to 101% if that is more, and shows it as `100.0%`. The limit is about 101.6% for one second between captures and 103.1% for 0.5 seconds.
 
 The numbers can differ from Task Manager, whose exact formula is not documented and whose samples cover different moments.
 
-ProcessScope reads the creation, user and kernel times from the same native record as the other values. Windows reserves those three fields, so a future Windows version could change them without notice.
+ProcessScope reads the PID, name, memory counters and times of a process from the same Windows record, even if the process exits before display. Rows can reflect different moments during a capture. ProcessScope treats the native WorkingSetSize and PrivatePageCount fields as bytes. Windows reserves the creation, user and kernel times, so a future version could change them without notice. Structural checks cannot detect such changes on untested Windows builds.
 
-After a degraded or failed capture, monitoring tries again at the next scheduled capture. Stderr receives one warning when a problem starts and another whenever the outcome or its cause changes, then one message when native collection recovers. The schedule is fixed from the start of monitoring. If a capture or slow output overruns, ProcessScope skips the missed captures and does not number them.
+### Problems and sleep
 
-When the computer wakes from sleep, ProcessScope captures within about a second, restarts the schedule from that capture, and reports no changes or CPU Usage for it. A capture that the sleep interrupted has none either. The elapsed time still includes the sleep.
+If native collection fails, ProcessScope shows a fresh Tool Help list with `N/A` for CPU Usage and memory. If both sources fail, the table keeps the last processes. A message below the table gives the cause, and monitoring tries again at the next scheduled capture. After an error that ends monitoring, **Resume** starts it again.
 
-Files and pipes receive each observation as soon as it is complete. A print failure, flush failure or unrecoverable error stops monitoring with a nonzero exit status.
+The schedule is fixed from the start of monitoring. If a capture overruns, ProcessScope skips the missed ones. When the computer wakes from sleep, it captures within about a second and restarts the schedule from that capture, which has no CPU Usage. A capture that the sleep interrupted has none either.
 
 ## Build and run
 
@@ -88,12 +68,9 @@ cmake --preset x64-debug
 cmake --build --preset x64-debug
 ctest --test-dir out/build/x64-debug --output-on-failure
 ./out/build/x64-debug/ProcessScope.exe
-./out/build/x64-debug/ProcessScopeGui.exe
 ```
 
-`ProcessScope.exe` is the console program described above. `ProcessScopeGui.exe` opens a window that monitors the same values continuously. It follows the Windows light, dark and contrast settings, and needs no options.
-
-Use `x64-release` for a Release build. In Visual Studio, select the matching preset and run the `ProcessScope` or `ProcessScopeGui` target. The IDE also needs to use CMake 4.5 or newer.
+Use `x64-release` for a Release build. In Visual Studio, select the matching preset and run the `ProcessScope` target. The IDE also needs to use CMake 4.5 or newer.
 
 The shared `x64-debug` and `x64-release` presets require `VCPKG_ROOT` to point to a vcpkg installation. Machine-specific settings can be placed in the gitignored `CMakeUserPresets.json`; the local presets on this machine use Visual Studio's bundled vcpkg.
 

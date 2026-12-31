@@ -198,13 +198,17 @@ class usage_recorder
         const auto* process = find_process(observation, pid);
         const auto before = std::exchange(previous, std::nullopt);
         const auto processors_before = std::exchange(previous_processors, processors);
+        const auto created = process ? process->row.creation_time : std::nullopt;
+        const auto created_before = std::exchange(previous_created, created);
+        const bool is_continuing = created.has_value() && created == created_before;
         if (process && process->row.user_time.has_value() && process->row.kernel_time.has_value())
         {
             previous = {*process->row.user_time, *process->row.kernel_time};
         }
         const auto elapsed = observation.since_previous.value_or(0ns).count();
         const auto reported = process ? process->cpu_usage : std::nullopt;
-        if (const auto reason = invalid_reason(process, before, elapsed, processors == processors_before);
+        if (const auto reason =
+                invalid_reason(process, before, elapsed, is_continuing, processors == processors_before);
             !reason.empty())
         {
             ++invalid[reason];
@@ -238,7 +242,8 @@ class usage_recorder
     using counters = std::pair<std::int64_t, std::int64_t>;
 
     [[nodiscard]] auto invalid_reason(const observed_process* process, const std::optional<counters>& before,
-                                      std::int64_t elapsed, bool has_same_processors) const -> std::string_view
+                                      std::int64_t elapsed, bool is_continuing, bool has_same_processors) const
+        -> std::string_view
     {
         if (!process)
         {
@@ -252,7 +257,7 @@ class usage_recorder
         {
             return "no baseline";
         }
-        if (process->change != process_change::none)
+        if (!is_continuing)
         {
             return "not continuing";
         }
@@ -268,6 +273,7 @@ class usage_recorder
     }
 
     std::optional<counters> previous;
+    std::optional<std::int64_t> previous_created;
     std::optional<std::uint32_t> previous_processors;
 };
 
@@ -329,10 +335,10 @@ void compare(child_check& check, const monitoring_observation& observation, std:
     const auto* process = find_process(observation, check.child.pid);
     const auto& [role, handle, pid] = check.child;
     ++check.captures;
-    if (!process || process->row.info.executable != executable || process->change != process_change::none)
+    if (!process || process->row.info.executable != executable)
     {
         ++check.timing_mismatches;
-        std::println("DISCREPANCY observation {} {}: missing, renamed or not continuing", observation.number, role);
+        std::println("DISCREPANCY observation {} {}: missing or renamed", observation.number, role);
         return;
     }
     const auto& [before, after] = std::tie(check.before, check.after);
@@ -439,11 +445,10 @@ class change_check
     void compare_changes(const monitoring_observation& observation, std::uint64_t phase)
     {
         const auto* process = find_process(observation, visitor.pid);
-        const bool is_arrival = process && process->change == process_change::arrival;
-        const bool is_departure =
-            observation.outcome && std::ranges::any_of(observation.outcome->departures, [this](const auto& departed) {
-                return departed.pid == visitor.pid && departed.executable == executable;
-            });
+        const bool is_listed = process && process->row.info.executable == executable;
+        const bool was_listed_before = std::exchange(was_listed, is_listed);
+        const bool is_arrival = is_listed && !was_listed_before;
+        const bool is_departure = !is_listed && was_listed_before;
         arrivals += is_arrival ? 1 : 0;
         departures += is_departure ? 1 : 0;
         const bool is_same_process =
@@ -459,6 +464,7 @@ class change_check
     HANDLE job;
     std::string_view executable;
     child_process visitor;
+    bool was_listed = false;
     int started = 0;
     int arrivals = 0;
     int departures = 0;

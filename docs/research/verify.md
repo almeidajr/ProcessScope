@@ -23,9 +23,9 @@ Stop on any failed command. Two consecutive children pause at events in three st
 
 For each of ten captures per stage the probe reads [PSAPI WorkingSetSize and PrivateUsage](https://learn.microsoft.com/en-us/windows/win32/api/psapi/ns-psapi-process_memory_counters_ex) on the original child handle before and after calling the public [`collect_processes()`](../../src/collection.h). Compare both byte counts from the child's `process_row` before display rounding. Record unequal endpoints separately as unstable and repeat if necessary. Equal endpoints cannot exclude changes in between. Require exit 0, at least one stable pair per child and stage, and exact agreement for every stable pair. Investigate any missing or renamed child, fallback, timeout or mismatch. Retain failing samples.
 
-## Console and fresh capture
+## Window and fresh capture
 
-In the same unelevated interactive console, allow enough scrollback for both tables. Leave command output attached to the console. Start a Unicode-named copy of the command interpreter waiting on its own input pipe.
+Start a Unicode-named copy of the command interpreter waiting on its own input pipe, then open the window.
 
 ```powershell
 Copy-Item $env:ComSpec out/prova-é.exe -Force
@@ -33,22 +33,19 @@ $start = [Diagnostics.ProcessStartInfo]::new("$PWD/out/prova-é.exe", '/d /q')
 $start.RedirectStandardInput = $true
 $start.RedirectStandardOutput = $true
 $child = [Diagnostics.Process]::Start($start)
-$old = $child.Id
-function Show-Snapshot {
-    $app = Start-Process ./out/build/x64-release/ProcessScope.exe -NoNewWindow -PassThru -Wait
-    "ProcessScope.exe PID $($app.Id), exit $($app.ExitCode), tracking prova-é.exe PID $old"
-}
-try {
-    Show-Snapshot
-} finally {
-    $child.StandardInput.WriteLine('exit')
-    $child.WaitForExit()
-    $child.Dispose()
-}
-Show-Snapshot
+$app = Start-Process ./out/build/x64-release/ProcessScope.exe -PassThru
+"ProcessScope.exe PID $($app.Id), prova-é.exe PID $($child.Id)"
 ```
 
-Require exit 0 and a measured row with each invocation's own PID and full executable name. Require the exact child PID and full name on the first run and absence of that pair on the second. A PID alone can be reused.
+Sort by Name. Require a measured row with the PID and full name of each of the two programs. Then end the copy:
+
+```powershell
+$child.StandardInput.WriteLine('exit')
+$child.WaitForExit()
+$child.Dispose()
+```
+
+Require that its row is marked `(ended)` and then goes away. Close the window and require that `$app.ExitCode` is 0.
 
 ## Evidence for e216603
 
@@ -62,4 +59,4 @@ Windows x64 26H2 build 26300.10253, Release, medium integrity, Administrators de
 
 Both sources showed 65,536 bytes of extra process commitment beyond the allocation, as in the prototype. The cause is unknown. Touching pages raised each Working Set by exactly 33,554,432 bytes with unchanged Private Bytes.
 
-PowerShell console screen-buffer readback in a dedicated hidden console confirmed both ProcessScope.exe rows (PIDs 18768 and 33236), both exits 0 and the full prova-é.exe row (PID 35624) only on the first run. This checks Unicode characters in the console buffer. Font rendering, other builds and a separate standard-user account remain untested.
+This part is a console result, from before version 0.2.0. PowerShell console screen-buffer readback in a dedicated hidden console confirmed both ProcessScope.exe rows (PIDs 18768 and 33236), both exits 0 and the full prova-é.exe row (PID 35624) only on the first run. This checks Unicode characters in the console buffer. Font rendering, other builds and a separate standard-user account remain untested.

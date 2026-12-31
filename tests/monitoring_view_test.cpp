@@ -64,7 +64,6 @@ static auto observation_at(std::chrono::seconds time, std::expected<observed_sna
     return {.number = static_cast<std::uint64_t>(time.count()) + 1,
             .completed_at = session_wall_start + time,
             .since_previous = std::nullopt,
-            .notice = {},
             .outcome = std::move(outcome)};
 }
 
@@ -80,15 +79,13 @@ static auto show_outcome(monitoring_view& view, std::chrono::seconds time,
 static auto show(monitoring_view& view, std::chrono::seconds time, std::initializer_list<observed_process> processes)
     -> bool
 {
-    return show_outcome(view, time,
-                        observed_snapshot{.processes = vector_of(processes), .departures = {}, .cause = std::nullopt});
+    return show_outcome(view, time, observed_snapshot{.processes = vector_of(processes), .cause = std::nullopt});
 }
 
 static auto show_degraded(monitoring_view& view, std::chrono::seconds time,
                           std::initializer_list<observed_process> processes) -> bool
 {
-    return show_outcome(view, time,
-                        observed_snapshot{.processes = vector_of(processes), .departures = {}, .cause = denied});
+    return show_outcome(view, time, observed_snapshot{.processes = vector_of(processes), .cause = denied});
 }
 
 static auto show_failed(monitoring_view& view, std::chrono::seconds time) -> bool
@@ -827,10 +824,8 @@ TEST(monitoring_view, updates_the_rows_but_not_their_order_without_values_to_sor
 static void show_with_screen_reader_flag(monitoring_view& view, std::chrono::seconds time,
                                          std::initializer_list<observed_process> processes)
 {
-    view.observe(
-        observation_at(time,
-                       observed_snapshot{.processes = vector_of(processes), .departures = {}, .cause = std::nullopt}),
-        {.has_problem = false, .is_screen_reader_flag_set = true}, session_start + time);
+    view.observe(observation_at(time, observed_snapshot{.processes = vector_of(processes), .cause = std::nullopt}),
+                 {.has_problem = false, .is_screen_reader_flag_set = true}, session_start + time);
 }
 
 TEST(monitoring_view, keeps_the_rows_still_while_the_screen_reader_flag_is_set)

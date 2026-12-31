@@ -13,7 +13,6 @@
 #include <stop_token>
 #include <tuple>
 #include <utility>
-#include <variant>
 
 namespace
 {
@@ -21,13 +20,6 @@ struct cpu_interval
 {
     std::chrono::nanoseconds elapsed;
     std::uint32_t processors;
-};
-
-struct continuity
-{
-    process_change change;
-    // The same process in the other snapshot, or null when that is not certain.
-    const process_row* match;
 };
 } // namespace
 
@@ -37,26 +29,15 @@ static auto identity(const process_row& process) -> auto
     return std::tuple{process.info.pid, process.creation_time};
 }
 
-// The snapshot must be sorted by identity. It can repeat a PID that Windows reused while listing.
-static auto change_since(const process_rows& snapshot, const process_row& process) -> continuity
+// The snapshot must be sorted by identity. Null when it is not certain that both are the same process.
+static auto find_process(const process_rows& snapshot, const process_row& process) -> const process_row*
 {
-    using enum process_change;
-    const auto same_pid =
-        std::ranges::equal_range(snapshot, process.info.pid, {}, [](const auto& other) { return other.info.pid; });
-    if (same_pid.empty())
-    {
-        return {.change = arrival, .match = nullptr};
-    }
     if (!process.creation_time.has_value())
     {
-        return {.change = unknown_continuity, .match = nullptr};
+        return nullptr;
     }
-    if (const auto match = std::ranges::lower_bound(same_pid, process.creation_time, {}, &process_row::creation_time);
-        match != same_pid.end() && match->creation_time == process.creation_time)
-    {
-        return {.change = none, .match = std::to_address(match)};
-    }
-    return {.change = same_pid.front().creation_time.has_value() ? arrival : unknown_continuity, .match = nullptr};
+    const auto match = std::ranges::lower_bound(snapshot, identity(process), {}, &identity);
+    return match != snapshot.end() && identity(*match) == identity(process) ? std::to_address(match) : nullptr;
 }
 
 static auto ticks_since(std::optional<std::int64_t> before, std::optional<std::int64_t> now)
@@ -151,30 +132,17 @@ class snapshot_comparison
   private:
     auto update_baseline(collected_snapshot snapshot, const std::optional<cpu_interval>& interval) -> observed_snapshot
     {
-        using enum process_change;
         auto current = snapshot.rows;
         std::ranges::sort(current, {}, &identity);
-        observed_snapshot observed{.processes = {}, .departures = {}, .cause = snapshot.cause};
+        observed_snapshot observed{.processes = {}, .cause = snapshot.cause};
         observed.processes.reserve(snapshot.rows.size());
         for (auto& process : snapshot.rows)
         {
-            const auto [change, before] =
-                baseline ? change_since(*baseline, process) : continuity{.change = none, .match = nullptr};
+            const auto* const before = baseline ? find_process(*baseline, process) : nullptr;
             // PID 0 is the idle time, not a process that uses the processor.
             const bool can_measure = before != nullptr && interval && process.info.pid != 0;
             const auto cpu_usage = can_measure ? cpu_usage_since(*before, process, *interval) : std::nullopt;
-            observed.processes.push_back({.row = std::move(process), .change = change, .cpu_usage = cpu_usage});
-        }
-        if (baseline)
-        {
-            for (auto& process : *baseline)
-            {
-                // With the snapshots swapped, a departure looks like an arrival.
-                if (change_since(current, process).change == arrival)
-                {
-                    observed.departures.push_back(std::move(process.info));
-                }
-            }
+            observed.processes.push_back({.row = std::move(process), .cpu_usage = cpu_usage});
         }
         baseline = std::move(current);
         return observed;
@@ -185,29 +153,6 @@ class snapshot_comparison
     std::optional<std::uint32_t> previous_processors;
 };
 } // namespace
-
-static auto problem_in(const collection_result& result) -> std::optional<monitoring_problem>
-{
-    if (!result)
-    {
-        return result.error();
-    }
-    return result->cause;
-}
-
-static auto notice_for(const std::optional<monitoring_problem>& previous,
-                       const std::optional<monitoring_problem>& current) -> monitoring_notice
-{
-    if (current == previous)
-    {
-        return std::monostate{};
-    }
-    if (current)
-    {
-        return *current;
-    }
-    return monitoring_recovery{};
-}
 
 // Windows does not count sleep towards the timeout of a wait, so a long wait has to stop regularly to notice a resume.
 static void wait_for_start_or_resume(const std::stop_token& cancellation, std::chrono::steady_clock::time_point start,
@@ -238,7 +183,6 @@ void run_monitoring(const monitoring_session& session, const monitoring_api& api
     auto start = api.clock.now();
     auto asleep = api.clock.time_asleep();
     snapshot_comparison comparison;
-    std::optional<monitoring_problem> last_problem;
     std::uint64_t number = 0;
     while (!session.cancellation.stop_requested())
     {
@@ -262,15 +206,11 @@ void run_monitoring(const monitoring_session& session, const monitoring_api& api
         {
             comparison.discard_baseline();
         }
-        const auto problem = problem_in(result);
         auto [since_previous, outcome] = comparison.compare_and_advance(std::move(result), completed, processors);
-        const auto notice = notice_for(last_problem, problem);
-        last_problem = problem;
         ++number;
         session.consumer({.number = number,
                           .completed_at = completed_at,
                           .since_previous = since_previous,
-                          .notice = notice,
                           .outcome = std::move(outcome)});
         start += interval;
         // A start that is due exactly now is not missed.
