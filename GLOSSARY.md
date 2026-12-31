@@ -58,6 +58,16 @@ from the earlier one it is compared with.
 A **Process Instance** in the earlier of two compared **Process Snapshots** is
 absent from the later one.
 
+**Waiting Process**
+
+A **Process Instance** in the latest **Process Snapshot** that the table does
+not show yet, because rows have not moved since it appeared.
+
+**Held Order**
+
+The state in which rows keep their places because the user is working in the
+table.
+
 **Working Set**
 
 The number of bytes of pageable memory currently resident in RAM for a process.

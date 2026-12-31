@@ -86,6 +86,11 @@ static auto quiet_api() -> monitoring_api
     return {.capture = [] { return snapshot_of({}); }};
 }
 
+static auto fixed_settings() -> settings_reader
+{
+    return {.read_appearance = [] { return windows_appearance{}; }, .is_screen_reader_flag_set = [] { return false; }};
+}
+
 // Real mouse input goes to whatever lies below, and Windows does not activate the window when another one closes. So
 // only simulated input reaches the window.
 static void ignore_real_input(HWND window)
@@ -167,7 +172,7 @@ TEST(main_window, paints_when_shown_without_activation)
                            }
                            return std::nullopt;
                        },
-                       {.read_appearance = [] { return windows_appearance{}; }}};
+                       fixed_settings()};
     run_with(window, [&painted](HWND handle) {
         ASSERT_TRUE(painted.try_acquire_for(deadline));
         print_desktop(handle);
@@ -192,7 +197,7 @@ static auto tile_color(HICON icon) -> COLORREF
 
 TEST(main_window, shows_the_icon_of_the_program)
 {
-    main_window window{quiet_api(), {}};
+    main_window window{quiet_api(), {}, fixed_settings()};
     run_with(window, [](HWND handle) {
         constexpr COLORREF tile_blue = 0xD06F1F;
         for (const auto size : {GCLP_HICON, GCLP_HICONSM})
@@ -222,7 +227,7 @@ static auto accessible_name(HWND window) -> wil::unique_bstr
 
 TEST(main_window, has_a_name_and_role_for_screen_readers)
 {
-    main_window window{quiet_api(), {}};
+    main_window window{quiet_api(), {}, fixed_settings()};
     run_with(window, [](HWND handle) {
         const auto com = wil::CoInitializeEx(COINIT_MULTITHREADED);
         const auto element = element_of(handle);
@@ -259,7 +264,8 @@ TEST(main_window, closes_after_a_failure_and_reports_the_first_one)
 {
     int handled = 0;
     const main_window* target = nullptr;
-    main_window window{quiet_api(), [&handled, &target](UINT message, WPARAM, LPARAM) -> std::optional<LRESULT> {
+    main_window window{quiet_api(),
+                       [&handled, &target](UINT message, WPARAM, LPARAM) -> std::optional<LRESULT> {
                            if (message == test_message)
                            {
                                ++handled;
@@ -271,7 +277,8 @@ TEST(main_window, closes_after_a_failure_and_reports_the_first_one)
                                THROW_WIN32(ERROR_ACCESS_DENIED);
                            }
                            return std::nullopt;
-                       }};
+                       },
+                       fixed_settings()};
     target = &window;
     PostMessageW(window.handle(), test_message, 0, 0);
     PostMessageW(window.handle(), test_message, 0, 0);
@@ -284,18 +291,20 @@ TEST(main_window, closes_after_a_failure_and_reports_the_first_one)
 
 TEST(main_window, reports_a_failure_to_start_without_a_pending_quit)
 {
-    EXPECT_EQ(failure_text<std::system_error>(
-                  false,
-                  [] {
-                      const main_window window{quiet_api(), [](UINT message, WPARAM, LPARAM) -> std::optional<LRESULT> {
-                                                   if (message == WM_CREATE)
-                                                   {
-                                                       throw std::system_error{ERROR_NOT_ENOUGH_MEMORY,
-                                                                               std::system_category()};
-                                                   }
-                                                   return std::nullopt;
-                                               }};
-                  }),
+    EXPECT_EQ(failure_text<std::system_error>(false,
+                                              [] {
+                                                  const main_window window{
+                                                      quiet_api(),
+                                                      [](UINT message, WPARAM, LPARAM) -> std::optional<LRESULT> {
+                                                          if (message == WM_CREATE)
+                                                          {
+                                                              throw std::system_error{ERROR_NOT_ENOUGH_MEMORY,
+                                                                                      std::system_category()};
+                                                          }
+                                                          return std::nullopt;
+                                                      },
+                                                      fixed_settings()};
+                                              }),
               std::format(L"ProcessScope could not start.\n\nCause: {}\nError code: 0x80070008",
                           windows_error_text(ERROR_NOT_ENOUGH_MEMORY)));
     MSG quit{};
@@ -494,7 +503,7 @@ static auto headings(HWND table) -> std::vector<std::pair<std::wstring, unsigned
 
 TEST(main_window, aligns_names_and_pids_left_and_measurements_right)
 {
-    main_window window{quiet_api(), {}};
+    main_window window{quiet_api(), {}, fixed_settings()};
     run_with(window, [](HWND handle) {
         const auto expected = vector_of<std::pair<std::wstring, unsigned>>({{L"Name", LVCFMT_LEFT},
                                                                             {L"PID", LVCFMT_LEFT},
@@ -596,7 +605,7 @@ static auto header_and_status_line_heights(HWND window) -> std::pair<LONG, LONG>
 TEST(main_window, follows_the_display_scale_and_area_from_the_message)
 {
     // The user's own setting does not matter here.
-    main_window window{quiet_api(), {}, {.read_appearance = [] { return windows_appearance{}; }}};
+    main_window window{quiet_api(), {}, fixed_settings()};
     run_with(window, [](HWND handle) {
         change_display_scale(handle, USER_DEFAULT_SCREEN_DPI, suggested_area);
         EXPECT_EQ(cell_style(handle), expected_style(14, {400, 96, 80, 140, 140}));
@@ -659,13 +668,15 @@ static void shrink_controls(HWND window, UINT flags)
 TEST(main_window, keeps_its_layout_when_windows_restores_the_previous_sizes)
 {
     std::counting_semaphore<> has_moved{0};
-    main_window window{quiet_api(), [&has_moved](UINT message, WPARAM, LPARAM) -> std::optional<LRESULT> {
+    main_window window{quiet_api(),
+                       [&has_moved](UINT message, WPARAM, LPARAM) -> std::optional<LRESULT> {
                            if (message == test_message)
                            {
                                has_moved.release(1);
                            }
                            return std::nullopt;
-                       }};
+                       },
+                       fixed_settings()};
     run_with(window, [&has_moved](HWND handle) {
         const auto expected = areas_of_controls(handle);
         shrink_controls(handle, SWP_ASYNCWINDOWPOS);
@@ -678,7 +689,7 @@ TEST(main_window, keeps_its_layout_when_windows_restores_the_previous_sizes)
 
 TEST(main_window, lays_out_again_after_a_new_frame)
 {
-    main_window window{quiet_api(), {}};
+    main_window window{quiet_api(), {}, fixed_settings()};
     run_with(window, [](HWND handle) {
         const auto expected = areas_of_controls(handle);
         shrink_controls(handle, 0);
@@ -691,7 +702,7 @@ TEST(main_window, lays_out_again_after_a_new_frame)
 
 TEST(main_window, keeps_the_users_column_widths_in_proportion)
 {
-    main_window window{quiet_api(), {}};
+    main_window window{quiet_api(), {}, fixed_settings()};
     run_with(window, [](HWND handle) {
         constexpr LPARAM chosen = 200;
         auto* const table = child(handle, WC_LISTVIEWW);
@@ -906,7 +917,7 @@ static auto work_area(HWND window) -> RECT
 
 TEST(main_window, opens_at_its_default_size_or_as_large_as_the_screen_allows)
 {
-    main_window window{quiet_api(), {}};
+    main_window window{quiet_api(), {}, fixed_settings()};
     run_with(window, [](HWND handle) {
         const auto screen = work_area(handle);
         const auto scaled = [dpi = static_cast<int>(GetDpiForWindow(handle))](int size) {
@@ -944,7 +955,8 @@ TEST(main_window, opens_on_the_screen_when_large_text_makes_it_wider)
                            // The controls that the window would lay out do not exist yet.
                            return is_moving && message == WM_SIZE ? std::optional<LRESULT>{0} : std::nullopt;
                        },
-                       {.read_appearance = [] { return windows_appearance{.text_percent = largest_text}; }}};
+                       {.read_appearance = [] { return windows_appearance{.text_percent = largest_text}; },
+                        .is_screen_reader_flag_set = [] { return false; }}};
     run_with(window, [](HWND handle) {
         const auto screen = work_area(handle);
         const auto area = area_of(handle);
@@ -973,7 +985,7 @@ static void expect_command_bar_in_place(HWND window)
 
 TEST(main_window, puts_each_control_in_its_place)
 {
-    main_window window{quiet_api(), {}, {.read_appearance = [] { return windows_appearance{}; }}};
+    main_window window{quiet_api(), {}, fixed_settings()};
     run_with(window, [](HWND handle) {
         change_display_scale(handle, double_dpi, suggested_area);
         expect_command_bar_in_place(handle);
@@ -996,7 +1008,7 @@ TEST(main_window, puts_each_control_in_its_place)
 
 TEST(main_window, fits_the_longest_expected_values_in_the_default_columns)
 {
-    main_window window{quiet_api(), {}};
+    main_window window{quiet_api(), {}, fixed_settings()};
     run_with(window, [](HWND handle) {
         const auto texts = vector_of<std::wstring>({L"Microsoft.Management.Services.IntuneWindowsAgent.exe",
                                                     L"4294967295", L"100.0%", L"9999999.9", L"9999999.9"});
@@ -1487,20 +1499,22 @@ TEST(main_window, returns_to_the_colors_of_windows_after_a_contrast_theme)
 
 TEST(main_window, opens_although_the_system_colors_change_before_its_controls_exist)
 {
-    main_window window{quiet_api(), [&window](UINT message, WPARAM, LPARAM) -> std::optional<LRESULT> {
+    main_window window{quiet_api(),
+                       [&window](UINT message, WPARAM, LPARAM) -> std::optional<LRESULT> {
                            // The handler gets it before the window creates its controls.
                            if (message == WM_CREATE)
                            {
                                SendMessageW(window.handle(), WM_SYSCOLORCHANGE, 0, 0);
                            }
                            return std::nullopt;
-                       }};
+                       },
+                       fixed_settings()};
     run_with(window, [](HWND handle) { EXPECT_NE(child(handle, WC_LISTVIEWW), nullptr); });
 }
 
 TEST(main_window, opens_with_the_colors_of_windows)
 {
-    main_window window{quiet_api(), {}};
+    main_window window{quiet_api(), {}, settings_reader{}};
     run_with(window, [](HWND handle) {
         DWORD is_light = TRUE;
         DWORD size = sizeof(is_light);
@@ -1693,7 +1707,7 @@ TEST(main_window, updates_the_row_order_with_f5_in_the_filter_box)
 
 TEST(main_window, describes_the_filter_box_with_a_hint_and_a_name)
 {
-    main_window window{quiet_api(), {}};
+    main_window window{quiet_api(), {}, fixed_settings()};
     run_with(window, [](HWND handle) {
         const auto com = wil::CoInitializeEx(COINIT_MULTITHREADED);
         auto* const box = filter_box(handle);
@@ -2408,7 +2422,7 @@ static void leave_and_return(HWND window, HWND other)
 static void return_to_focused_control()
 {
     const auto desktop = use_own_desktop();
-    const main_window window{quiet_api(), {}};
+    const main_window window{quiet_api(), {}, fixed_settings()};
     auto* const handle = window.handle();
     const wil::unique_hwnd other{CreateWindowExW(0, WC_STATICW, nullptr, WS_POPUP | WS_VISIBLE, 0, 0, 1, 1, nullptr,
                                                  nullptr, wil::GetModuleInstanceHandle(), nullptr)};
@@ -3322,7 +3336,7 @@ TEST(main_window, shows_an_accented_engine_error_unchanged)
 TEST(main_window, closes_with_a_wake_up_and_changed_settings_still_queued)
 {
     stepped_engine engine{.results = vector_of<collection_result>({snapshot_of({})})};
-    main_window window{stepped_api(engine), {}};
+    main_window window{stepped_api(engine), {}, fixed_settings()};
     ASSERT_TRUE(is_signalled(engine.idle));
     PostMessageW(window.handle(), settings_changed, 0, 0);
     SendMessageW(window.handle(), WM_CLOSE, 0, 0);
@@ -3361,7 +3375,7 @@ TEST(main_window, closes_while_observations_keep_arriving)
         now = time;
     };
     const auto read = [&now] -> std::chrono::steady_clock::time_point { return now; };
-    main_window window{{.capture = capture, .clock = {.now = read, .wait = wait}}, {}};
+    main_window window{{.capture = capture, .clock = {.now = read, .wait = wait}}, {}, fixed_settings()};
     run_with(window, [&captured](HWND /*handle*/) {
         constexpr int enough = 1'000;
         for ([[maybe_unused]] const int count : std::views::iota(0, enough))
@@ -3382,13 +3396,15 @@ TEST(main_window, waits_for_a_running_capture_after_closing)
         has_returned = true;
         return snapshot_of({});
     };
-    main_window window{{.capture = capture}, [&closing](UINT message, WPARAM, LPARAM) -> std::optional<LRESULT> {
+    main_window window{{.capture = capture},
+                       [&closing](UINT message, WPARAM, LPARAM) -> std::optional<LRESULT> {
                            if (message == WM_CLOSE)
                            {
                                closing.release(1);
                            }
                            return std::nullopt;
-                       }};
+                       },
+                       fixed_settings()};
     run_with(window, [&started](HWND /*window*/) { ASSERT_TRUE(is_signalled(started)); });
     EXPECT_TRUE(has_returned);
 }
@@ -3404,7 +3420,7 @@ static void run_with_full_queue()
         }
         THROW_WIN32(ERROR_ACCESS_DENIED);
     };
-    const main_window window{{.capture = capture}, {}};
+    const main_window window{{.capture = capture}, {}, fixed_settings()};
     std::ignore = is_signalled(never);
 }
 

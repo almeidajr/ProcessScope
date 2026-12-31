@@ -45,11 +45,6 @@
 
 static constexpr auto class_name = L"ProcessScope";
 
-main_window::main_window(monitoring_api source, message_handler first_handler)
-    : main_window{std::move(source), std::move(first_handler), {}}
-{
-}
-
 main_window::main_window(monitoring_api source, message_handler first_handler, settings_reader windows_settings)
     : api{std::move(source)}, handler{std::move(first_handler)}, reader{std::move(windows_settings)}
 {
