@@ -4,6 +4,7 @@
 #include "main_window.h"
 #include "monitoring.h"
 #include "monitoring_view.h"
+#include "monitoring_worker.h"
 #include "snapshot.h"
 #include "window_messages.h"
 #include <Windows.h>
@@ -16,7 +17,6 @@
 #include <charconv>
 #include <chrono>
 #include <cmath>
-#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -25,10 +25,8 @@
 #include <filesystem>
 #include <format>
 #include <functional>
-#include <future>
 #include <iterator>
 #include <limits>
-#include <mutex>
 #include <numeric>
 #include <optional>
 #include <print>
@@ -44,7 +42,6 @@
 #include <system_error>
 #include <thread>
 #include <tlhelp32.h>
-#include <type_traits>
 #include <utility>
 #include <vector>
 #include <wil/resource.h>
@@ -259,14 +256,13 @@ auto start_program(const std::wstring& name, WORD show) -> started_program
     require(SetInformationJobObject(program.job.get(), JobObjectExtendedLimitInformation, &limits, sizeof(limits)) !=
                 FALSE,
             "SetInformationJobObject");
-    const auto path = std::filesystem::path{wil::GetModuleFileNameW<std::wstring>()}.parent_path() /
-                      "build/x64-release" / (name + L".exe");
+    const auto path = std::filesystem::path{wil::GetModuleFileNameW<std::wstring>()}.parent_path() / (name + L".exe");
     auto line = name;
     STARTUPINFOW startup{.cb = sizeof(startup), .dwFlags = STARTF_USESHOWWINDOW, .wShowWindow = show};
     wil::unique_process_information info;
     require(CreateProcessW(path.c_str(), line.data(), nullptr, nullptr, FALSE, CREATE_SUSPENDED, nullptr, nullptr,
                            &startup, &info) != FALSE,
-            "CreateProcess for a program in out/build/x64-release");
+            "CreateProcess for a program next to this one");
     if (AssignProcessToJobObject(program.job.get(), info.hProcess) == FALSE)
     {
         const auto error = GetLastError();
@@ -315,84 +311,6 @@ auto check_overhead(std::chrono::seconds duration) -> bool
     return has_passed;
 }
 
-struct interruption_summary
-{
-    std::uint64_t observations = 0;
-    std::uint64_t failed = 0;
-    std::uint64_t degraded = 0;
-    std::optional<capture_failure> last_cause;
-
-    void add(const monitoring_observation& observation)
-    {
-        ++observations;
-        if (!observation.outcome)
-        {
-            ++failed;
-            last_cause = observation.outcome.error().native;
-        }
-        else if (observation.outcome->cause)
-        {
-            ++degraded;
-            last_cause = observation.outcome->cause;
-        }
-    }
-};
-// It cannot allocate, so a longer stall cannot make it grow.
-static_assert(std::is_trivially_copyable_v<interruption_summary>);
-
-struct display_update
-{
-    monitoring_observation observation;
-    interruption_summary since_last_display;
-    steady::time_point delivered_at;
-};
-
-class pending_observation
-{
-  public:
-    void hand_off(monitoring_observation observation)
-    {
-        const auto delivered_at = steady::now();
-        // Destroyed after the lock is released.
-        std::optional<display_update> replaced;
-        {
-            const std::scoped_lock lock{guard};
-            summary.add(observation);
-            replaced = std::exchange(pending, display_update{.observation = std::move(observation),
-                                                             .since_last_display = summary,
-                                                             .delivered_at = delivered_at});
-        }
-        changed.notify_one();
-    }
-
-    auto take() -> std::optional<display_update>
-    {
-        std::unique_lock lock{guard};
-        changed.wait(lock, [this] { return pending.has_value() || is_closed; });
-        summary = {};
-        return std::exchange(pending, std::nullopt);
-    }
-
-    auto close() -> bool
-    {
-        std::optional<display_update> discarded;
-        {
-            const std::scoped_lock lock{guard};
-            is_closed = true;
-            discarded = std::exchange(pending, std::nullopt);
-        }
-        changed.notify_one();
-        return discarded.has_value();
-    }
-
-  private:
-    std::mutex guard;
-    std::condition_variable changed;
-    std::optional<display_update> pending;
-    interruption_summary summary;
-    bool is_closed = false;
-};
-
 auto check_latency(std::chrono::seconds duration) -> bool
 {
     bool has_passed = true;
@@ -400,45 +318,41 @@ auto check_latency(std::chrono::seconds duration) -> bool
     {
         std::vector<milliseconds> captures;
         std::vector<milliseconds> handoffs;
-        std::vector<milliseconds> callbacks;
         population processes;
-        pending_observation display;
         {
-            const std::jthread screen{[&display, &handoffs] {
-                while (const auto update = display.take())
-                {
-                    handoffs.emplace_back(steady::now() - update->delivered_at);
-                }
-            }};
+            std::binary_semaphore woken{0};
+            steady::time_point woken_at;
+            // The worker does not call it again before the next take.
+            const auto wake = [&woken, &woken_at](wake_attempt) {
+                woken_at = steady::now();
+                woken.release();
+                return true;
+            };
+            monitoring_api api;
+            api.capture = [&captures] {
+                const auto start = steady::now();
+                auto result = collect_processes();
+                captures.emplace_back(steady::now() - start);
+                return result;
+            };
+            monitoring_worker worker{wake, api};
+            worker.start(interval);
+            const auto end = steady::now() + duration;
+            while (woken.try_acquire_until(end))
             {
-                const std::jthread engine{
-                    [interval, &captures, &callbacks, &processes, &display](const std::stop_token& stop) {
-                        monitoring_api api;
-                        api.capture = [&captures] {
-                            const auto start = steady::now();
-                            auto result = collect_processes();
-                            captures.emplace_back(steady::now() - start);
-                            return result;
-                        };
-                        run_monitoring({.interval = interval,
-                                        .cancellation = stop,
-                                        .consumer =
-                                            [&callbacks, &processes, &display](monitoring_observation observation) {
-                                                processes.add(observation);
-                                                const auto start = steady::now();
-                                                display.hand_off(std::move(observation));
-                                                callbacks.emplace_back(steady::now() - start);
-                                            }},
-                                       api);
-                    }};
-                std::this_thread::sleep_for(duration);
+                const auto start = woken_at;
+                const auto update = worker.take();
+                handoffs.emplace_back(steady::now() - start);
+                if (update.failure)
+                {
+                    return check(false, std::format("monitoring continues: {}", *update.failure));
+                }
+                processes.add(update.observation.value());
             }
-            display.close();
         }
         std::println("Interval {}, {}", interval, duration);
         print_times("capture", captures);
-        print_times("handoff to the display thread", handoffs);
-        print_times("engine blocked by the handoff", callbacks);
+        print_times("handoff to the waiting thread", handoffs);
         has_passed = processes.report() && has_passed;
         has_passed = check(percentile(captures, 95) <= 25ms, "p95 capture is at most 25 ms") && has_passed;
         has_passed = check(percentile(handoffs, 95) <= 5ms, "p95 handoff is at most 5 ms") && has_passed;
@@ -965,195 +879,6 @@ auto check_gui_closing(int repetitions) -> bool
     return check(percentile(latencies, 100) <= 1s, "none is above 1 second") && has_passed;
 }
 
-// An added process that uses a different amount of processor time in every capture, so that its CPU Usage shows which
-// two captures the engine compared.
-constexpr std::uint32_t marker_pid = 0xFFFFFFFE;
-
-auto marker_step(std::uint64_t capture) -> std::int64_t
-{
-    constexpr auto ticks_per_step = 1000;
-    constexpr auto steps = 100;
-    return static_cast<std::int64_t>((capture % steps) + 1) * ticks_per_step;
-}
-
-auto is_compared_with_preceding_capture(const monitoring_observation& observation) -> bool
-{
-    if (!observation.outcome || !observation.since_previous)
-    {
-        return false;
-    }
-    const auto& processes = observation.outcome->processes;
-    const auto marker =
-        std::ranges::find(processes, marker_pid, [](const auto& process) { return process.row.info.pid; });
-    if (marker == processes.end())
-    {
-        return false;
-    }
-    const auto available = seconds{*observation.since_previous}.count() * active_processor_count().value();
-    const auto expected = 100 * static_cast<double>(marker_step(observation.number)) / 1e7 / available;
-    return marker->cpu_usage.has_value() && std::abs(*marker->cpu_usage - expected) < 1e-9;
-}
-
-class interrupted_capture
-{
-  public:
-    interrupted_capture(std::chrono::seconds stall_length, bool should_fail)
-        : stall(stall_length), is_interrupting(should_fail)
-    {
-    }
-
-    void begin_stall()
-    {
-        stalled_at = steady::now();
-    }
-
-    auto operator()() -> collection_result
-    {
-        ++captures;
-        busy += marker_step(captures);
-        auto result = collect_processes();
-        if (!result || result->cause)
-        {
-            return result;
-        }
-        constexpr native_failure cause{.operation = native_operation::query, .status = -1};
-        const auto elapsed = steady::now() - stalled_at.load();
-        if (is_interrupting && elapsed >= stall / 3 && elapsed < stall / 2)
-        {
-            ++failed;
-            return std::unexpected{collection_failure{
-                .native = cause,
-                .fallback = windows_failure{.operation = windows_operation::create_snapshot, .error = 1}}};
-        }
-        if (is_interrupting && elapsed >= stall / 2 && elapsed < stall * 2 / 3)
-        {
-            ++degraded;
-            for (auto& row : result->rows)
-            {
-                row = {.info = std::move(row.info)};
-            }
-            result->cause = cause;
-            return result;
-        }
-        result->rows.push_back({.info = {.pid = marker_pid, .executable = "marker"},
-                                .creation_time = 1,
-                                .user_time = busy,
-                                .kernel_time = 0});
-        return result;
-    }
-
-    std::atomic<std::uint64_t> failed = 0;
-    std::atomic<std::uint64_t> degraded = 0;
-
-  private:
-    // Finer than seconds, so that fractions of a short stall are exact.
-    steady::duration stall;
-    bool is_interrupting;
-    // Before the first stall, the elapsed time is negative.
-    std::atomic<steady::time_point> stalled_at{steady::now() + 24h};
-    std::uint64_t captures = 0;
-    std::int64_t busy = 0;
-};
-
-auto check_stalls(std::string_view name, bool is_interrupting, std::chrono::seconds stall, int stalls) -> bool
-{
-    interrupted_capture capture{stall, is_interrupting};
-    pending_observation display;
-    std::atomic<std::uint64_t> newest = 0;
-    std::jthread engine{[&capture, &display, &newest](const std::stop_token& stop) {
-        monitoring_api api;
-        api.capture = std::ref(capture);
-        run_monitoring({.interval = 100ms,
-                        .cancellation = stop,
-                        .consumer =
-                            [&display, &newest](monitoring_observation observation) {
-                                const auto number = observation.number;
-                                display.hand_off(std::move(observation));
-                                newest = number;
-                            }},
-                       api);
-    }};
-    bool has_passed = true;
-    auto displayed = display.take().value().observation.number;
-    std::uint64_t failed = 0;
-    std::uint64_t degraded = 0;
-    for (int i = 0; i < stalls; ++i)
-    {
-        capture.begin_stall();
-        std::this_thread::sleep_for(stall);
-        const auto newest_before = newest.load();
-        const auto [observation, summary, delivered_at] = display.take().value();
-        const auto age = milliseconds{steady::now() - delivered_at};
-        const auto gap = observation.number - displayed;
-        const auto expected_failed = capture.failed - std::exchange(failed, capture.failed.load());
-        const auto expected_degraded = capture.degraded - std::exchange(degraded, capture.degraded.load());
-        const bool is_newest = observation.number >= newest_before;
-        const bool is_consecutive = is_compared_with_preceding_capture(observation);
-        const bool has_right_summary = summary.observations == gap && summary.failed == expected_failed &&
-                                       summary.degraded == expected_degraded &&
-                                       summary.last_cause.has_value() == is_interrupting &&
-                                       (!is_interrupting || (expected_failed > 0 && expected_degraded > 0));
-        const bool is_right = is_newest && is_consecutive && has_right_summary && gap > 1;
-        has_passed = is_right && has_passed;
-        std::println("{} | {} | {} | {} | {:.1f} | {:.1f} | {} | {} | {}", name, displayed, observation.number, gap - 1,
-                     age.count(), milliseconds{observation.since_previous.value_or(0ns)}.count(), summary.failed,
-                     summary.degraded, is_right ? "ok" : "FAILED");
-        displayed = observation.number;
-    }
-    engine.request_stop();
-    engine.join();
-    display.close();
-    return has_passed;
-}
-
-auto check_stopped_stalls(std::chrono::seconds stall, int stalls) -> bool
-{
-    int stopped = 0;
-    int with_pending = 0;
-    int late = 0;
-    for (; stopped < stalls; ++stopped)
-    {
-        pending_observation display;
-        int refreshes = 0;
-        std::jthread engine{[&display](const std::stop_token& stop) {
-            run_monitoring(
-                {.interval = 100ms,
-                 .cancellation = stop,
-                 .consumer =
-                     [&display](monitoring_observation observation) { display.hand_off(std::move(observation)); }},
-                {});
-        }};
-        std::jthread screen{[&display, &refreshes, stall] {
-            while (display.take())
-            {
-                ++refreshes;
-                std::this_thread::sleep_for(stall);
-            }
-        }};
-        std::this_thread::sleep_for(stall / 2.0);
-        engine.request_stop();
-        engine.join();
-        with_pending += display.close() ? 1 : 0;
-        screen.join();
-        late += refreshes != 1 ? 1 : 0;
-    }
-    std::println("stopped with pending data {} of {} times, late refreshes {}", with_pending, stopped, late);
-    return with_pending == stalls && late == 0;
-}
-
-auto check_stalled_displays(std::chrono::seconds stall, int stalls) -> bool
-{
-    std::println("{} stalls of {} per scenario at 100 ms, three independent engines", stalls, stall);
-    std::println("scenario | displayed before | displayed after | skipped | age ms | since previous ms | failed | "
-                 "degraded | result");
-    auto healthy = std::async(std::launch::async, &check_stalls, "healthy", false, stall, stalls);
-    auto interrupted = std::async(std::launch::async, &check_stalls, "interrupted", true, stall, stalls);
-    auto stopped = std::async(std::launch::async, &check_stopped_stalls, stall, stalls);
-    bool has_passed = check(healthy.get(), "the display shows the newest observation, a gap and a consecutive pair");
-    has_passed = check(interrupted.get(), "the display also summarizes each failure") && has_passed;
-    return check(stopped.get(), "stopping discards pending data") && has_passed;
-}
-
 using asleep_clock = std::function<steady::duration()>;
 
 // Time awake stands still during sleep, so its value when sleep began is also its value at the resume.
@@ -1359,10 +1084,6 @@ auto run_check(std::span<const std::string_view> arguments) -> std::optional<boo
     {
         return check_sustained(length(0), length(1));
     }
-    if (mode == "stall" && numbers->size() == 2)
-    {
-        return check_stalled_displays(length(0), numbers->back());
-    }
     if (mode == "gui-overhead" && numbers->size() == 1)
     {
         return check_gui_overhead(length(0));
@@ -1410,7 +1131,6 @@ try
                              "       overhead latency <seconds per interval>\n"
                              "       overhead stop <repetitions>\n"
                              "       overhead sustained <warmup seconds> <seconds, at least 10>\n"
-                             "       overhead stall <seconds per stall, at least 3> <stalls>\n"
                              "       overhead sleep <seconds to wait>\n"
                              "       overhead sleep-trial\n"
                              "       overhead gui-overhead <seconds per interval>\n"

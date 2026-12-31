@@ -11,10 +11,9 @@ git rev-parse HEAD
 Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' | Select-Object CurrentBuild, UBR, DisplayVersion
 (Get-CimInstance Win32_Processor).Name
 whoami /groups
-cmake --preset x64-release && cmake --build --preset x64-release --target snapshot
-cl /nologo /O2 /MD /EHsc /std:c++23 /W4 /WX /permissive- /utf-8 /DNOMINMAX /DUNICODE /D_UNICODE /DWIN32_LEAN_AND_MEAN /Isrc /Iout/build/x64-release/vcpkg_installed/x64-windows/include docs/research/accuracy.cpp out/build/x64-release/snapshot.lib advapi32.lib mincore.lib /Foout/accuracy.obj /Feout/accuracy.exe
-./out/accuracy.exe
-./out/accuracy.exe saturate 600
+cmake --preset x64-release && cmake --build --preset x64-release --target accuracy
+./out/build/x64-release/accuracy.exe
+./out/build/x64-release/accuracy.exe saturate 600
 ```
 
 The first run takes about 20 seconds. Pause other work before the second, which uses every logical processor for 10 minutes. The output has no process names other than the probe's roles. A job object ends the children if the probe stops early.

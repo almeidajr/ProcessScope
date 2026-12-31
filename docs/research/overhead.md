@@ -1,6 +1,6 @@
 # Measure monitoring overhead, latency and long runs on Windows x64
 
-Run these manual checks before the first monitoring release and after changes to collection, the engine, its clock or its schedule. Keep them outside CI. The [probe](overhead.cpp) runs the shipping [monitoring engine](../../src/monitoring.h) and collector. Its `gui-` modes measure the real window program from outside. It needs a standard user, refuses to run elevated and exits nonzero when a requirement fails. [Investigate](https://github.com/almeidajr/ProcessScope/issues/69) every missed target before shipping.
+Run these manual checks before the first monitoring release and after changes to collection, the engine, its clock, its schedule or the worker. Keep them outside CI. The [probe](overhead.cpp) runs the shipping [monitoring engine](../../src/monitoring.h), [worker](../../src/monitoring_worker.h) and collector. Its `gui-` modes measure the real window program from outside. It needs a standard user, refuses to run elevated and exits nonzero when a requirement fails. [Investigate](https://github.com/almeidajr/ProcessScope/issues/69) every missed target before shipping.
 
 ## Run
 
@@ -11,25 +11,23 @@ git rev-parse HEAD
 Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' | Select-Object CurrentBuild, UBR, DisplayVersion
 (Get-CimInstance Win32_Processor).Name
 whoami /groups
-cmake --preset x64-release && cmake --build --preset x64-release --target ProcessScope
-cl /nologo /O2 /MD /EHsc /std:c++23 /W4 /WX /permissive- /utf-8 /DNOMINMAX /DUNICODE /D_UNICODE /DWIN32_LEAN_AND_MEAN /Isrc /Iout/build/x64-release/vcpkg_installed/x64-windows/include docs/research/overhead.cpp out/build/x64-release/snapshot.lib advapi32.lib mincore.lib user32.lib /Foout/overhead.obj /Feout/overhead.exe
+cmake --preset x64-release && cmake --build --preset x64-release --target ProcessScope overhead
 ```
 
 Pause other work and run one command at a time. Do not start or close programs during the sustained run. The output has no process names.
 
 | Command | Duration | Measures |
 | --- | ---: | --- |
-| `./out/overhead.exe overhead 180` | 10 min | Engine processor use at 100, 500 and 1,000 ms |
-| `./out/overhead.exe latency 200` | 10 min | Capture and handoff at the same intervals |
-| `./out/overhead.exe stop 100` | 2 min | Stops while idle, during capture and during delivery |
-| `./out/overhead.exe stall 30 10` | 5 min | Ten 30-second display stalls in each of three scenarios |
-| `./out/overhead.exe sustained 300 3600` | 65 min | Private Bytes and handles |
-| `./out/overhead.exe sleep-trial` | 20 s | The sleep check itself, with a simulated sleep |
-| `./out/overhead.exe sleep 600` | up to 10 min | A real sleep and resume, which needs a person |
-| `./out/overhead.exe gui-overhead 180` | 6 min | Processor use of the GUI at 1 and 0.5 seconds |
-| `./out/overhead.exe gui-response 600 100` | 10 min | How long the window takes to answer, also during 100 pause/resume cycles |
-| `./out/overhead.exe gui-sustained 300 3600` | 65 min | Memory, handles, GDI objects and user objects of the GUI |
-| `./out/overhead.exe gui-close 100` | 2 min | Closing the GUI |
+| `./out/build/x64-release/overhead.exe overhead 180` | 10 min | Engine processor use at 100, 500 and 1,000 ms |
+| `./out/build/x64-release/overhead.exe latency 200` | 10 min | Capture and handoff at the same intervals |
+| `./out/build/x64-release/overhead.exe stop 100` | 2 min | Stops while idle, during capture and during delivery |
+| `./out/build/x64-release/overhead.exe sustained 300 3600` | 65 min | Private Bytes and handles |
+| `./out/build/x64-release/overhead.exe sleep-trial` | 20 s | The sleep check itself, with a simulated sleep |
+| `./out/build/x64-release/overhead.exe sleep 600` | up to 10 min | A real sleep and resume, which needs a person |
+| `./out/build/x64-release/overhead.exe gui-overhead 180` | 6 min | Processor use of the GUI at 1 and 0.5 seconds |
+| `./out/build/x64-release/overhead.exe gui-response 600 100` | 10 min | How long the window takes to answer, also during 100 pause/resume cycles |
+| `./out/build/x64-release/overhead.exe gui-sustained 300 3600` | 65 min | Memory, handles, GDI objects and user objects of the GUI |
+| `./out/build/x64-release/overhead.exe gui-close 100` | 2 min | Closing the GUI |
 
 Smaller numbers give a quick trial of any mode, but not a result for the record. A trial shows that a mode works. It is too short to judge the limits, and other work on the computer can make it miss one.
 
@@ -46,15 +44,11 @@ Two counters measure the same period:
 
 The larger value of the two has to meet the target. At 180 seconds and 16 logical processors, one tick is 0.0005% of the machine.
 
-**Latency.** Capture is the duration of `collect_processes()` inside the running engine. Handoff runs from the engine's call to its consumer until the waiting display thread holds the observation. The display keeps only the newest pending observation. All percentiles use the nearest rank.
+**Latency.** Capture is the duration of `collect_processes()` inside the running engine. Handoff runs from the wake-up call of the [worker](../../src/monitoring_worker.h) until the waiting thread has taken the observation. All percentiles use the nearest rank.
+
+The [console results](#results-at-f432065) used another definition: from the engine's call to its consumer until the waiting thread held the observation, through a hand-off that only the probe had. Do not compare their handoff times directly with later ones.
 
 **Stop.** Every repetition is a new session. Latency runs from the request until the engine's thread has ended. Idle stops are spread over 20 to 920 ms after the first observation. A stop during capture comes just before the collector runs, so it includes a full capture. The number of captures and callbacks must match exactly.
-
-**Stalled display.** Three independent engines run at the same time at 100 ms:
-
-- *Healthy* stalls after each display. The next display must show the newest observation, a gap in the numbers and a comparison with the preceding capture. An added process whose CPU time grows by a different step in every capture shows which two captures were compared.
-- *Interrupted* also replaces captures with failures and then with Tool Help fallbacks during the middle third of each stall. The next display must show current native data and a summary with the exact counts. The summary has a fixed size.
-- *Stopped* stops the engine halfway through a stall and discards the pending observation. The display must find nothing when it wakes up.
 
 **Sustained run.** The probe runs the engine at 100 ms with a consumer that discards each observation. Once per second, before a capture, it reads its own Private Bytes and handle count into memory reserved before the warmup. It prints the medians of ten equal parts and fits a line through all samples. Growth is the larger of the difference between the first and last samples and that between the first and last medians. It must be at most 5 MiB. The median handle count must not rise. The slope is printed without a limit, because Private Bytes include free memory that the heap keeps.
 
@@ -78,6 +72,20 @@ To find a leak, the probe counts the heap blocks in use before and after the rec
 - Failed or degraded captures. The probe checks only that the window still shows processes at the end.
 - Real mouse and keyboard input, scrolling, open menus and screen readers. The commands arrive as messages.
 - Rare moments when closing. A capture takes a few milliseconds of each second, so 100 random closes hit about one. The automated tests cover closing during a capture and during delivery.
+
+## Handoff through the worker
+
+The first run with the [present definition of the handoff](#method), of `latency 200` alone, passed. It used the code of the pull request for [#164](https://github.com/almeidajr/ProcessScope/issues/164).
+
+Windows x64 26H2 build 26300.10253, Ryzen 7 7800X3D, 16 logical processors, Release, standard user, 321 to 331 processes. Every capture was native. The machine was idle apart from background programs.
+
+Milliseconds as median / p95 / maximum over 200 seconds. The targets are a p95 of 25 ms for capture and 5 ms for handoff.
+
+| Interval | Captures | Capture | Handoff |
+| --- | ---: | ---: | ---: |
+| 100 ms | 2,000 | 3.2894 / 5.0700 / 6.1592 | 0.0097 / 0.0129 / 0.0235 |
+| 500 ms | 400 | 4.9750 / 5.7211 / 6.1971 | 0.0111 / 0.0140 / 0.0198 |
+| 1,000 ms | 200 | 5.4126 / 5.8790 / 6.5786 | 0.0108 / 0.0144 / 0.0187 |
 
 ## Results at f432065
 
@@ -168,6 +176,12 @@ Milliseconds over 100 repetitions each. No capture started and no callback ran a
 | Delivery | 100 ms | 0.0993 | 0.1673 | 0.2295 |
 
 ### Stalled display
+
+The probe had a `stall` mode for a hand-off of its own, until its `latency` mode began to measure the shipped worker. [Automated tests](../../tests/monitoring_worker_test.cpp) cover the rules that the worker follows, which do not include exact counts of failures. The mode worked as follows. Three independent engines run at the same time at 100 ms:
+
+- *Healthy* stalls after each display. The next display must show the newest observation, a gap in the numbers and a comparison with the preceding capture. An added process whose CPU time grows by a different step in every capture shows which two captures were compared.
+- *Interrupted* also replaces captures with failures and then with Tool Help fallbacks during the middle third of each stall. The next display must show current native data and a summary with the exact counts. The summary has a fixed size.
+- *Stopped* stops the engine halfway through a stall and discards the pending observation. The display must find nothing when it wakes up.
 
 All 8 stalls of each scenario passed:
 
