@@ -896,14 +896,20 @@ TEST(main_window, grows_the_message_bar_upwards_without_moving_a_row)
     run_with(target.window, [&target](HWND window) { grow_message_bar(target, window); });
 }
 
+// Of the screen with the window.
+static auto work_area(HWND window) -> RECT
+{
+    MONITORINFO monitor{};
+    monitor.cbSize = sizeof(monitor);
+    THROW_IF_WIN32_BOOL_FALSE(GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &monitor));
+    return monitor.rcWork;
+}
+
 TEST(main_window, opens_at_its_default_size_or_as_large_as_the_screen_allows)
 {
     main_window window{quiet_api(), {}};
     run_with(window, [](HWND handle) {
-        MONITORINFO monitor{};
-        monitor.cbSize = sizeof(monitor);
-        THROW_IF_WIN32_BOOL_FALSE(GetMonitorInfoW(MonitorFromWindow(handle, MONITOR_DEFAULTTONEAREST), &monitor));
-        const auto& screen = monitor.rcWork;
+        const auto screen = work_area(handle);
         const auto scaled = [dpi = static_cast<int>(GetDpiForWindow(handle))](int size) {
             return LONG{MulDiv(size, dpi, USER_DEFAULT_SCREEN_DPI)};
         };
@@ -913,6 +919,38 @@ TEST(main_window, opens_at_its_default_size_or_as_large_as_the_screen_allows)
         RECT visible{};
         IntersectRect(&visible, &area, &screen);
         expect_area(visible, area);
+    });
+}
+
+// Stands for a position that Windows can choose.
+static void move_to_corner(HWND window)
+{
+    constexpr int side = 200;
+    const auto screen = work_area(window);
+    THROW_IF_WIN32_BOOL_FALSE(SetWindowPos(window, nullptr, screen.right - side, screen.bottom - side, side, side,
+                                           SWP_NOZORDER | SWP_NOACTIVATE));
+}
+
+TEST(main_window, opens_on_the_screen_when_large_text_makes_it_wider)
+{
+    bool is_moving = false;
+    main_window window{quiet_api(),
+                       [&window, &is_moving](UINT message, WPARAM, LPARAM) -> std::optional<LRESULT> {
+                           if (message == WM_CREATE)
+                           {
+                               is_moving = true;
+                               move_to_corner(window.handle());
+                               is_moving = false;
+                           }
+                           // The controls that the window would lay out do not exist yet.
+                           return is_moving && message == WM_SIZE ? std::optional<LRESULT>{0} : std::nullopt;
+                       },
+                       {.read_appearance = [] { return windows_appearance{.text_percent = largest_text}; }}};
+    run_with(window, [](HWND handle) {
+        const auto screen = work_area(handle);
+        const auto area = area_of(handle);
+        EXPECT_EQ(area.left, std::max(screen.left, screen.right - (area.right - area.left)));
+        EXPECT_EQ(area.top, std::max(screen.top, screen.bottom - (area.bottom - area.top)));
     });
 }
 
@@ -1336,6 +1374,9 @@ static void expect_readable_filter_box(HWND window, bool is_dark)
     auto inside = area_of(box);
     OffsetRect(&inside, -whole.left, -whole.top);
     InflateRect(&inside, -border, -border);
+    // The caret has the color of the text.
+    constexpr LONG caret = 12;
+    inside.left += caret;
     const auto background = int{GetRValue(is_dark ? RGB(0x20, 0x20, 0x20) : GetSysColor(COLOR_WINDOW))};
     const auto text = int{GetRValue(is_dark ? RGB(0xFF, 0xFF, 0xFF) : GetSysColor(COLOR_WINDOWTEXT))};
     const auto [darkest, lightest] = reds_in(window, inside);
@@ -2780,6 +2821,54 @@ TEST(main_window, copies_the_selected_text_of_the_filter_box_with_ctrl_c)
     EXPECT_EXIT(exit_after(copy_from_filter_box_on_own_window_station), testing::ExitedWithCode(EXIT_SUCCESS), "");
 }
 
+static void paste_and_undo(stepped_window& target, HWND window)
+{
+    auto* const table = child(window, WC_LISTVIEWW);
+    auto* const box = filter_box(window);
+    SetWindowTextW(box, L"b");
+    SendMessageW(window, WM_COMMAND, go_to_filter_box, 0);
+    EXPECT_EQ(press_ctrl_c_in(target, box), L"b");
+    SetWindowTextW(box, L"");
+    PostMessageW(box, WM_KEYDOWN, 'V', 0);
+    wait_until_shown(target);
+    wait_until_shown(target);
+    EXPECT_EQ(text_of(box), L"b");
+    EXPECT_EQ(pids(table), row_of({L"2"}));
+    PostMessageW(box, WM_KEYDOWN, 'Z', 0);
+    wait_until_shown(target);
+    wait_until_shown(target);
+    EXPECT_EQ(text_of(box), L"");
+    EXPECT_EQ(pids(table), row_of({L"1", L"2"}));
+}
+
+static void paste_and_undo_on_own_window_station()
+{
+    hold_key(VK_CONTROL);
+    run_on_own_window_station(two_processes(), paste_and_undo);
+}
+
+TEST(main_window, pastes_and_undoes_in_the_filter_box_with_ctrl_v_and_ctrl_z)
+{
+    EXPECT_EXIT(exit_after(paste_and_undo_on_own_window_station), testing::ExitedWithCode(EXIT_SUCCESS), "");
+}
+
+static void show_hint_with_focus(stepped_window& /*target*/, HWND window)
+{
+    SendMessageW(window, WM_COMMAND, go_to_filter_box, 0);
+    EXPECT_EQ(focus_of(window), filter_box(window));
+    expect_readable_filter_box(window, false);
+}
+
+static void show_hint_with_focus_on_own_desktop()
+{
+    run_sessions_on_own_desktop(1, show_hint_with_focus);
+}
+
+TEST(main_window, keeps_the_hint_while_the_filter_box_has_the_focus)
+{
+    EXPECT_EXIT(exit_after(show_hint_with_focus_on_own_desktop), testing::ExitedWithCode(EXIT_SUCCESS), "");
+}
+
 // Starts without selected text. Returns the control with the focus and the selected part of the filter.
 static auto press_and_get_selection(stepped_window& target, WPARAM key) -> std::pair<HWND, LRESULT>
 {
@@ -3134,13 +3223,11 @@ static void change_filter_and_listen(stepped_window& target, HWND window)
 static void change_filter_and_listen_on_own_desktop()
 {
     clear_key_state();
-    const auto desktop = use_own_desktop();
-    stepped_window target{
-        .engine = {.results = vector_of<collection_result>(
+    run_with_focus(vector_of<collection_result>(
                        {snapshot_of({process(1, "chrome.exe", 0), process(2, "cmd.exe", 0), process(3, "a", 0)}),
                         snapshot_of({process(1, "chrome.exe", 0), process(2, "cmd.exe", 0), process(3, "a", 0),
-                                     process(4, "ch", 0)})})}};
-    run_on_own_desktop(target, desktop, change_filter_and_listen);
+                                     process(4, "ch", 0)})}),
+                   change_filter_and_listen);
 }
 
 TEST(main_window, announces_the_number_of_matches_once_after_each_change_of_the_filter)

@@ -289,12 +289,12 @@ auto main_window::handle_message(UINT message, WPARAM wparam, LPARAM lparam) -> 
     case WM_ERASEBKGND:
         fill_background(window, std::bit_cast<HDC>(wparam), background_of(style));
         return TRUE;
-    case WM_CTLCOLORBTN:
-        // The background around the buttons.
-        return std::bit_cast<LRESULT>(brush_for(std::bit_cast<HDC>(wparam), background_of(style)));
     case WM_CTLCOLOREDIT:
         SetTextColor(std::bit_cast<HDC>(wparam), text_color_of(style));
         SetBkColor(std::bit_cast<HDC>(wparam), background_of(style));
+        [[fallthrough]];
+    case WM_CTLCOLORBTN:
+        // For a button, the background around it.
         return std::bit_cast<LRESULT>(brush_for(std::bit_cast<HDC>(wparam), background_of(style)));
     case WM_DRAWITEM:
         draw_message(*std::bit_cast<const DRAWITEMSTRUCT*>(lparam));
@@ -440,6 +440,12 @@ static auto create_button(HWND parent, WORD command) -> HWND
     return button;
 }
 
+static void set_accessible_name(IAccPropServices& names, HWND control, std::string_view name)
+{
+    THROW_IF_FAILED(names.SetHwndPropStr(control, static_cast<DWORD>(OBJID_CLIENT), CHILDID_SELF, PROPID_ACC_NAME,
+                                         to_utf16(name).c_str()));
+}
+
 void main_window::create_controls()
 {
     constexpr INITCOMMONCONTROLSEX classes{.dwSize = sizeof(classes), .dwICC = ICC_LISTVIEW_CLASSES | ICC_BAR_CLASSES};
@@ -451,8 +457,7 @@ void main_window::create_controls()
     // The theme of Windows draws the border only for this style.
     SetWindowLongPtrW(filter_box, GWL_EXSTYLE, WS_EX_CLIENTEDGE);
     SendMessageW(filter_box, EM_SETCUEBANNER, TRUE, std::bit_cast<LPARAM>(to_utf16(filter_box_hint).c_str()));
-    THROW_IF_FAILED(accessible_names->SetHwndPropStr(filter_box, static_cast<DWORD>(OBJID_CLIENT), CHILDID_SELF,
-                                                     PROPID_ACC_NAME, to_utf16(filter_box_text).c_str()));
+    set_accessible_name(*accessible_names, filter_box, filter_box_text);
     table = std::make_unique<process_table>(window, view, style);
     status_line = create_control(window, STATUSCLASSNAMEW, SBARS_SIZEGRIP);
     message_bar = create_control(window, WC_STATICW, SS_OWNERDRAW | SS_NOPREFIX);
@@ -473,12 +478,18 @@ void main_window::open_at_default_size()
     THROW_IF_WIN32_BOOL_FALSE(GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &monitor));
     const auto& screen = monitor.rcWork;
     // Windows has chosen a position for another size.
-    auto area = area_of(window);
-    area.left = std::clamp(area.left, screen.left, std::max(screen.left, screen.right - initial.window_width));
-    area.top = std::clamp(area.top, screen.top, std::max(screen.top, screen.bottom - initial.window_height));
-    area.right = std::min(area.left + initial.window_width, screen.right);
-    area.bottom = std::min(area.top + initial.window_height, screen.bottom);
-    apply_style(area);
+    const auto chosen = area_of(window);
+    apply_style({.left = screen.left,
+                 .top = screen.top,
+                 .right = std::min(screen.left + initial.window_width, screen.right),
+                 .bottom = std::min(screen.top + initial.window_height, screen.bottom)});
+    // With large text, the window is now larger than its default size.
+    const auto area = area_of(window);
+    const auto left =
+        std::clamp(chosen.left, screen.left, std::max(screen.left, screen.right - area.right + area.left));
+    const auto top = std::clamp(chosen.top, screen.top, std::max(screen.top, screen.bottom - area.bottom + area.top));
+    THROW_IF_WIN32_BOOL_FALSE(
+        SetWindowPos(window, nullptr, left, top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE));
     apply_colors();
 }
 
@@ -749,8 +760,7 @@ void main_window::show_interval() const
         return;
     }
     // Before the text, whose change makes screen readers ask for the name.
-    THROW_IF_FAILED(accessible_names->SetHwndPropStr(interval_button, static_cast<DWORD>(OBJID_CLIENT), CHILDID_SELF,
-                                                     PROPID_ACC_NAME, to_utf16(name).c_str()));
+    set_accessible_name(*accessible_names, interval_button, name);
     SetWindowTextW(interval_button, text.c_str());
 }
 
