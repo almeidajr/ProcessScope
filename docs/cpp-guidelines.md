@@ -37,6 +37,7 @@ CI blocks a PR on any new SonarQube issue, and SonarQube's C++ rules do not run 
 - **S7172:** Test presence with `has_value()` when an `std::optional` or `std::expected` holds a value that itself converts to `bool`, such as an integer.
 - **S3608:** Name each captured variable in a lambda capture list.
 - **S1188:** Give a lambda at most 20 lines, in tests too. Move the rest to a named function.
+- **S1820:** Give a class or struct at most 20 fields. Group fields that belong together in a struct of their own.
 - **S6004:** Declare a variable in the `if` or `switch` initializer when only that statement uses it.
 - **S936:** Take a function's address with `&`, such as `&CreateToolhelp32Snapshot`.
 - **S2738, S1181:** Catch the specific type you can handle, such as `std::system_error`. Keep `catch (...)` and `catch (const std::exception&)` for `main` and `noexcept` boundaries.

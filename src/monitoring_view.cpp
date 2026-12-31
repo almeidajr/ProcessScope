@@ -439,11 +439,9 @@ void monitoring_view::sort_by(table_column column, std::chrono::steady_clock::ti
     }
 }
 
-auto monitoring_view::hold_rows(std::chrono::steady_clock::time_point now) -> bool
+void monitoring_view::hold_rows(std::chrono::steady_clock::time_point now)
 {
-    const bool was_held = last_input.has_value();
     last_input = now;
-    return !was_held && state == monitoring_state::running;
 }
 
 void monitoring_view::set_menu_open(bool is_open, std::chrono::steady_clock::time_point now)
