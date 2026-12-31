@@ -2,13 +2,13 @@
 #include "monitoring.h"
 #include "monitoring_view.h"
 #include "monitoring_worker.h"
+#include "process_table.h"
 #include "system_theme.h"
 #include "window_style.h"
 #include <Windows.h>
 // WIL offers its COM types only after this header.
 #include <objbase.h>
 
-#include <array>
 #include <chrono>
 #include <exception>
 #include <functional>
@@ -16,7 +16,6 @@
 #include <oleacc.h>
 #include <optional>
 #include <string>
-#include <vector>
 #include <wil/com.h>
 #include <wil/resource.h>
 
@@ -35,20 +34,6 @@ struct window_fonts
     wil::unique_hfont text;
     wil::unique_hfont numbers;
     wil::unique_hfont icons;
-};
-
-struct shown_row
-{
-    std::array<std::string, table_headings.size()> cells;
-    process_mark mark = process_mark::none;
-};
-
-// What the table itself does not store.
-struct table_memory
-{
-    std::vector<shown_row> rows;
-    // In the table or its header.
-    std::optional<LPARAM> last_pointer;
 };
 
 class main_window
@@ -75,9 +60,7 @@ class main_window
     static auto CALLBACK procedure(HWND window, UINT message, WPARAM wparam, LPARAM lparam) noexcept -> LRESULT;
     auto try_handle(UINT message, WPARAM wparam, LPARAM lparam) noexcept -> std::optional<LRESULT>;
     auto handle_message(UINT message, WPARAM wparam, LPARAM lparam) -> std::optional<LRESULT>;
-    auto handle_notification(LPARAM lparam) -> std::optional<LRESULT>;
     auto handle_command(WORD command) -> std::optional<LRESULT>;
-    void handle_table_input(UINT message, LPARAM lparam);
 
     // Takes the LPARAM of WM_CONTEXTMENU.
     void open_table_menu(LPARAM lparam);
@@ -97,8 +80,6 @@ class main_window
     // Belongs after every change to the view. Changes only what differs from what is shown, because each change can
     // raise an event for screen readers.
     void refresh();
-    void show_rows();
-    void show_sorting() const;
     void show_message() const;
     void show_interval() const;
 
@@ -114,10 +95,8 @@ class main_window
     // Gives the interval button a name without the arrow, and makes the message bar a live region.
     wil::com_ptr<IAccPropServices> accessible_names =
         wil::CoCreateInstance<CAccPropServices, IAccPropServices>(CLSCTX_INPROC_SERVER);
-    // Hidden. Its text is the accessible name of the table.
-    HWND table_label = nullptr;
-    HWND table = nullptr;
-    table_memory memory;
+    // Exists from WM_CREATE on. A menu can return to it after the window has closed.
+    std::unique_ptr<process_table> table;
     HWND status_line = nullptr;
     HWND message_bar = nullptr;
     style_settings settings;

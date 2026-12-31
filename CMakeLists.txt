@@ -22,6 +22,8 @@ add_library(snapshot STATIC
     src/diagnostics.cpp
     src/window_style.cpp
     src/system_theme.cpp
+    src/window_helpers.cpp
+    src/process_table.cpp
     src/main_window.cpp
 )
 # The clang-tidy from Visual Studio lacks a header that the intrinsics behind C++/WinRT need.
