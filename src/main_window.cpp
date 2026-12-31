@@ -254,9 +254,13 @@ auto main_window::handle_message(UINT message, WPARAM wparam, LPARAM lparam) -> 
         apply_colors();
         return 0;
     case WM_SYSCOLORCHANGE:
-        for (auto* const control : {table->handle(), status_line})
+        // Can arrive before WM_CREATE has created the controls.
+        if (table)
         {
-            SendMessageW(control, message, wparam, lparam);
+            for (auto* const control : {table->handle(), status_line})
+            {
+                SendMessageW(control, message, wparam, lparam);
+            }
         }
         return std::nullopt;
     case WM_ACTIVATE:

@@ -1370,6 +1370,19 @@ TEST(main_window, returns_to_the_colors_of_windows_after_a_contrast_theme)
     run_with(target.window, [&target](HWND window) { leave_contrast_theme(target, window); });
 }
 
+TEST(main_window, opens_although_the_system_colors_change_before_its_controls_exist)
+{
+    main_window window{quiet_api(), [&window](UINT message, WPARAM, LPARAM) -> std::optional<LRESULT> {
+                           // The handler gets it before the window creates its controls.
+                           if (message == WM_CREATE)
+                           {
+                               SendMessageW(window.handle(), WM_SYSCOLORCHANGE, 0, 0);
+                           }
+                           return std::nullopt;
+                       }};
+    run_with(window, [](HWND handle) { EXPECT_NE(child(handle, WC_LISTVIEWW), nullptr); });
+}
+
 TEST(main_window, opens_with_the_colors_of_windows)
 {
     main_window window{quiet_api(), {}};
