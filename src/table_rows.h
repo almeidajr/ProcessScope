@@ -95,7 +95,7 @@ class table_rows
     auto filter_by(std::string_view text, std::chrono::steady_clock::time_point now) -> bool;
 
     // The selection and focus stay with their processes when rows move.
-    void set_position(table_position position);
+    void set_position(const table_position& position);
 
     [[nodiscard]] auto sorting() const -> const table_sorting&;
     // For screen readers.

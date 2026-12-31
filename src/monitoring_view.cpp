@@ -257,7 +257,7 @@ auto monitoring_view::table_name() const -> std::string
     return table.name();
 }
 
-void monitoring_view::set_position(table_position position)
+void monitoring_view::set_position(const table_position& position)
 {
     table.set_position(position);
 }

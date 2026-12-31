@@ -330,7 +330,7 @@ auto table_rows::name() const -> std::string
                        current_sorting.is_descending ? "descending" : "ascending");
 }
 
-void table_rows::set_position(table_position position)
+void table_rows::set_position(const table_position& position)
 {
     for (std::size_t index = 0; index < matching.size(); ++index)
     {
