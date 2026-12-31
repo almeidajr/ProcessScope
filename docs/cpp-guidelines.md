@@ -44,7 +44,8 @@ CI blocks a PR on any new SonarQube issue, and SonarQube's C++ rules do not run 
 - **S1669:** Choose names other than context-sensitive keywords such as `module`, `import`, `final` and `override`.
 - **S5213:** Take a callable that is only used during the call as a template parameter. Keep `std::function` for callables that are stored.
 - **S1238:** Pass large structs, such as a table of API functions, by reference to `const`.
-- **S5827:** Use `auto` when the initializer already names the type.
+- **S5827:** Use `auto` when the initializer already names the type, also through a macro such as `RGB`.
+- **S1448:** Give a class at most 35 methods. Make a helper that needs no private state a `static` function in the source file.
 
 When SonarQube reports issues on a PR, list them before pushing the fix:
 

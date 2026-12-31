@@ -266,6 +266,14 @@ static void restore_focus(HWND window, HWND first)
     SetFocus(last != nullptr ? last : first);
 }
 
+static auto settings_from(const windows_appearance& appearance, unsigned display_dpi) -> style_settings
+{
+    return {.display_dpi = display_dpi,
+            .text_percent = appearance.text_percent,
+            .mode = appearance.mode,
+            .has_dark_theme = appearance.has_dark_theme};
+}
+
 auto main_window::handle_message(UINT message, WPARAM wparam, LPARAM lparam) -> std::optional<LRESULT>
 {
     if (message == WM_DESTROY)
@@ -320,7 +328,15 @@ auto main_window::handle_message(UINT message, WPARAM wparam, LPARAM lparam) -> 
         apply_style(*std::bit_cast<const RECT*>(lparam));
         return 0;
     case settings_changed:
-        follow_settings();
+        if (const auto previous =
+                std::exchange(settings, settings_from(reader.read_appearance(), settings.display_dpi));
+            settings.text_percent != previous.text_percent)
+        {
+            apply_style(area_of(window));
+        }
+        style.colors = choose_style(settings).colors;
+        // Even in the same mode, because one contrast theme can replace another.
+        apply_colors();
         return 0;
     case WM_SYSCOLORCHANGE:
         for (auto* const control : {table, table_header(table), status_line})
@@ -379,7 +395,7 @@ auto main_window::handle_command(WORD command) -> std::optional<LRESULT>
 {
     if (command >= first_sort_command && command < first_sort_command + table_headings.size())
     {
-        view.sort_by(static_cast<table_column>(command - first_sort_command), std::chrono::steady_clock::now());
+        view.sort_by(static_cast<table_column>(command - first_sort_command), api.clock.now());
         show_rows();
         show_sorting();
         show_status();
@@ -388,7 +404,7 @@ auto main_window::handle_command(WORD command) -> std::optional<LRESULT>
     switch (command)
     {
     case update_row_order:
-        view.move_rows(std::chrono::steady_clock::now());
+        view.move_rows(api.clock.now());
         show_rows();
         show_status();
         return 0;
@@ -396,7 +412,7 @@ auto main_window::handle_command(WORD command) -> std::optional<LRESULT>
         copy_row();
         return 0;
     case pause_or_resume_command:
-        change_session(view.pause_or_resume(std::chrono::steady_clock::now()));
+        change_session(view.pause_or_resume(api.clock.now()));
         show_message(false);
         show_state();
         show_status();
@@ -473,12 +489,12 @@ void main_window::open_table_menu(LPARAM lparam)
     // Any other click has already selected its row, or cleared the selection.
     const bool is_for_header = lparam != from_keyboard && PtInRect(&header, place) != FALSE;
     const auto menu = create_table_menu(view.sorting().column, !is_for_header && view.copied_text().has_value());
-    view.set_menu_open(true, std::chrono::steady_clock::now());
+    view.set_menu_open(true, api.clock.now());
     show_status();
     // Returns after the menu has closed, and possibly also the window.
     const auto command =
         TrackPopupMenuEx(menu.get(), TPM_RETURNCMD | TPM_RIGHTBUTTON, place.x, place.y, window, nullptr);
-    view.set_menu_open(false, std::chrono::steady_clock::now());
+    view.set_menu_open(false, api.clock.now());
     show_status();
     handle_command(static_cast<WORD>(command));
 }
@@ -657,7 +673,7 @@ void main_window::handle_table_input(UINT message, LPARAM lparam)
     {
         return;
     }
-    if (view.hold_rows(std::chrono::steady_clock::now()))
+    if (view.hold_rows(api.clock.now()))
     {
         show_status();
     }
@@ -783,8 +799,7 @@ void main_window::create_controls()
 
 void main_window::open_at_default_size()
 {
-    settings.display_dpi = GetDpiForWindow(window);
-    read_settings();
+    settings = settings_from(reader.read_appearance(), GetDpiForWindow(window));
     const auto initial = choose_style(settings);
     MONITORINFO monitor{};
     monitor.cbSize = sizeof(monitor);
@@ -797,27 +812,6 @@ void main_window::open_at_default_size()
     area.right = std::min(area.left + initial.window_width, screen.right);
     area.bottom = std::min(area.top + initial.window_height, screen.bottom);
     apply_style(area);
-    apply_colors();
-}
-
-void main_window::read_settings()
-{
-    const auto appearance = reader.read_appearance();
-    settings.text_percent = appearance.text_percent;
-    settings.mode = appearance.mode;
-    settings.has_dark_theme = appearance.has_dark_theme;
-}
-
-void main_window::follow_settings()
-{
-    const auto previous_text_percent = settings.text_percent;
-    read_settings();
-    if (settings.text_percent != previous_text_percent)
-    {
-        apply_style(area_of(window));
-    }
-    style.colors = choose_style(settings).colors;
-    // Even in the same mode, because one contrast theme can replace another.
     apply_colors();
 }
 
@@ -1065,7 +1059,7 @@ void main_window::show_update()
         is_new_message = view.observe(
             std::move(*update.observation),
             {.has_problem = update.has_problem, .is_screen_reader_flag_set = reader.is_screen_reader_flag_set()},
-            std::chrono::steady_clock::now());
+            api.clock.now());
         show_rows();
     }
     if (update.failure)

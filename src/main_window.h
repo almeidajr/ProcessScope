@@ -71,8 +71,6 @@ class main_window
     void open_at_default_size();
     void apply_style(const RECT& area);
     void apply_colors() const;
-    void read_settings();
-    void follow_settings();
     void limit_size(MINMAXINFO& limits) const;
     void lay_out() const;
     void draw_message(const DRAWITEMSTRUCT& drawing) const;

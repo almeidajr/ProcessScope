@@ -998,30 +998,24 @@ static void wait_until_row_leaves(stepped_window& target, HWND window)
     ASSERT_TRUE(is_signalled(target.engine.idle));
     wait_until_shown(target);
     select(table, 2);
-    constexpr DWORD poll_milliseconds = 25;
-    for ([[maybe_unused]] const auto next : std::views::iota(std::size_t{1}, target.engine.results.size()))
+    // The process ends at the first step, and its row stays for three seconds.
+    for (const std::size_t rows : {3U, 3U, 3U, 2U})
     {
-        if (cells(table).size() == 2)
-        {
-            break;
-        }
         step(target.engine);
         PostMessageW(table, WM_KEYDOWN, VK_F5, 0);
         wait_until_shown(target);
-        Sleep(poll_milliseconds);
+        EXPECT_EQ(cells(table).size(), rows);
     }
-    EXPECT_EQ(cells(table).size(), 2U);
     // The arrow keys continue from the last row.
     EXPECT_EQ(position(table), (std::pair{-1, 1}));
 }
 
 TEST(main_window, clears_the_selection_when_an_ended_row_leaves)
 {
-    // The row stays for three seconds.
-    constexpr std::size_t enough = 400;
+    constexpr std::size_t observations = 5;
     clear_key_state();
     std::vector<collection_result> results;
-    results.assign(enough, snapshot_of({process(1, "a", 0), process(2, "b", 0)}));
+    results.assign(observations, snapshot_of({process(1, "a", 0), process(2, "b", 0)}));
     results.front() = snapshot_of({process(1, "a", 0), process(2, "b", 0), process(3, "c", 0)});
     stepped_window target{.engine = {.results = std::move(results)}};
     run_with(target.window, [&target](HWND window) { wait_until_row_leaves(target, window); });
@@ -1285,7 +1279,7 @@ TEST(main_window, applies_the_colors_again_when_another_contrast_theme_replaces_
         auto* const table = child(window, WC_LISTVIEWW);
         const auto font = SendMessageW(table, WM_GETFONT, 0, 0);
         set_mode(target, color_mode::contrast);
-        constexpr COLORREF previous = RGB(0x12, 0x34, 0x56);
+        constexpr auto previous = RGB(0x12, 0x34, 0x56);
         for (const UINT message : {LVM_SETBKCOLOR, LVM_SETTEXTBKCOLOR, LVM_SETTEXTCOLOR})
         {
             SendMessageW(table, message, 0, LPARAM{previous});
@@ -1604,6 +1598,15 @@ static void show_next(stepped_window& target)
     wait_until_shown(target);
 }
 
+// At the default interval.
+static void show_seconds(stepped_window& target, int count)
+{
+    for ([[maybe_unused]] const int second : std::views::iota(0, count))
+    {
+        show_next(target);
+    }
+}
+
 static void sort_and_select_first(stepped_window& target, HWND table)
 {
     ASSERT_TRUE(is_signalled(target.engine.idle));
@@ -1620,10 +1623,9 @@ static void update_under_screen_reader(stepped_window& target, HWND window)
     target.is_screen_reader_flag_set = true;
     sort_and_select_first(target, table);
     const int before = target.focus_events;
-    // Without a screen reader, the rows would move at the first update after this time.
-    constexpr auto move_interval = 5s;
-    std::this_thread::sleep_for(move_interval);
-    show_next(target);
+    // Without a screen reader, the rows would move at the last of these updates, five seconds after the first move.
+    constexpr int move_interval = 5;
+    show_seconds(target, move_interval);
     EXPECT_EQ((std::pair{cell(table, {1, 2}), cell(table, {2, 0})}), (std::pair{L"50.0%", L"c (ended)"}));
     EXPECT_EQ(shown_and_waiting(window), (std::pair{vector_of<std::wstring>({L"2", L"1", L"3"}), true}));
     // Now only the process list reveals a screen reader.
@@ -1644,19 +1646,61 @@ static void update_under_screen_reader_with_focus()
     // In 100 ns ticks: half of one processor for a second.
     constexpr std::int64_t half = 5'000'000;
     constexpr std::uint32_t narrator = 5;
-    run_with_focus(vector_of<collection_result>(
-                       {snapshot_of({process(1, "a", 0), process(2, "b", 0), process(3, "c", 0)}),
-                        snapshot_of({process(1, "a", 0), process(2, "b", half), process(3, "c", 0)}),
-                        snapshot_of({process(1, "a", half), process(2, "b", half), process(4, "d", 0)}),
-                        snapshot_of({process(1, "a", 2 * half), process(2, "b", half), process(4, "d", 0),
-                                     process(narrator, "Narrator.exe", 0)}),
-                        snapshot_of({process(1, "a", 3 * half), process(2, "b", half), process(4, "d", 0)})}),
-                   update_under_screen_reader);
+    const collection_result unchanged = snapshot_of({process(1, "a", 0), process(2, "b", half), process(3, "c", 0)});
+    run_with_focus(
+        vector_of<collection_result>(
+            {snapshot_of({process(1, "a", 0), process(2, "b", 0), process(3, "c", 0)}), unchanged, unchanged, unchanged,
+             unchanged, unchanged, snapshot_of({process(1, "a", half), process(2, "b", half), process(4, "d", 0)}),
+             snapshot_of({process(1, "a", 2 * half), process(2, "b", half), process(4, "d", 0),
+                          process(narrator, "Narrator.exe", 0)}),
+             snapshot_of({process(1, "a", 3 * half), process(2, "b", half), process(4, "d", 0)})}),
+        update_under_screen_reader);
 }
 
 TEST(main_window, raises_no_focus_or_selection_event_by_itself_while_a_screen_reader_runs)
 {
     EXPECT_EXIT(exit_after(update_under_screen_reader_with_focus), testing::ExitedWithCode(EXIT_SUCCESS), "");
+}
+
+static void hold_and_wait(stepped_window& target, HWND window)
+{
+    auto* const table = child(window, WC_LISTVIEWW);
+    // The rows move at the first of these, and would move again five seconds later.
+    show_seconds(target, 4);
+    SendMessageW(table, WM_KEYDOWN, VK_DOWN, 0);
+    show_seconds(target, 2);
+    EXPECT_TRUE(is_order_held(window));
+    EXPECT_EQ(shown_and_waiting(window), (std::pair{row_of({L"1", L"2"}), true}));
+    // Three seconds after the key.
+    show_seconds(target, 1);
+    EXPECT_FALSE(is_order_held(window));
+    EXPECT_EQ(shown_and_waiting(window), (std::pair{row_of({L"2", L"1", L"3"}), false}));
+    show_seconds(target, 2);
+    EXPECT_EQ(cell(table, {2, 0}), L"c (new)");
+    show_seconds(target, 1);
+    EXPECT_EQ(cell(table, {2, 0}), L"c");
+}
+
+TEST(main_window, releases_held_rows_and_removes_marks_three_seconds_later)
+{
+    // In 100 ns ticks: a quarter of one processor for a second.
+    constexpr std::int64_t quarter = 2'500'000;
+    clear_key_state();
+    std::vector<collection_result> results;
+    // Then the second process starts to work, and the third one joins, while the rows are held.
+    constexpr std::size_t idle_seconds = 5;
+    results.assign(idle_seconds, snapshot_of({process(1, "a", 0), process(2, "b", 0)}));
+    constexpr int busy_seconds = 6;
+    for (const int second : std::views::iota(1, busy_seconds + 1))
+    {
+        results.emplace_back(snapshot_of({process(1, "a", 0), process(2, "b", second * quarter), process(3, "c", 0)}));
+    }
+    stepped_window target{.engine = {.results = std::move(results)}};
+    run_with(target.window, [&target](HWND window) {
+        ASSERT_TRUE(is_signalled(target.engine.idle));
+        wait_until_shown(target);
+        hold_and_wait(target, window);
+    });
 }
 
 static auto focus_of(HWND window) -> HWND
@@ -1749,14 +1793,14 @@ static void expect_first_observation(stepped_window& target)
 
 static void expect_interval(stepped_window& target, std::chrono::milliseconds interval)
 {
-    const auto before = target.engine.now;
+    const auto before = target.api.clock.now();
     // The engine waits at most a second at a time.
     const auto waits = std::chrono::ceil<std::chrono::seconds>(interval).count();
     for ([[maybe_unused]] const auto wait : std::views::iota(0, waits))
     {
         step(target.engine);
     }
-    EXPECT_EQ(target.engine.now - before, interval);
+    EXPECT_EQ(target.api.clock.now() - before, interval);
     wait_until_shown(target);
     EXPECT_EQ(cell(child(target.window.handle(), WC_LISTVIEWW), {0, 2}), L"0.0%");
 }
@@ -2687,7 +2731,7 @@ TEST(main_window, closes_with_a_wake_up_and_changed_settings_still_queued)
 TEST(main_window, closes_while_observations_keep_arriving)
 {
     std::counting_semaphore<> captured{0};
-    std::chrono::steady_clock::time_point now;
+    std::atomic<std::chrono::steady_clock::time_point> now;
     const auto capture = [&captured] {
         captured.release(1);
         return snapshot_of({process(1, "a", 0)});
@@ -2695,7 +2739,8 @@ TEST(main_window, closes_while_observations_keep_arriving)
     const auto wait = [&now](const std::stop_token& /*stop*/, std::chrono::steady_clock::time_point time) {
         now = time;
     };
-    main_window window{{.capture = capture, .clock = {.now = [&now] { return now; }, .wait = wait}}, {}};
+    const auto read = [&now] -> std::chrono::steady_clock::time_point { return now; };
+    main_window window{{.capture = capture, .clock = {.now = read, .wait = wait}}, {}};
     run_with(window, [&captured](HWND /*handle*/) {
         constexpr int enough = 1'000;
         for ([[maybe_unused]] const int count : std::views::iota(0, enough))
