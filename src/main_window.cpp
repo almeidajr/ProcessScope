@@ -103,8 +103,10 @@ void main_window::run(int show_command)
     MSG message{};
     while (GetMessageW(&message, nullptr, 0, 0) > 0)
     {
+        // Ctrl+C belongs to the text of the filter box while it has the focus.
+        const bool is_copy_in_box = message.hwnd == filter_box && message.wParam == 'C';
         // IsDialogMessageW handles Tab, Enter and the underlined characters of the buttons.
-        if (TranslateAcceleratorW(window, shortcuts.get(), &message) == 0 &&
+        if ((is_copy_in_box || TranslateAcceleratorW(window, shortcuts.get(), &message) == 0) &&
             IsDialogMessageW(window, &message) == FALSE)
         {
             TranslateMessage(&message);
@@ -194,8 +196,11 @@ auto main_window::handle_message(UINT message, WPARAM wparam, LPARAM lparam) -> 
         theme = nullptr;
         // Waits for a running capture.
         worker = nullptr;
-        accessible_names->ClearHwndProps(interval_button, static_cast<DWORD>(OBJID_CLIENT), CHILDID_SELF,
-                                         &PROPID_ACC_NAME, 1);
+        for (auto* const control : {interval_button, filter_box})
+        {
+            accessible_names->ClearHwndProps(control, static_cast<DWORD>(OBJID_CLIENT), CHILDID_SELF, &PROPID_ACC_NAME,
+                                             1);
+        }
         accessible_names->ClearHwndProps(message_bar, static_cast<DWORD>(OBJID_CLIENT), CHILDID_SELF,
                                          &LiveSetting_Property_GUID, 1);
         PostQuitMessage(EXIT_SUCCESS);
@@ -280,6 +285,13 @@ auto main_window::handle_message(UINT message, WPARAM wparam, LPARAM lparam) -> 
         // The table can already notify the window while it is being created.
         return table ? table->answer(lparam) : std::nullopt;
     case WM_COMMAND:
+        // Enter in the box arrives with the same number, but without this notification.
+        if (wparam == MAKEWPARAM(filter_box_number, EN_CHANGE))
+        {
+            view.filter_by(to_utf8(text_of(filter_box)), api.clock.now());
+            refresh();
+            return 0;
+        }
         return handle_command(LOWORD(wparam));
     case WM_CONTEXTMENU:
         // The table also asks for its header.
@@ -395,6 +407,14 @@ void main_window::create_controls()
     THROW_IF_WIN32_BOOL_FALSE(InitCommonControlsEx(&classes));
     pause_button = create_button(window, pause_or_resume_command);
     interval_button = create_button(window, choose_interval_command);
+    filter_box = create_control(window, WC_EDITW, WS_GROUP | WS_TABSTOP | ES_AUTOHSCROLL);
+    SetWindowLongPtrW(filter_box, GWLP_ID, filter_box_number);
+    // The theme of Windows draws the border only for this style.
+    SetWindowLongPtrW(filter_box, GWL_EXSTYLE, WS_EX_CLIENTEDGE);
+    const auto hint = to_utf16(filter_box_text);
+    SendMessageW(filter_box, EM_SETCUEBANNER, TRUE, std::bit_cast<LPARAM>(hint.c_str()));
+    THROW_IF_FAILED(accessible_names->SetHwndPropStr(filter_box, static_cast<DWORD>(OBJID_CLIENT), CHILDID_SELF,
+                                                     PROPID_ACC_NAME, hint.c_str()));
     table = std::make_unique<process_table>(window, view, style);
     status_line = create_control(window, STATUSCLASSNAMEW, SBARS_SIZEGRIP);
     message_bar = create_control(window, WC_STATICW, SS_OWNERDRAW | SS_NOPREFIX);
@@ -440,7 +460,7 @@ void main_window::apply_style(const RECT& area)
     fonts.icons = create_font(style.icons);
     auto text = create_font(style.text);
     auto numbers = create_font(style.numbers);
-    for (auto* const control : {pause_button, interval_button, status_line})
+    for (auto* const control : {pause_button, interval_button, filter_box, status_line})
     {
         SendMessageW(control, WM_SETFONT, std::bit_cast<WPARAM>(text.get()), TRUE);
     }
@@ -563,7 +583,8 @@ void main_window::lay_out() const
     const auto layout = arrange_controls(style, {.width = client.right, .height = client.bottom}, heights);
     for (const auto& [control, area] :
          {std::pair{table->handle(), layout.table}, std::pair{message_bar, layout.message_bar},
-          std::pair{pause_button, layout.pause_button}, std::pair{interval_button, layout.interval_button}})
+          std::pair{pause_button, layout.pause_button}, std::pair{interval_button, layout.interval_button},
+          std::pair{filter_box, layout.filter_box}})
     {
         THROW_IF_WIN32_BOOL_FALSE(SetWindowPos(control, nullptr, area.left, area.top, area.width, area.height,
                                                SWP_NOZORDER | SWP_NOACTIVATE));

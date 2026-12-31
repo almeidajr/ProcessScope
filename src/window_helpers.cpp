@@ -31,6 +31,21 @@ auto to_utf16(std::string_view text) -> std::wstring
     return result;
 }
 
+auto to_utf8(std::wstring_view text) -> std::string
+{
+    if (text.empty())
+    {
+        return {};
+    }
+    constexpr std::size_t max_bytes_per_unit = 3;
+    std::string result(text.size() * max_bytes_per_unit, '\0');
+    const int size = WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), result.data(),
+                                         static_cast<int>(result.size()), nullptr, nullptr);
+    THROW_LAST_ERROR_IF(size == 0);
+    result.resize(static_cast<std::size_t>(size), '\0');
+    return result;
+}
+
 auto to_colorref(std::uint32_t color) -> COLORREF
 {
     constexpr unsigned unused_bits = 8;

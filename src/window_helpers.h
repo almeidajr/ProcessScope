@@ -8,6 +8,7 @@
 
 // Invalid text becomes replacement characters.
 auto to_utf16(std::string_view text) -> std::wstring;
+auto to_utf8(std::wstring_view text) -> std::string;
 
 // Takes 0xRRGGBB.
 auto to_colorref(std::uint32_t color) -> COLORREF;

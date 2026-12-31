@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <map>
 #include <optional>
+#include <ranges>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -38,6 +39,7 @@ inline constexpr std::array table_headings{
 inline constexpr std::string_view copy_command_text = "Copy\tCtrl+C";
 inline constexpr std::string_view sort_command_text = "Sort by";
 inline constexpr std::string_view update_order_command_text = "Update row order\tF5";
+inline constexpr std::string_view filter_box_text = "Filter by name or PID";
 
 struct table_sorting
 {
@@ -109,7 +111,7 @@ struct table_row
     bool is_focused = false;
 };
 
-// Row indexes.
+// Indexes of the rows that match the filter.
 struct table_position
 {
     std::optional<std::size_t> selected;
@@ -145,6 +147,9 @@ class monitoring_view
     void sort_by(table_column column, std::chrono::steady_clock::time_point now);
     // Also adds the waiting processes. Works even while the rows are held.
     void move_rows(std::chrono::steady_clock::time_point now);
+    // Shows only the processes whose name contains the text or whose PID starts with it. Another filter also moves the
+    // rows.
+    void filter_by(std::string_view text, std::chrono::steady_clock::time_point now);
     // For mouse or keyboard input in the table.
     void hold_rows(std::chrono::steady_clock::time_point now);
     // An open menu also holds the rows.
@@ -155,7 +160,13 @@ class monitoring_view
     [[nodiscard]] auto sorting() const -> const table_sorting&;
     // For screen readers.
     [[nodiscard]] auto table_name() const -> std::string;
-    [[nodiscard]] auto rows() const -> const std::vector<table_row>&;
+    // Only those that match the filter.
+    [[nodiscard]] auto rows() const
+    {
+        return matching |
+               std::views::transform([this](std::size_t index) -> const table_row& { return shown.at(index); });
+    }
+    [[nodiscard]] auto row_at(std::size_t index) const -> const table_row&;
     [[nodiscard]] auto position() const -> table_position;
     // The first row, from the given one and around the end, whose original name starts with the text.
     [[nodiscard]] auto find_name(std::string_view text, std::size_t first) const -> std::optional<std::size_t>;
@@ -201,11 +212,22 @@ class monitoring_view
     void update_row(table_row& row, bool can_mark_unknown);
     void add_waiting(process_mark mark, std::chrono::steady_clock::time_point now);
     void sort_rows();
+    [[nodiscard]] auto is_match(const observed_process& process) const -> bool;
+    // Belongs after every change to the rows or their order.
+    void find_matches();
+    [[nodiscard]] auto matching_waiting_count() const -> std::ptrdiff_t;
+    // Takes the number of all processes in the last snapshot.
+    [[nodiscard]] auto process_count_text(std::size_t all) const -> std::string;
 
     const std::chrono::time_zone* zone;
     monitoring_state state = monitoring_state::running;
     std::size_t interval_index = 1;
+    // Without spaces at its ends.
+    std::string filter;
+    // Also has the rows that do not match, so that they are up to date when the filter changes.
     std::vector<table_row> shown;
+    // Indexes of the shown rows.
+    std::vector<std::size_t> matching;
     // Processes by PID that join the table when the rows next move.
     std::multimap<std::uint32_t, observed_process> waiting;
     std::chrono::steady_clock::time_point last_move;

@@ -22,8 +22,9 @@ ProcessScope opens one window with a live table of every process that Windows li
 
 - **Pause** and **Resume** stop and start monitoring. **Interval** sets the time between captures to 0.5, 1, 2 or 5 seconds.
 - Choose a column heading to sort by it, and again to reverse the order.
-- The context menu of a row copies it, sorts the table and updates the row order. Ctrl+C copies the selected row and F5 updates the order.
-- Values change with every capture, but rows move at most every 5 seconds. They stay in place while you use the table and for 3 seconds afterwards. While a screen reader runs, they move only when you sort or update the order.
+- Type in the box beside **Interval** to show only the processes whose name contains the text or whose PID starts with it. Upper and lower case of A to Z count as equal, and spaces around the text do not count. The status line then says how many processes match, such as `Processes: 12 of 312`. The filter is empty at every start.
+- The context menu of a row copies it, sorts the table and updates the row order. Ctrl+C copies the selected row and F5 updates the order. In the filter box, Ctrl+C copies the selected text instead.
+- Values change with every capture, but rows move at most every 5 seconds. They stay in place while you use the table and for 3 seconds afterwards. While a screen reader runs, they move only when you sort, change the filter or update the order. These commands move the rows at once.
 
 A process is marked for about 3 seconds after a change:
 

@@ -68,6 +68,10 @@ static constexpr window_style base{
     // Fits the longest text of each button.
     .pause_button_width = 96,
     .interval_button_width = 180,
+    // Fits its hint, also with a shortcut.
+    .filter_box_width = 200,
+    // One line of text. The border comes on top.
+    .filter_box_height = 19,
     .message_margin = 16,
     .message_gap = 12,
     .message_padding = 12,
@@ -95,6 +99,10 @@ auto choose_style(const style_settings& settings) -> window_style
     style.button_margin = scaled_text(base.button_margin);
     style.pause_button_width = scaled_text(base.pause_button_width);
     style.interval_button_width = scaled_text(base.interval_button_width);
+    style.filter_box_width = scaled_text(base.filter_box_width);
+    // Twice 2 pixels of border and 1 of space, at every scale. The box does not center its text by itself.
+    constexpr int filter_box_border = 6;
+    style.filter_box_height = scaled_text(base.filter_box_height) + filter_box_border;
     style.status_line_height = scaled_text(base.status_line_height);
     for (auto& width : style.column_widths)
     {
@@ -119,6 +127,11 @@ static auto interval_button_left(const window_style& style) -> int
     return style.pause_button_width + (3 * style.button_margin);
 }
 
+static auto filter_box_left(const window_style& style) -> int
+{
+    return interval_button_left(style) + style.interval_button_width + (2 * style.button_margin);
+}
+
 static auto message_bar_height(const window_style& style, std::optional<int> text) -> int
 {
     return text.has_value() ? (2 * style.message_padding) + std::max(style.icons.size, *text) : 0;
@@ -140,13 +153,17 @@ auto arrange_controls(const window_style& style, area_size client, const measure
                                 .top = margin,
                                 .width = style.interval_button_width,
                                 .height = style.button_height},
+            .filter_box = {.left = filter_box_left(style),
+                           .top = margin + ((style.button_height - style.filter_box_height) / 2),
+                           .width = style.filter_box_width,
+                           .height = style.filter_box_height},
             .table = {.left = 0, .top = top, .width = client.width, .height = table_height},
             .message_bar = {.left = 0, .top = top + table_height, .width = client.width, .height = bar_height}};
 }
 
 auto smallest_client_area(const window_style& style, const measured_heights& heights) -> area_size
 {
-    return {.width = interval_button_left(style) + style.interval_button_width + style.button_margin,
+    return {.width = filter_box_left(style) + style.filter_box_width + style.button_margin,
             .height = command_bar_height(style) + heights.table_rows + message_bar_height(style, heights.message_text) +
                       heights.status_line};
 }

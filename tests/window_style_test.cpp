@@ -22,6 +22,7 @@ TEST(window_style, uses_the_chosen_fonts_and_sizes_at_100_percent)
     EXPECT_EQ(style.button_margin, 4);
     EXPECT_EQ(style.pause_button_width, 96);
     EXPECT_EQ(style.interval_button_width, 180);
+    EXPECT_EQ((std::pair{style.filter_box_width, style.filter_box_height}), (std::pair{200, 25}));
     EXPECT_EQ(style.icons.size, 20);
     EXPECT_EQ(style.message_margin, 16);
     EXPECT_EQ(style.message_gap, 12);
@@ -126,6 +127,7 @@ TEST(window_style, grows_everything_with_the_display_scale)
     EXPECT_EQ(style.button_margin, 6);
     EXPECT_EQ(style.pause_button_width, 144);
     EXPECT_EQ(style.interval_button_width, 270);
+    EXPECT_EQ((std::pair{style.filter_box_width, style.filter_box_height}), (std::pair{300, 35}));
     EXPECT_EQ(style.icons.size, 30);
     EXPECT_EQ(style.message_margin, 24);
     EXPECT_EQ(style.message_gap, 18);
@@ -145,6 +147,7 @@ TEST(window_style, grows_text_but_not_the_window_with_the_text_size)
     EXPECT_EQ(style.button_margin, 18);
     EXPECT_EQ(style.pause_button_width, 432);
     EXPECT_EQ(style.interval_button_width, 810);
+    EXPECT_EQ((std::pair{style.filter_box_width, style.filter_box_height}), (std::pair{900, 92}));
     EXPECT_EQ(style.icons.size, 40);
     EXPECT_EQ(style.message_margin, 32);
     EXPECT_EQ(style.message_gap, 24);
@@ -161,12 +164,13 @@ static auto numbers_of(const control_area& area) -> std::array<int, 4>
     return {area.left, area.top, area.width, area.height};
 }
 
-TEST(window_style, puts_the_table_between_the_buttons_and_the_status_line)
+TEST(window_style, puts_the_table_between_the_command_bar_and_the_status_line)
 {
     const auto layout = arrange_controls(choose_style({}), {.width = 900, .height = 700},
                                          {.status_line = 22, .message_text = std::nullopt});
     EXPECT_EQ(numbers_of(layout.pause_button), (std::array{4, 4, 96, 32}));
     EXPECT_EQ(numbers_of(layout.interval_button), (std::array{108, 4, 180, 32}));
+    EXPECT_EQ(numbers_of(layout.filter_box), (std::array{296, 7, 200, 25}));
     EXPECT_EQ(numbers_of(layout.table), (std::array{0, 40, 900, 638}));
     EXPECT_EQ(numbers_of(layout.message_bar), (std::array{0, 678, 900, 0}));
 }
@@ -193,15 +197,28 @@ TEST(window_style, gives_a_long_message_in_a_small_window_only_the_space_of_the_
     EXPECT_EQ(numbers_of(layout.message_bar), (std::array{0, 40, 292, 138}));
 }
 
-TEST(window_style, keeps_room_for_the_buttons_some_rows_and_a_line_of_a_message)
+TEST(window_style, keeps_room_for_the_command_bar_some_rows_and_a_line_of_a_message)
 {
     const auto [width, height] =
         smallest_client_area(choose_style({}), {.status_line = 22, .message_text = 18, .table_rows = 110});
-    EXPECT_EQ((std::pair{width, height}), (std::pair{292, 216}));
+    EXPECT_EQ((std::pair{width, height}), (std::pair{500, 216}));
     const auto [large_width, large_height] =
         smallest_client_area(choose_style({.display_dpi = 192, .text_percent = 225}),
                              {.status_line = 95, .message_text = 85, .table_rows = 300});
-    EXPECT_EQ((std::pair{large_width, large_height}), (std::pair{1314, 708}));
+    EXPECT_EQ((std::pair{large_width, large_height}), (std::pair{2250, 708}));
+}
+
+TEST(window_style, keeps_the_filter_box_inside_the_smallest_window)
+{
+    const auto scales = {96U, 144U, 192U};
+    const auto text_sizes = {100U, 150U, 225U};
+    for (const auto [dpi, percent] : std::views::cartesian_product(scales, text_sizes))
+    {
+        const auto style = choose_style({.display_dpi = dpi, .text_percent = percent});
+        const auto smallest = smallest_client_area(style, {});
+        const auto box = arrange_controls(style, smallest, {}).filter_box;
+        EXPECT_EQ(smallest.width - box.left - box.width, style.button_margin) << dpi << ' ' << percent;
+    }
 }
 
 TEST(window_style, shows_the_measured_rows_at_the_smallest_size)
@@ -209,8 +226,8 @@ TEST(window_style, shows_the_measured_rows_at_the_smallest_size)
     const auto style = choose_style({});
     const measured_heights heights{.status_line = 22, .message_text = 18, .table_rows = 110};
     const auto layout = arrange_controls(style, smallest_client_area(style, heights), heights);
-    EXPECT_EQ(numbers_of(layout.table), (std::array{0, 40, 292, 110}));
-    EXPECT_EQ(numbers_of(layout.message_bar), (std::array{0, 150, 292, 44}));
+    EXPECT_EQ(numbers_of(layout.table), (std::array{0, 40, 500, 110}));
+    EXPECT_EQ(numbers_of(layout.message_bar), (std::array{0, 150, 500, 44}));
 }
 
 TEST(window_style, centers_the_icon_of_a_message_on_its_first_line)
