@@ -2,6 +2,7 @@
 #include "monitoring_view.h"
 #include "system_theme.h"
 #include "window_helpers.h"
+#include "window_messages.h"
 #include "window_style.h"
 
 // CommCtrl.h does not include what it needs.

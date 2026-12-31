@@ -19,15 +19,8 @@
 #include <wil/com.h>
 #include <wil/resource.h>
 
-inline constexpr WORD pause_or_resume_command = 101;
-// The WM_COMMAND number of the first of interval_choices. The others follow in their order.
-inline constexpr WORD first_interval_command = 110;
-
 // Returns the result of a message, or nothing for the default handling.
 using message_handler = std::function<std::optional<LRESULT>(UINT message, WPARAM wparam, LPARAM lparam)>;
-
-// The window sends itself this message when another program blocks the clipboard. The default handling plays a sound.
-inline constexpr UINT copy_failed = WM_USER + 103;
 
 struct window_fonts
 {

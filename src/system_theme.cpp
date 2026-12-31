@@ -1,4 +1,5 @@
 #include "system_theme.h"
+#include "window_messages.h"
 #include "window_style.h"
 #include <Windows.h>
 

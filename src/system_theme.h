@@ -4,11 +4,6 @@
 #include <functional>
 #include <memory>
 
-// Posted to the window without data when the Windows colors or text size may have changed. Windows documents no order
-// for the events of a contrast theme, so the window reads the settings only when it handles this message, and the last
-// state wins. Dialog functions use the first WM_USER numbers.
-inline constexpr UINT settings_changed = WM_USER + 101;
-
 struct windows_appearance
 {
     unsigned text_percent = base_text_percent;

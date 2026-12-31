@@ -7,16 +7,6 @@
 #include <string>
 #include <vector>
 
-// The table sends this to the window, without data, for mouse or keyboard input. Dialog messages use the first WM_USER
-// numbers.
-inline constexpr UINT table_input = WM_USER + 100;
-
-// The commands of the table's menu. The first command numbers belong to standard buttons, such as IDOK.
-inline constexpr WORD update_row_order = 100;
-inline constexpr WORD copy_selected_row = 120;
-// Sorts by the first column. The others follow in their order. The table also sends these for a clicked heading.
-inline constexpr WORD first_sort_command = 130;
-
 // Belong to the window.
 struct table_fonts
 {
