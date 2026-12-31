@@ -1876,7 +1876,7 @@ static void start_with_stuck_button()
     const auto desktop = use_own_desktop();
     hold_key(VK_RBUTTON);
     stepped_window target{.engine = {.results = vector_of<collection_result>({snapshot_of({})})}};
-    run_on_own_desktop(target, desktop, [](const stepped_window& /*target*/, HWND /*window*/) {});
+    run_on_own_desktop(target, desktop, [](stepped_window& shown, HWND /*window*/) { wait_until_shown(shown); });
     EXPECT_LT(GetKeyState(VK_SHIFT), 0);
     EXPECT_EQ(key_state(), desktop.keys);
 }

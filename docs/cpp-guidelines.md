@@ -50,6 +50,7 @@ CI blocks a PR on any new SonarQube issue, and SonarQube's C++ rules do not run 
 - **S3776:** Give a function a cognitive complexity of at most 25. Each branch counts one more for every level it is nested in, so move a nested branch to a function of its own.
 - **S1448:** Give a class at most 35 methods, private ones included. Count them before adding one. Make a helper that needs no private state a `static` function in the source file.
 - **S3230:** Initialize a data member in the class when its initial value does not depend on a constructor parameter.
+- **S1186:** Give every function and lambda a body that does something, in tests too. If one has to be empty, say why in a comment inside it.
 
 When SonarQube reports issues on a PR, list them before pushing the fix:
 
