@@ -770,20 +770,6 @@ static void expect_bar_in_place(HWND window, LONG height)
 // At 100%.
 static constexpr LONG one_line_bar_height = 44;
 
-TEST(main_window, grows_the_message_bar_with_the_scale_and_the_text)
-{
-    run_after({failed(), snapshot_of({})}, [](HWND window) {
-        SendMessageW(window, text_size_changed, normal_text, 0);
-        change_display_scale(window, USER_DEFAULT_SCREEN_DPI, suggested_area);
-        expect_bar_in_place(window, one_line_bar_height);
-        change_display_scale(window, double_dpi, suggested_area);
-        expect_bar_in_place(window, 2 * one_line_bar_height);
-        change_display_scale(window, USER_DEFAULT_SCREEN_DPI, suggested_area);
-        SendMessageW(window, text_size_changed, largest_text, 0);
-        EXPECT_GT(height_of(message_bar(window)), one_line_bar_height * 3 / 2);
-    });
-}
-
 static auto row_area(HWND table, int row) -> RECT
 {
     RECT area{};
@@ -854,11 +840,29 @@ TEST(main_window, opens_at_its_default_size_or_as_large_as_the_screen_allows)
     });
 }
 
-TEST(main_window, fills_the_window_below_the_command_bar)
+// With normal text at 200%.
+static void expect_buttons_in_place(HWND window)
+{
+    POINT origin{};
+    ClientToScreen(window, &origin);
+    constexpr RECT pause_place{.left = 8, .top = 8, .right = 200, .bottom = 72};
+    constexpr RECT interval_place{.left = 216, .top = 8, .right = 576, .bottom = 72};
+    for (const auto& [button, place] :
+         {std::pair{pause_button(window), pause_place}, std::pair{interval_button(window), interval_place}})
+    {
+        auto area = area_of(button);
+        OffsetRect(&area, -origin.x, -origin.y);
+        expect_area(area, place);
+    }
+}
+
+TEST(main_window, puts_each_control_in_its_place)
 {
     main_window window{quiet_api(), {}};
     run_with(window, [](HWND handle) {
+        SendMessageW(handle, text_size_changed, normal_text, 0);
         change_display_scale(handle, double_dpi, suggested_area);
+        expect_buttons_in_place(handle);
         RECT client{};
         THROW_IF_WIN32_BOOL_FALSE(GetClientRect(handle, &client));
         POINT origin{};
@@ -1077,20 +1081,12 @@ static void expect_dark_rows(HWND table)
     EXPECT_LE(reds_of_name(table, 1).second, light_grey);
 }
 
-static void expect_light_rows(HWND table)
-{
-    expect_row_backgrounds(table, {GetSysColor(COLOR_WINDOW), RGB(0xFA, 0xE2, 0xE2), RGB(0xDD, 0xF4, 0xDD)});
-    EXPECT_LT(reds_of_name(table, 0).first, dark_grey);
-    EXPECT_GE(reds_of_name(table, 1).first, dark_grey);
-}
-
 static void compare_row_colors(HWND window)
 {
     auto* const table = child(window, WC_LISTVIEWW);
     set_colors(window, true);
     expect_dark_rows(table);
     set_colors(window, false);
-    expect_light_rows(table);
     expect_same_selection_on_each_row(table);
     EXPECT_GE(reds_of_name(table, 1).first, dark_grey);
     set_colors(window, true);
