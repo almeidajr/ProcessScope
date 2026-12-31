@@ -18,6 +18,7 @@ add_library(snapshot STATIC
     src/clock.cpp
     src/monitoring.cpp
     src/monitoring_worker.cpp
+    src/table_rows.cpp
     src/monitoring_view.cpp
     src/diagnostics.cpp
     src/window_style.cpp
