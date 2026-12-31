@@ -48,12 +48,12 @@ static constexpr UINT open_menu = WM_USER + 102;
 static constexpr WORD choose_interval = 102;
 
 main_window::main_window(monitoring_api source, message_handler first_handler)
-    : main_window{std::move(source), std::move(first_handler), &is_screen_reader_flag_set}
+    : main_window{std::move(source), std::move(first_handler), {}}
 {
 }
 
-main_window::main_window(monitoring_api source, message_handler first_handler, std::function<bool()> flag_reader)
-    : api{std::move(source)}, handler{std::move(first_handler)}, read_screen_reader_flag{std::move(flag_reader)}
+main_window::main_window(monitoring_api source, message_handler first_handler, settings_reader windows_settings)
+    : api{std::move(source)}, handler{std::move(first_handler)}, reader{std::move(windows_settings)}
 {
     auto* const instance = wil::GetModuleInstanceHandle();
     WNDCLASSEXW window_class{};
@@ -181,6 +181,14 @@ static void restore_focus(HWND window, HWND first)
     SetFocus(last != nullptr ? last : first);
 }
 
+static auto settings_from(const windows_appearance& appearance, unsigned display_dpi) -> style_settings
+{
+    return {.display_dpi = display_dpi,
+            .text_percent = appearance.text_percent,
+            .mode = appearance.mode,
+            .has_dark_theme = appearance.has_dark_theme};
+}
+
 auto main_window::handle_message(UINT message, WPARAM wparam, LPARAM lparam) -> std::optional<LRESULT>
 {
     if (message == WM_DESTROY)
@@ -198,6 +206,10 @@ auto main_window::handle_message(UINT message, WPARAM wparam, LPARAM lparam) -> 
     if (const auto result = handler ? handler(message, wparam, lparam) : std::nullopt; result.has_value())
     {
         return result;
+    }
+    if (theme)
+    {
+        theme->inspect(message, wparam);
     }
     switch (message)
     {
@@ -230,33 +242,25 @@ auto main_window::handle_message(UINT message, WPARAM wparam, LPARAM lparam) -> 
         settings.display_dpi = HIWORD(wparam);
         apply_style(*std::bit_cast<const RECT*>(lparam));
         return 0;
-    case text_size_changed:
-        settings.text_percent = static_cast<unsigned>(wparam);
-        apply_style(area_of(window));
-        return 0;
-    case colors_changed:
-        settings.mode = static_cast<color_mode>(wparam);
-        settings.has_dark_theme = lparam != 0;
-        style = choose_style(settings);
+    case settings_changed:
+        if (const auto previous =
+                std::exchange(settings, settings_from(reader.read_appearance(), settings.display_dpi));
+            settings.text_percent != previous.text_percent)
+        {
+            apply_style(area_of(window));
+        }
+        style.colors = choose_style(settings).colors;
+        // Even in the same mode, because one contrast theme can replace another.
         apply_colors();
         return 0;
-    case colors_outdated:
-        SendMessageW(window, colors_changed, std::to_underlying(theme->mode()), LPARAM{has_dark_theme()});
-        return 0;
     case WM_SYSCOLORCHANGE:
-        for (auto* const control : {table->handle(), status_line})
+        // Can arrive before WM_CREATE has created the controls.
+        if (table)
         {
-            SendMessageW(control, message, wparam, lparam);
-        }
-        PostMessageW(window, colors_outdated, 0, 0);
-        return std::nullopt;
-    case WM_THEMECHANGED:
-        PostMessageW(window, colors_outdated, 0, 0);
-        return std::nullopt;
-    case WM_SETTINGCHANGE:
-        if (wparam == SPI_SETHIGHCONTRAST)
-        {
-            PostMessageW(window, colors_outdated, 0, 0);
+            for (auto* const control : {table->handle(), status_line})
+            {
+                SendMessageW(control, message, wparam, lparam);
+            }
         }
         return std::nullopt;
     case WM_ACTIVATE:
@@ -406,10 +410,7 @@ void main_window::create_controls()
 
 void main_window::open_at_default_size()
 {
-    settings = {.display_dpi = GetDpiForWindow(window),
-                .text_percent = theme->text_percent(),
-                .mode = theme->mode(),
-                .has_dark_theme = has_dark_theme()};
+    settings = settings_from(reader.read_appearance(), GetDpiForWindow(window));
     const auto initial = choose_style(settings);
     MONITORINFO monitor{};
     monitor.cbSize = sizeof(monitor);
@@ -635,10 +636,10 @@ void main_window::show_update()
     bool is_new_message = false;
     if (update.observation)
     {
-        is_new_message =
-            view.observe(std::move(*update.observation),
-                         {.has_problem = update.has_problem, .is_screen_reader_flag_set = read_screen_reader_flag()},
-                         api.clock.now());
+        is_new_message = view.observe(
+            std::move(*update.observation),
+            {.has_problem = update.has_problem, .is_screen_reader_flag_set = reader.is_screen_reader_flag_set()},
+            api.clock.now());
     }
     if (update.failure)
     {

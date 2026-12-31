@@ -152,32 +152,22 @@ static auto center_pixel(HWND window) -> COLORREF
         .front();
 }
 
-// Simulates a change of the Windows setting on a computer with the dark theme.
-static void set_mode(HWND window, color_mode mode)
-{
-    SendMessageW(window, colors_changed, std::to_underlying(mode), TRUE);
-}
-
-static void set_colors(HWND window, bool is_dark)
-{
-    set_mode(window, is_dark ? color_mode::dark : color_mode::light);
-}
-
 TEST(main_window, paints_when_shown_without_activation)
 {
     std::counting_semaphore<> painted{0};
-    main_window window{quiet_api(), [&painted](UINT message, WPARAM, LPARAM lparam) -> std::optional<LRESULT> {
+    main_window window{quiet_api(),
+                       [&painted](UINT message, WPARAM, LPARAM lparam) -> std::optional<LRESULT> {
                            // The list sends this only while it paints.
                            if (message == WM_NOTIFY && std::bit_cast<const NMHDR*>(lparam)->code == NM_CUSTOMDRAW)
                            {
                                painted.release(1);
                            }
                            return std::nullopt;
-                       }};
+                       },
+                       {.read_appearance = [] { return windows_appearance{}; }}};
     run_with(window, [&painted](HWND handle) {
         ASSERT_TRUE(painted.try_acquire_for(deadline));
         print_desktop(handle);
-        set_colors(handle, false);
         const auto pixel = center_pixel(handle);
         std::println("Painted, client pixel: {:#08x}", pixel);
         EXPECT_EQ(pixel, GetSysColor(COLOR_WINDOW));
@@ -416,6 +406,7 @@ struct stepped_window
     std::counting_semaphore<> handled{0};
     // The window's thread waits for this one after it has received hold_message.
     std::counting_semaphore<> released{0};
+    std::atomic<windows_appearance> appearance = windows_appearance{};
     std::atomic<bool> is_screen_reader_flag_set = false;
     // Those that the test listens to. Belongs to the window's thread.
     int heard_events = 0;
@@ -439,9 +430,35 @@ struct stepped_window
                            }
                            return std::nullopt;
                        },
-                       [this] { return bool{is_screen_reader_flag_set}; }};
+                       {.read_appearance = [this] { return static_cast<windows_appearance>(appearance); },
+                        .is_screen_reader_flag_set = [this] { return bool{is_screen_reader_flag_set}; }}};
 };
 } // namespace
+
+static void change_appearance(stepped_window& target, const windows_appearance& changed)
+{
+    target.appearance = changed;
+    SendMessageW(target.window.handle(), settings_changed, 0, 0);
+}
+
+static void set_text_size(stepped_window& target, unsigned percent)
+{
+    windows_appearance changed = target.appearance;
+    changed.text_percent = percent;
+    change_appearance(target, changed);
+}
+
+// Simulates a computer with the dark theme.
+static void set_mode(stepped_window& target, color_mode mode)
+{
+    const windows_appearance current = target.appearance;
+    change_appearance(target, {.text_percent = current.text_percent, .mode = mode, .has_dark_theme = true});
+}
+
+static void set_colors(stepped_window& target, bool is_dark)
+{
+    set_mode(target, is_dark ? color_mode::dark : color_mode::light);
+}
 
 // The window handles its posted messages in order, so it has shown each earlier update when it handles this one.
 static void wait_until_shown(stepped_window& target)
@@ -550,8 +567,8 @@ static void change_display_scale(HWND window, WORD dpi, RECT suggested)
 }
 
 static constexpr WORD double_dpi = 192;
-static constexpr WPARAM normal_text = 100;
-static constexpr WPARAM largest_text = 225;
+static constexpr unsigned normal_text = 100;
+static constexpr unsigned largest_text = 225;
 // Fits on the small display of a build server.
 static constexpr RECT suggested_area{.left = 40, .top = 40, .right = 940, .bottom = 740};
 
@@ -568,10 +585,9 @@ static auto header_and_status_line_heights(HWND window) -> std::pair<LONG, LONG>
 
 TEST(main_window, follows_the_display_scale_and_area_from_the_message)
 {
-    main_window window{quiet_api(), {}};
+    // The user's own setting does not matter here.
+    main_window window{quiet_api(), {}, {.read_appearance = [] { return windows_appearance{}; }}};
     run_with(window, [](HWND handle) {
-        // The user's own setting does not matter here.
-        SendMessageW(handle, text_size_changed, normal_text, 0);
         change_display_scale(handle, USER_DEFAULT_SCREEN_DPI, suggested_area);
         EXPECT_EQ(cell_style(handle), expected_style(14, {400, 96, 80, 140, 140}));
         const auto [header, status_line] = header_and_status_line_heights(handle);
@@ -586,13 +602,13 @@ TEST(main_window, follows_the_display_scale_and_area_from_the_message)
 
 TEST(main_window, follows_the_text_size)
 {
-    main_window window{quiet_api(), {}};
-    run_with(window, [](HWND handle) {
+    stepped_window target{.engine = {.results = vector_of<collection_result>({snapshot_of({})})}};
+    run_with(target.window, [&target](HWND handle) {
         change_display_scale(handle, USER_DEFAULT_SCREEN_DPI, suggested_area);
-        SendMessageW(handle, text_size_changed, largest_text, 0);
+        set_text_size(target, largest_text);
         EXPECT_EQ(cell_style(handle), expected_style(32, {900, 216, 180, 315, 315}));
         expect_area(area_of(handle), suggested_area);
-        SendMessageW(handle, text_size_changed, normal_text, 0);
+        set_text_size(target, normal_text);
         EXPECT_EQ(cell_style(handle), expected_style(14, {400, 96, 80, 140, 140}));
     });
 }
@@ -729,7 +745,7 @@ static void run_after(std::initializer_list<collection_result> results, const au
             step(target.engine);
             wait_until_shown(target);
         }
-        action(window);
+        action(target, window);
     });
 }
 
@@ -743,11 +759,10 @@ static constexpr SIZE smallest{.cx = 1, .cy = 1};
 
 TEST(main_window, always_has_room_for_the_buttons)
 {
-    main_window window{quiet_api(), {}};
-    run_with(window, [](HWND handle) {
+    run_after({snapshot_of({})}, [](stepped_window& target, HWND handle) {
         resize(handle, smallest);
         expect_both_buttons_to_fit(handle);
-        SendMessageW(handle, text_size_changed, largest_text, 0);
+        set_text_size(target, largest_text);
         change_display_scale(handle, double_dpi, suggested_area);
         resize(handle, smallest);
         expect_both_buttons_to_fit(handle);
@@ -765,12 +780,11 @@ static void expect_three_rows_at_the_smallest_size(HWND window)
 
 TEST(main_window, always_has_room_for_three_rows_and_a_message)
 {
-    run_after({failed(), snapshot_of({})}, [](HWND handle) {
+    run_after({failed(), snapshot_of({})}, [](stepped_window& target, HWND handle) {
         EXPECT_EQ(text_of(message_bar(handle)), L"Monitoring has recovered.");
-        SendMessageW(handle, text_size_changed, normal_text, 0);
         expect_three_rows_at_the_smallest_size(handle);
         // The window grows by itself.
-        SendMessageW(handle, text_size_changed, largest_text, 0);
+        set_text_size(target, largest_text);
         EXPECT_GE(visible_row_count(handle), 3);
         change_display_scale(handle, double_dpi, suggested_area);
         expect_three_rows_at_the_smallest_size(handle);
@@ -801,7 +815,6 @@ static void grow_message_bar(stepped_window& target, HWND window)
 {
     auto* const table = child(window, WC_LISTVIEWW);
     ASSERT_TRUE(is_signalled(target.engine.idle));
-    SendMessageW(window, text_size_changed, normal_text, 0);
     change_display_scale(window, USER_DEFAULT_SCREEN_DPI, suggested_area);
     wait_until_shown(target);
     SendMessageW(table, WM_VSCROLL, SB_BOTTOM, 0);
@@ -877,9 +890,8 @@ static void expect_buttons_in_place(HWND window)
 
 TEST(main_window, puts_each_control_in_its_place)
 {
-    main_window window{quiet_api(), {}};
+    main_window window{quiet_api(), {}, {.read_appearance = [] { return windows_appearance{}; }}};
     run_with(window, [](HWND handle) {
-        SendMessageW(handle, text_size_changed, normal_text, 0);
         change_display_scale(handle, double_dpi, suggested_area);
         expect_buttons_in_place(handle);
         RECT client{};
@@ -1135,15 +1147,15 @@ static void expect_dark_rows(HWND table)
     EXPECT_LE(reds_of_name(table, 1).second, light_grey);
 }
 
-static void compare_row_colors(HWND window)
+static void compare_row_colors(stepped_window& target, HWND window)
 {
     auto* const table = child(window, WC_LISTVIEWW);
-    set_colors(window, true);
+    set_colors(target, true);
     expect_dark_rows(table);
-    set_colors(window, false);
+    set_colors(target, false);
     expect_same_selection_on_each_row(table);
     EXPECT_GE(reds_of_name(table, 1).first, dark_grey);
-    set_colors(window, true);
+    set_colors(target, true);
     EXPECT_LE(reds_of_name(table, 1).second, light_grey);
 }
 
@@ -1160,13 +1172,13 @@ static void hover(HWND table, int row)
     SendMessageW(table, LVM_SETHOTITEM, static_cast<WPARAM>(row), 0);
 }
 
-static void expect_contrast_rows(HWND window)
+static void expect_contrast_rows(stepped_window& target, HWND window)
 {
     auto* const table = child(window, WC_LISTVIEWW);
     const auto background = GetSysColor(COLOR_WINDOW);
     // The dark colors must not stay.
-    set_colors(window, true);
-    set_mode(window, color_mode::contrast);
+    set_colors(target, true);
+    set_mode(target, color_mode::contrast);
     for (const int row : {0, 1, 2})
     {
         select(table, row);
@@ -1190,18 +1202,18 @@ static auto ends_of(HWND table, int row) -> std::vector<COLORREF>
     return pixels_of(table, vector_of<POINT>({{.x = area.left, .y = middle}, {.x = area.right - 1, .y = middle}}));
 }
 
-static void expect_outline(HWND window, bool is_expected)
+static void expect_outline(stepped_window& target, HWND window, bool is_expected)
 {
     auto* const table = child(window, WC_LISTVIEWW);
     select(table, 1);
     for (const auto& [is_dark, color] :
          {std::pair{false, RGB(0x76, 0x76, 0x76)}, std::pair{true, RGB(0x9A, 0x9A, 0x9A)}})
     {
-        set_colors(window, is_dark);
+        set_colors(target, is_dark);
         EXPECT_EQ(ends_of(table, 1) == vector_of({color, color}), is_expected);
         EXPECT_NE(ends_of(table, 0), vector_of({color, color}));
     }
-    set_mode(window, color_mode::contrast);
+    set_mode(target, color_mode::contrast);
     const auto text = GetSysColor(COLOR_WINDOWTEXT);
     EXPECT_EQ(ends_of(table, 1) == vector_of({text, text}), is_expected);
 }
@@ -1209,7 +1221,7 @@ static void expect_outline(HWND window, bool is_expected)
 TEST(main_window, outlines_the_selected_row_without_the_focus)
 {
     run_after({snapshot_of({process(1, "a", 0), process(2, "b", 0)})},
-              [](HWND window) { expect_outline(window, true); });
+              [](stepped_window& target, HWND window) { expect_outline(target, window, true); });
 }
 
 static auto is_dark_pixel(COLORREF color) -> bool
@@ -1267,14 +1279,14 @@ static void expect_readable_heading(HWND window, bool is_dark)
 
 TEST(main_window, follows_the_light_and_dark_setting)
 {
-    if (!has_dark_theme())
+    if (!read_appearance().has_dark_theme)
     {
         GTEST_SKIP() << "This Windows has no dark theme.";
     }
-    run_after({many_processes()}, [](HWND window) {
+    run_after({many_processes()}, [](stepped_window& target, HWND window) {
         for (const bool is_dark : {true, false, true})
         {
-            set_colors(window, is_dark);
+            set_colors(target, is_dark);
             expect_darkness(window, is_dark);
             expect_readable_heading(window, is_dark);
         }
@@ -1283,8 +1295,8 @@ TEST(main_window, follows_the_light_and_dark_setting)
 
 TEST(main_window, stays_light_without_the_dark_theme)
 {
-    run_after({many_processes()}, [](HWND window) {
-        SendMessageW(window, colors_changed, TRUE, FALSE);
+    run_after({many_processes()}, [](stepped_window& target, HWND window) {
+        change_appearance(target, {.mode = color_mode::dark, .has_dark_theme = false});
         expect_darkness(window, false);
         EXPECT_EQ(background_of(child(window, WC_LISTVIEWW), 0), GetSysColor(COLOR_WINDOW));
         expect_readable_heading(window, false);
@@ -1293,11 +1305,39 @@ TEST(main_window, stays_light_without_the_dark_theme)
 
 TEST(main_window, turns_everything_light_with_a_contrast_theme)
 {
-    run_after({many_processes()}, [](HWND window) {
-        set_colors(window, true);
-        set_mode(window, color_mode::contrast);
+    run_after({many_processes()}, [](stepped_window& target, HWND window) {
+        set_colors(target, true);
+        set_mode(target, color_mode::contrast);
         expect_darkness(window, false);
         expect_readable_heading(window, false);
+    });
+}
+
+static void expect_system_colors(HWND table)
+{
+    const auto background = LRESULT{GetSysColor(COLOR_WINDOW)};
+    EXPECT_EQ(SendMessageW(table, LVM_GETBKCOLOR, 0, 0), background);
+    EXPECT_EQ(SendMessageW(table, LVM_GETTEXTBKCOLOR, 0, 0), background);
+    EXPECT_EQ(SendMessageW(table, LVM_GETTEXTCOLOR, 0, 0), LRESULT{GetSysColor(COLOR_WINDOWTEXT)});
+}
+
+// Changing the system colors would affect the whole computer. So the table gets the colors of the previous theme by
+// hand.
+TEST(main_window, applies_the_colors_again_when_another_contrast_theme_replaces_the_first)
+{
+    run_after({many_processes()}, [](stepped_window& target, HWND window) {
+        auto* const table = child(window, WC_LISTVIEWW);
+        const auto font = SendMessageW(table, WM_GETFONT, 0, 0);
+        set_mode(target, color_mode::contrast);
+        constexpr auto previous = RGB(0x12, 0x34, 0x56);
+        for (const UINT message : {LVM_SETBKCOLOR, LVM_SETTEXTBKCOLOR, LVM_SETTEXTCOLOR})
+        {
+            SendMessageW(table, message, 0, LPARAM{previous});
+        }
+        SendMessageW(window, settings_changed, 0, 0);
+        expect_system_colors(table);
+        // The sizes stay, because the text size is the same.
+        EXPECT_EQ(SendMessageW(table, WM_GETFONT, 0, 0), font);
     });
 }
 
@@ -1308,16 +1348,17 @@ static void leave_contrast_theme(stepped_window& target, HWND window)
     auto* const table = child(window, WC_LISTVIEWW);
     step(target.engine);
     wait_until_shown(target);
-    const auto real_colors = {background_of(table, 0), background_of(table, 1)};
+    const auto light_colors = {background_of(table, 0), background_of(table, 1)};
     // Windows sends one of these last, but does not say which one.
     for (const auto& [message, detail] : {std::pair{WM_SYSCOLORCHANGE, 0}, std::pair{WM_THEMECHANGED, 0},
                                           std::pair{WM_SETTINGCHANGE, SPI_SETHIGHCONTRAST}})
     {
-        set_mode(window, color_mode::contrast);
+        set_mode(target, color_mode::contrast);
+        target.appearance = windows_appearance{};
         SendMessageW(window, message, static_cast<WPARAM>(detail), 0);
         wait_until_shown(target);
         const auto colors = {background_of(table, 0), background_of(table, 1)};
-        EXPECT_EQ(vector_of(colors), vector_of(real_colors)) << message;
+        EXPECT_EQ(vector_of(colors), vector_of(light_colors)) << message;
     }
 }
 
@@ -1329,6 +1370,19 @@ TEST(main_window, returns_to_the_colors_of_windows_after_a_contrast_theme)
     run_with(target.window, [&target](HWND window) { leave_contrast_theme(target, window); });
 }
 
+TEST(main_window, opens_although_the_system_colors_change_before_its_controls_exist)
+{
+    main_window window{quiet_api(), [&window](UINT message, WPARAM, LPARAM) -> std::optional<LRESULT> {
+                           // The handler gets it before the window creates its controls.
+                           if (message == WM_CREATE)
+                           {
+                               SendMessageW(window.handle(), WM_SYSCOLORCHANGE, 0, 0);
+                           }
+                           return std::nullopt;
+                       }};
+    run_with(window, [](HWND handle) { EXPECT_NE(child(handle, WC_LISTVIEWW), nullptr); });
+}
+
 TEST(main_window, opens_with_the_colors_of_windows)
 {
     main_window window{quiet_api(), {}};
@@ -1338,7 +1392,7 @@ TEST(main_window, opens_with_the_colors_of_windows)
         // Keeps the default if the user has never chosen.
         RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
                      L"AppsUseLightTheme", RRF_RT_REG_DWORD, nullptr, &is_light, &size);
-        expect_title_bar(handle, is_light == 0 && has_dark_theme());
+        expect_title_bar(handle, is_light == 0 && read_appearance().has_dark_theme);
     });
 }
 
@@ -1950,10 +2004,10 @@ static auto is_menu_dark(stepped_window& target) -> bool
     return is_dark_pixel(color);
 }
 
-static void expect_highlighted_row_with_contrast_theme(HWND window)
+static void expect_highlighted_row_with_contrast_theme(stepped_window& target, HWND window)
 {
     auto* const table = child(window, WC_LISTVIEWW);
-    set_mode(window, color_mode::contrast);
+    set_mode(target, color_mode::contrast);
     select(table, 1);
     hover(table, 1);
     expect_row_backgrounds(table, {GetSysColor(COLOR_WINDOW), GetSysColor(COLOR_HIGHLIGHT), GetSysColor(COLOR_WINDOW)});
@@ -1972,17 +2026,17 @@ static void open_menus_in_light_and_dark(stepped_window& target, HWND window)
     };
     for (const bool is_dark : {true, false, true})
     {
-        set_colors(window, is_dark);
+        set_colors(target, is_dark);
         expect_menus(is_dark);
     }
-    SendMessageW(window, colors_changed, TRUE, FALSE);
+    change_appearance(target, {.mode = color_mode::dark, .has_dark_theme = false});
     expect_menus(false);
-    set_colors(window, true);
-    set_mode(window, color_mode::contrast);
+    set_colors(target, true);
+    set_mode(target, color_mode::contrast);
     expect_menus(false);
-    expect_highlighted_row_with_contrast_theme(window);
+    expect_highlighted_row_with_contrast_theme(target, window);
     // The table has the focus, whose own mark replaces the outline.
-    expect_outline(window, false);
+    expect_outline(target, window, false);
 }
 
 static void open_menus_in_light_and_dark_on_own_desktop()
@@ -2013,11 +2067,11 @@ struct used_resources
 };
 } // namespace
 
-static void change_everything(HWND window, int rounds, std::counting_semaphore<>& captured)
+static void change_everything(stepped_window& target, HWND window, int rounds, std::counting_semaphore<>& captured)
 {
     for (const int round : std::views::iota(0, rounds))
     {
-        set_colors(window, round % 2 == 0);
+        set_colors(target, round % 2 == 0);
         change_display_scale(window, round % 2 == 0 ? double_dpi : USER_DEFAULT_SCREEN_DPI, suggested_area);
         SendMessageW(window, WM_COMMAND, pause_or_resume_command, 0);
         SendMessageW(window, WM_COMMAND, pause_or_resume_command, 0);
@@ -2045,14 +2099,14 @@ static void change_everything_on_own_desktop()
         return snapshot_of({process(1, "a", 0)});
     };
     stepped_window target{.engine = {}, .api = {.capture = capture}};
-    run_on_own_desktop(target, desktop, [&captured](stepped_window& /*target*/, HWND window) {
+    run_on_own_desktop(target, desktop, [&captured](stepped_window& changed, HWND window) {
         // Windows loads and keeps some things at their first use.
         constexpr int first_rounds = 20;
         constexpr int rounds = 100;
         ASSERT_TRUE(is_signalled(captured));
-        change_everything(window, first_rounds, captured);
+        change_everything(changed, window, first_rounds, captured);
         const used_resources before;
-        change_everything(window, rounds, captured);
+        change_everything(changed, window, rounds, captured);
         expect_no_leak(before, {});
     });
 }
@@ -2591,7 +2645,7 @@ static void step_through_messages(stepped_window& target, HWND window, const aut
     {
         step(target.engine);
         wait_until_shown(target);
-        action(window, expected);
+        action(target, window, expected);
     }
     PostMessageW(window, hold_message, 0, 0);
     step(target.engine);
@@ -2600,7 +2654,7 @@ static void step_through_messages(stepped_window& target, HWND window, const aut
     wait_until_shown(target);
     auto missed = steps.back().expected;
     missed.start = L"Some captures failed or were incomplete. ";
-    action(window, missed);
+    action(target, window, missed);
 }
 
 // Without a further result, the engine throws.
@@ -2620,23 +2674,23 @@ static auto stopped_message() -> shown_message
             .end = L" Cause: invalid vector subscript"};
 }
 
-static void expect_bar_colors(HWND window, const shown_message& expected)
+static void expect_bar_colors(stepped_window& target, HWND window, const shown_message& expected)
 {
     // Windows cannot print this control by itself.
     const auto whole = area_of(window);
     const auto place = area_of(message_bar(window));
     const POINT inside{.x = place.left - whole.left + 1, .y = place.top - whole.top + 1};
-    set_colors(window, true);
+    set_colors(target, true);
     EXPECT_EQ(pixels_of(window, vector_of({inside})).front(), expected.dark_background);
     const POINT corner{.x = inside.x - 1, .y = inside.y - 1};
-    set_mode(window, color_mode::contrast);
+    set_mode(target, color_mode::contrast);
     EXPECT_EQ(pixels_of(window, vector_of({corner, inside})),
               vector_of({GetSysColor(COLOR_WINDOWTEXT), GetSysColor(COLOR_WINDOW)}));
-    set_colors(window, false);
+    set_colors(target, false);
     EXPECT_EQ(pixels_of(window, vector_of({corner, inside})), vector_of({expected.background, expected.background}));
 }
 
-static void expect_message(HWND window, const shown_message& expected)
+static void expect_message(stepped_window& target, HWND window, const shown_message& expected)
 {
     auto* const bar = message_bar(window);
     ASSERT_NE(bar, nullptr);
@@ -2644,13 +2698,13 @@ static void expect_message(HWND window, const shown_message& expected)
     EXPECT_EQ(text.substr(0, expected.start.size()), expected.start);
     EXPECT_TRUE(text.ends_with(expected.end));
     EXPECT_EQ(text_of(window), expected.title);
-    expect_bar_colors(window, expected);
+    expect_bar_colors(target, window, expected);
 }
 
 TEST(main_window, shows_each_message_in_the_bar_and_the_title)
 {
     run_with_messages([](stepped_window& target, HWND window) {
-        expect_message(window, message_steps().front().expected);
+        expect_message(target, window, message_steps().front().expected);
         step_through_messages(target, window, expect_message);
         // Pausing removes a recovery message.
         click(pause_button(window));
@@ -2664,17 +2718,17 @@ TEST(main_window, shows_each_message_in_the_bar_and_the_title)
 TEST(main_window, DISABLED_shows_each_message_for_five_seconds)
 {
     run_with_messages([](stepped_window& target, HWND window) {
-        const auto show = [](HWND shown, const shown_message& expected) {
-            expect_message(shown, expected);
+        const auto show = [](stepped_window& changed, HWND shown, const shown_message& expected) {
+            expect_message(changed, shown, expected);
             constexpr DWORD reading_milliseconds = 2'500;
             Sleep(reading_milliseconds);
-            set_colors(shown, true);
+            set_colors(changed, true);
             Sleep(reading_milliseconds);
         };
-        show(window, message_steps().front().expected);
+        show(target, window, message_steps().front().expected);
         step_through_messages(target, window, show);
         stop_by_error(target);
-        show(window, stopped_message());
+        show(target, window, stopped_message());
     });
 }
 
@@ -2723,13 +2777,15 @@ static void compare_announcements(stepped_window& target, HWND window)
     THROW_IF_FAILED(automation->AddAutomationEventHandler(UIA_LiveRegionChangedEventId, element_of(window).get(),
                                                           TreeScope_Subtree, nullptr, listener.Get()));
     std::vector<std::wstring> expected_texts;
-    step_through_messages(target, window, [&heard, &expected_texts](HWND shown, const shown_message& expected) {
-        if (expected.is_new)
-        {
-            EXPECT_TRUE(is_signalled(heard.arrived));
-            expected_texts.push_back(text_of(message_bar(shown)));
-        }
-    });
+    step_through_messages(
+        target, window,
+        [&heard, &expected_texts](stepped_window& /*target*/, HWND shown, const shown_message& expected) {
+            if (expected.is_new)
+            {
+                EXPECT_TRUE(is_signalled(heard.arrived));
+                expected_texts.push_back(text_of(message_bar(shown)));
+            }
+        });
     stop_by_error(target);
     EXPECT_TRUE(is_signalled(heard.arrived));
     expected_texts.push_back(text_of(message_bar(window)));
@@ -2776,15 +2832,15 @@ TEST(main_window, announces_a_lasting_problem_once_across_refreshes)
     EXPECT_EXIT(exit_after(refresh_with_lasting_problem_and_events), testing::ExitedWithCode(EXIT_SUCCESS), "");
 }
 
-static void choose_interval_while_stopped(const stepped_window& target, HWND window)
+static void choose_interval_while_stopped(stepped_window& target, HWND window)
 {
-    expect_message(window, stopped_message());
+    expect_message(target, window, stopped_message());
     EXPECT_EQ(text_of(pause_button(window)), L"&Resume");
     EXPECT_EQ(cell(child(window, WC_LISTVIEWW), {0, 2}), L"0.0%");
     const auto captures = target.engine.captures;
     SendMessageW(window, WM_COMMAND, first_interval_command + interval_choices.size() - 1, 0);
     EXPECT_EQ(text_of(interval_button(window)), L"&Interval: 5 seconds  \u{25be}");
-    expect_message(window, stopped_message());
+    expect_message(target, window, stopped_message());
     EXPECT_EQ(target.engine.captures, captures);
 }
 
@@ -2832,8 +2888,7 @@ TEST(main_window, closes_with_a_wake_up_and_changed_settings_still_queued)
     stepped_engine engine{.results = vector_of<collection_result>({snapshot_of({})})};
     main_window window{stepped_api(engine), {}};
     ASSERT_TRUE(is_signalled(engine.idle));
-    PostMessageW(window.handle(), text_size_changed, normal_text, 0);
-    PostMessageW(window.handle(), colors_outdated, 0, 0);
+    PostMessageW(window.handle(), settings_changed, 0, 0);
     SendMessageW(window.handle(), WM_CLOSE, 0, 0);
     window.run(SW_SHOWNOACTIVATE);
     EXPECT_EQ(window.handle(), nullptr);
