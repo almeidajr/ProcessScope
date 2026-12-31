@@ -1,4 +1,5 @@
 #pragma once
+#include "accessibility.h"
 #include "monitoring.h"
 #include "monitoring_view.h"
 #include "monitoring_worker.h"
@@ -13,10 +14,8 @@
 #include <exception>
 #include <functional>
 #include <memory>
-#include <oleacc.h>
 #include <optional>
 #include <string>
-#include <wil/com.h>
 #include <wil/resource.h>
 
 // Returns the result of a message, or nothing for the default handling.
@@ -86,9 +85,8 @@ class main_window
     HWND pause_button = nullptr;
     HWND interval_button = nullptr;
     HWND filter_box = nullptr;
-    // Also makes the message bar a live region.
-    wil::com_ptr<IAccPropServices> accessible_names =
-        wil::CoCreateInstance<CAccPropServices, IAccPropServices>(CLSCTX_INPROC_SERVER);
+    // Exists from WM_CREATE until WM_DESTROY.
+    std::unique_ptr<accessibility> screen_readers;
     // Exists from WM_CREATE on. A menu can return to it after the window has closed.
     std::unique_ptr<process_table> table;
     HWND status_line = nullptr;
