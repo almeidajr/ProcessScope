@@ -1,5 +1,5 @@
 #include "clock.h"
-// NOLINTNEXTLINE(misc-include-cleaner): realtimeapiset.h does not compile without it.
+// realtimeapiset.h does not compile without it.
 #include <Windows.h>
 
 #include <chrono>

@@ -249,7 +249,6 @@ struct started_program
     DWORD pid = 0;
 };
 
-// Takes the name of a program in the Release build and how to show its window.
 auto start_program(const std::wstring& name, WORD show) -> started_program
 {
     started_program program{.job = wil::unique_handle{CreateJobObjectW(nullptr, nullptr)}};

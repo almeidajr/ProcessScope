@@ -58,7 +58,7 @@
 
 using namespace std::chrono_literals;
 
-// The window itself uses the first number.
+// The window itself uses WM_APP.
 static constexpr UINT test_message = WM_APP + 1;
 static constexpr UINT focus_event_message = WM_APP + 3;
 static constexpr UINT hold_message = WM_APP + 4;
@@ -78,7 +78,6 @@ static auto snapshot_of(std::initializer_list<process_row> rows) -> collected_sn
     return {.rows = vector_of(rows)};
 }
 
-// For tests that do not look at the table's content.
 static auto quiet_api() -> monitoring_api
 {
     return {.capture = [] { return snapshot_of({}); }};
@@ -113,7 +112,7 @@ static void run_with(main_window& window, const auto& action)
     EXPECT_EQ(window.handle(), nullptr);
 }
 
-// Where the window tests can work at all, for the logs of an unknown computer.
+// For the log of a build server, whose desktop decides whether the window tests can work.
 static void print_desktop(HWND window)
 {
     USEROBJECTFLAGS flags{};
@@ -396,7 +395,6 @@ static auto is_signalled_while_answering(std::counting_semaphore<>& signal) -> b
 
 namespace
 {
-// Shows what a stepped engine delivers.
 struct stepped_window
 {
     stepped_engine engine;
@@ -686,7 +684,7 @@ static void expect_both_buttons_to_fit(HWND window)
 // Null while the message bar is hidden.
 static auto message_bar(HWND window) -> HWND
 {
-    // The first one names the table.
+    // The first static control names the table.
     auto* const label = child(window, WC_STATICW);
     auto* const bar = THROW_LAST_ERROR_IF_NULL(FindWindowExW(window, label, WC_STATICW, nullptr));
     return IsWindowVisible(bar) != FALSE ? bar : nullptr;
@@ -701,7 +699,6 @@ static auto failed() -> collection_result
                            .fallback = no_snapshot});
 }
 
-// Runs a window that shows the given results.
 static void run_after(std::initializer_list<collection_result> results, const auto& action)
 {
     stepped_window target{.engine = {.results = vector_of(results)}};
@@ -761,7 +758,6 @@ TEST(main_window, always_has_room_for_three_rows_and_a_message)
     });
 }
 
-// Between the table and the status line, at their full width.
 static void expect_bar_in_place(HWND window, LONG height)
 {
     const auto bar = area_of(message_bar(window));
@@ -812,7 +808,6 @@ static void grow_message_bar(stepped_window& target, HWND window)
     expect_bar_in_place(window, one_line_bar_height);
     EXPECT_EQ(SendMessageW(table, LVM_GETTOPINDEX, 0, 0), top_row);
     expect_area(row_area(table, top_row), place);
-    // The message no longer fits on one line.
     constexpr SIZE narrow{.cx = 600, .cy = 600};
     constexpr LONG two_line_bar_height = 62;
     resize(window, narrow);
@@ -920,7 +915,7 @@ static void use_table_and_status_line(stepped_window& target, HWND window)
 
 TEST(main_window, shows_each_observation_in_the_table_and_the_status_line)
 {
-    // Of one processor in one second.
+    // In 100 ns ticks: a quarter of one processor for a second.
     constexpr std::int64_t quarter = 2'500'000;
     stepped_window target{
         .engine = {
@@ -1144,7 +1139,6 @@ TEST(main_window, uses_the_system_colors_for_every_row_with_a_contrast_theme)
         expect_contrast_rows);
 }
 
-// The pixels at both ends of the row.
 static auto ends_of(HWND table, int row) -> std::vector<COLORREF>
 {
     const auto area = row_area(table, row);
@@ -1453,7 +1447,7 @@ static void hold_and_update_order(stepped_window& target, HWND window)
 
 TEST(main_window, holds_the_rows_while_the_table_is_in_use_until_f5)
 {
-    // Of one processor in one second.
+    // In 100 ns ticks: a quarter of one processor for a second.
     constexpr std::int64_t quarter = 2'500'000;
     clear_key_state();
     stepped_window target{
@@ -1514,7 +1508,6 @@ static auto use_own_desktop() -> wil::unique_hdesk
     return desktop;
 }
 
-// Runs the window with the focus.
 static void run_on_own_desktop(stepped_window& target, const wil::unique_hdesk& desktop, const auto& action)
 {
     // The window gives the focus to its table.
@@ -1607,7 +1600,7 @@ static void update_under_screen_reader(stepped_window& target, HWND window)
 
 static void update_under_screen_reader_with_focus()
 {
-    // Of one processor in one second.
+    // In 100 ns ticks: half of one processor for a second.
     constexpr std::int64_t half = 5'000'000;
     constexpr std::uint32_t narrator = 5;
     run_with_focus(vector_of<collection_result>(
@@ -1689,7 +1682,7 @@ static auto menu_items(HMENU menu) -> std::vector<std::wstring>
         item.dwTypeData = text.data();
         item.cch = static_cast<UINT>(longest_text);
         THROW_IF_WIN32_BOOL_FALSE(GetMenuItemInfoW(menu, static_cast<UINT>(index), TRUE, &item));
-        // Now the length of the text.
+        // The previous call has stored the length of the text.
         text.resize(item.cch, L'\0');
         const bool has_bullet = (item.fType & MFT_RADIOCHECK) != 0 && (item.fState & MFS_CHECKED) != 0;
         const bool is_disabled = (item.fState & MFS_DISABLED) != 0;
@@ -1996,7 +1989,7 @@ static void open_menu_through_ui_automation(stepped_window& target, HWND window)
     PostMessageW(window, hold_message, 0, 0);
     THROW_IF_FAILED(pattern->Invoke());
     target.released.release(1);
-    // The first one handles the press, and the second one the message that opens the menu.
+    // The first wait covers the press, and the second one the message that opens the menu.
     wait_until_shown(target);
     wait_until_shown(target);
     auto* const menu = menu_window(window);
@@ -2137,7 +2130,7 @@ static void hold_key(std::size_t key)
 
 static void expect_open_menu(stepped_window& target, bool is_open)
 {
-    // The first one can post a character or a message for the menu.
+    // The key can post a character or a message for the menu.
     wait_until_shown(target);
     wait_until_shown(target);
     EXPECT_EQ(menu_window(target.window.handle()) != nullptr, is_open);
@@ -2152,7 +2145,7 @@ static void type_in_menu(stepped_window& target, std::initializer_list<int> keys
     expect_open_menu(target, false);
 }
 
-// Closes the menu, whose copy item is enabled or not.
+// Also closes the menu.
 static void expect_items(stepped_window& target, bool can_copy)
 {
     expect_open_menu(target, true);
@@ -2409,7 +2402,6 @@ static void wait_until_stopped(stepped_window& target)
     }
 }
 
-// Runs a window that shows the first of these steps.
 static void run_with_messages(const auto& action)
 {
     const auto steps = message_steps();
@@ -2426,7 +2418,6 @@ static void run_with_messages(const auto& action)
     });
 }
 
-// Calls the action with each further message while the window shows it.
 static void step_through_messages(stepped_window& target, HWND window, const auto& action)
 {
     const auto steps = message_steps();

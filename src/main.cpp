@@ -11,7 +11,7 @@ auto WINAPI wWinMain(HINSTANCE /*instance*/, HINSTANCE /*previous*/, LPWSTR /*ar
     {
         main_window window{monitoring_api{}, {}};
         has_started = true;
-        // The way the program was asked to show its window.
+        // Follows the shortcut or program that started this one, which can ask for a minimized window.
         window.run(SW_SHOWDEFAULT);
         return EXIT_SUCCESS;
     }

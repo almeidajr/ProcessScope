@@ -35,7 +35,6 @@ inline constexpr std::array table_headings{
     column_heading{.text = "Private Bytes (MiB)", .is_right_aligned = true},
 };
 
-// The texts of the table's menu, each with its shortcut after a tab. "Sort by" opens a menu with the headings.
 inline constexpr std::string_view copy_command_text = "Copy\tCtrl+C";
 inline constexpr std::string_view sort_command_text = "Sort by";
 inline constexpr std::string_view update_order_command_text = "Update row order\tF5";
@@ -60,7 +59,6 @@ inline constexpr std::array interval_choices{
     interval_choice{.length = std::chrono::seconds{5}, .text = "5 seconds"},
 };
 
-// What a command means for the Monitoring Session.
 enum class session_change : std::uint8_t
 {
     none,
@@ -81,7 +79,6 @@ enum class process_mark : std::uint8_t
 {
     none,
     arrived,
-    // It is uncertain whether this is still the same process.
     unknown_continuity,
     ended
 };
@@ -94,7 +91,6 @@ enum class message_kind : std::uint8_t
     stopped
 };
 
-// What the message bar shows.
 struct monitoring_message
 {
     message_kind kind;
@@ -113,14 +109,13 @@ struct table_row
     bool is_focused = false;
 };
 
-// Where the user is in the table, as row indexes.
+// Row indexes.
 struct table_position
 {
     std::optional<std::size_t> selected;
     std::optional<std::size_t> focused;
 };
 
-// What the window knows besides an observation.
 struct observation_context
 {
     // Whether any observation since the last one shown was degraded or failed, including this one.
@@ -133,7 +128,6 @@ struct observation_context
 class monitoring_view
 {
   public:
-    // The zone is for the times shown.
     explicit monitoring_view(const std::chrono::time_zone& local_zone);
 
     // While a screen reader runs, rows move only when the user asks for it. Returns whether there is a new message to
@@ -167,7 +161,6 @@ class monitoring_view
     [[nodiscard]] auto find_name(std::string_view text, std::size_t first) const -> std::optional<std::size_t>;
     // The selected row as shown, with a tab between the cells. Empty without a selected row.
     [[nodiscard]] auto copied_text() const -> std::optional<std::string>;
-    // Empty while there is nothing to report.
     [[nodiscard]] auto message() const -> const std::optional<monitoring_message>&;
     [[nodiscard]] auto status_text() const -> std::string;
     [[nodiscard]] auto title() const -> std::string;
