@@ -1090,12 +1090,28 @@ TEST(main_window, draws_only_the_rows_that_an_observation_changes)
     run_with(target.window, [&target](HWND window) { draw_changed_row(target, window); });
 }
 
+static constexpr std::size_t key_count = 256;
+
 // The list and the shortcuts read Ctrl and Shift from here.
 static void clear_key_state()
 {
-    constexpr std::size_t key_count = 256;
     std::array<BYTE, key_count> keys{};
     THROW_IF_WIN32_BOOL_FALSE(SetKeyboardState(keys.data()));
+}
+
+static void hold_key(std::size_t key)
+{
+    constexpr BYTE is_down = 0x80;
+    std::array<BYTE, key_count> keys{};
+    keys.at(key) = is_down;
+    THROW_IF_WIN32_BOOL_FALSE(SetKeyboardState(keys.data()));
+}
+
+static auto key_state() -> std::array<BYTE, key_count>
+{
+    std::array<BYTE, key_count> keys{};
+    THROW_IF_WIN32_BOOL_FALSE(GetKeyboardState(keys.data()));
+    return keys;
 }
 
 // The selected and the focused row, or -1.
@@ -1795,22 +1811,35 @@ static void change_row_count(stepped_window& target, HWND window)
     EXPECT_EQ(target.heard_events, before);
 }
 
-// Makes a desktop of its own the thread's, so that taking the focus does not disturb the user.
-static auto use_own_desktop() -> wil::unique_hdesk
+namespace
 {
+struct own_desktop
+{
+    std::array<BYTE, key_count> keys;
+    wil::unique_hdesk handle;
+};
+} // namespace
+
+// Makes a desktop of its own the thread's, so that taking the focus does not disturb the user.
+static auto use_own_desktop() -> own_desktop
+{
+    const auto keys = key_state();
     // Another test process on the same desktop would take the focus away.
     const auto name = std::format(L"ProcessScopeTests{}", GetCurrentProcessId());
     wil::unique_hdesk desktop{CreateDesktopW(name.c_str(), nullptr, nullptr, 0, GENERIC_ALL, nullptr)};
     THROW_IF_WIN32_BOOL_FALSE(SetThreadDesktop(desktop.get()));
-    return desktop;
+    return {.keys = keys, .handle = std::move(desktop)};
 }
 
-static void run_on_own_desktop(stepped_window& target, const wil::unique_hdesk& desktop, const auto& action)
+static void run_on_own_desktop(stepped_window& target, const own_desktop& desktop, const auto& action)
 {
     // The window gives the focus to its table.
     SetFocus(target.window.handle());
+    // A key or mouse button that the user presses while the thread changes desktops would stay down.
+    auto keys = desktop.keys;
+    THROW_IF_WIN32_BOOL_FALSE(SetKeyboardState(keys.data()));
     run_with(target.window, [&target, &desktop, &action](HWND window) {
-        THROW_IF_WIN32_BOOL_FALSE(SetThreadDesktop(desktop.get()));
+        THROW_IF_WIN32_BOOL_FALSE(SetThreadDesktop(desktop.handle.get()));
         action(target, window);
     });
 }
@@ -1834,10 +1863,22 @@ static void run_with_focus(std::vector<collection_result> results, const auto& a
 
 static void change_row_count_with_focus()
 {
+    clear_key_state();
     run_with_focus(vector_of<collection_result>(
                        {snapshot_of({process(1, "a", 0), process(2, "b", 0), process(3, "c", 0)}),
                         snapshot_of({process(1, "a", 0), process(2, "b", 0), process(3, "c", 0), process(4, "d", 0)})}),
                    change_row_count);
+}
+
+static void start_with_stuck_button()
+{
+    hold_key(VK_SHIFT);
+    const auto desktop = use_own_desktop();
+    hold_key(VK_RBUTTON);
+    stepped_window target{.engine = {.results = vector_of<collection_result>({snapshot_of({})})}};
+    run_on_own_desktop(target, desktop, [](stepped_window& shown, HWND /*window*/) { wait_until_shown(shown); });
+    EXPECT_LT(GetKeyState(VK_SHIFT), 0);
+    EXPECT_EQ(key_state(), desktop.keys);
 }
 
 [[noreturn]] static void exit_after(const auto& test)
@@ -1851,6 +1892,11 @@ static void change_row_count_with_focus()
         std::println(stderr, "Line {}: {}", failure.line_number(), failure.message());
     }
     std::quick_exit(testing::Test::HasFailure() ? EXIT_FAILURE : EXIT_SUCCESS);
+}
+
+TEST(main_window, starts_on_its_own_desktop_with_only_the_requested_keys_down)
+{
+    EXPECT_EXIT(exit_after(start_with_stuck_button), testing::ExitedWithCode(EXIT_SUCCESS), "");
 }
 
 TEST(main_window, raises_no_focus_event_when_processes_join_or_leave)
@@ -1910,6 +1956,7 @@ static void update_under_screen_reader(stepped_window& target, HWND window)
 
 static void update_under_screen_reader_with_focus()
 {
+    clear_key_state();
     // In 100 ns ticks: half of one processor for a second.
     constexpr std::int64_t half = 5'000'000;
     constexpr std::uint32_t narrator = 5;
@@ -2308,6 +2355,7 @@ static void expect_no_leak(const used_resources& before, const used_resources& a
 
 static void change_everything_on_own_desktop()
 {
+    clear_key_state();
     // Programs that inspect the windows of the user would add objects to this process.
     const auto desktop = use_own_desktop();
     std::counting_semaphore<> captured{0};
@@ -2589,16 +2637,6 @@ static void run_on_own_window_station(std::vector<collection_result> results, co
         wait_until_shown(shown);
         action(shown, window);
     });
-}
-
-// The shortcuts and the table read these keys from the state of the thread.
-static void hold_key(std::size_t key)
-{
-    constexpr std::size_t key_count = 256;
-    constexpr BYTE is_down = 0x80;
-    std::array<BYTE, key_count> keys{};
-    keys.at(key) = is_down;
-    THROW_IF_WIN32_BOOL_FALSE(SetKeyboardState(keys.data()));
 }
 
 static void expect_open_menu(stepped_window& target, bool is_open)
@@ -3270,6 +3308,7 @@ static void refresh_with_lasting_problem(stepped_window& target, HWND window)
 
 static void refresh_with_lasting_problem_and_events()
 {
+    clear_key_state();
     constexpr std::size_t observations = 3;
     std::vector<collection_result> results;
     results.assign(observations, incomplete({process(1, "a", 0)}));
