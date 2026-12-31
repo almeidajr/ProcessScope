@@ -67,7 +67,7 @@ CustomChecks:
         Level: Warning
   - Name: sonar-s5008
     Query: |
-      match declaratorDecl(anyOf(hasType(pointerType(pointee(voidType()))),hasType(typedefNameDecl(hasAnyName("PVOID","LPVOID")))), unless(hasType(pointerType(pointee(autoType())))), unless(isInstantiated())).bind("x")
+      match declaratorDecl(anyOf(hasType(pointerType(pointee(voidType()))),hasType(typedefNameDecl(hasAnyName("PVOID","LPVOID")))), unless(hasType(pointerType(pointee(autoType())))), unless(isInstantiated()), unless(isImplicit())).bind("x")
     Diagnostic:
       - BindName: x
         Message: "sonar-s5008"
