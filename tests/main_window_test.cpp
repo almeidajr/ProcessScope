@@ -1292,10 +1292,13 @@ static void expect_darkness(HWND window, bool is_dark)
     const auto list = area_of(table);
     const auto header = area_of(child(table, WC_HEADERW));
     const auto status_line = area_of(child(window, STATUSCLASSNAMEW));
+    const auto box = area_of(filter_box(window));
     constexpr LONG inside = 4;
     const std::array places{std::pair{"command bar", POINT{.x = list.right - inside, .y = button.top}},
                             std::pair{"corner of a button", POINT{.x = button.left, .y = button.top}},
                             std::pair{"button", POINT{.x = button.left + inside, .y = button.top + inside}},
+                            std::pair{"filter box", POINT{.x = box.left + inside, .y = box.top + inside}},
+                            std::pair{"box border", POINT{.x = box.left, .y = (box.top + box.bottom) / 2}},
                             std::pair{"header", POINT{.x = header.left + inside, .y = header.top + inside}},
                             std::pair{"scroll bar", POINT{.x = list.right - 2, .y = (list.top + list.bottom) / 2}},
                             std::pair{"status line", POINT{.x = status_line.left + 2, .y = status_line.bottom - 2}}};
@@ -1321,6 +1324,29 @@ static void expect_readable_heading(HWND window, bool is_dark)
     EXPECT_TRUE(is_dark ? lightest > nearly_white : darkest < nearly_black);
 }
 
+// The theme of Windows colors the hint, and the window colors the text.
+static void expect_readable_filter_box(HWND window, bool is_dark)
+{
+    auto* const box = filter_box(window);
+    constexpr LONG border = 3;
+    // PrintWindow fails for the box alone.
+    const auto whole = area_of(window);
+    auto inside = area_of(box);
+    OffsetRect(&inside, -whole.left, -whole.top);
+    InflateRect(&inside, -border, -border);
+    const auto background = int{GetRValue(is_dark ? RGB(0x20, 0x20, 0x20) : GetSysColor(COLOR_WINDOW))};
+    const auto text = int{GetRValue(is_dark ? RGB(0xFF, 0xFF, 0xFF) : GetSysColor(COLOR_WINDOWTEXT))};
+    const auto [darkest, lightest] = reds_in(window, inside);
+    EXPECT_EQ(is_dark ? darkest : lightest, background);
+    // At least 4.5:1.
+    constexpr int light_enough = 0x87;
+    constexpr int dark_enough = 0x76;
+    EXPECT_TRUE(is_dark ? lightest >= light_enough : darkest <= dark_enough) << darkest << " to " << lightest;
+    SetWindowTextW(box, L"HHHH");
+    EXPECT_EQ(reds_in(window, inside), std::minmax({background, text}));
+    SetWindowTextW(box, L"");
+}
+
 TEST(main_window, follows_the_light_and_dark_setting)
 {
     if (!read_appearance().has_dark_theme)
@@ -1333,6 +1359,7 @@ TEST(main_window, follows_the_light_and_dark_setting)
             set_colors(target, is_dark);
             expect_darkness(window, is_dark);
             expect_readable_heading(window, is_dark);
+            expect_readable_filter_box(window, is_dark);
         }
     });
 }
@@ -1344,6 +1371,7 @@ TEST(main_window, stays_light_without_the_dark_theme)
         expect_darkness(window, false);
         EXPECT_EQ(background_of(child(window, WC_LISTVIEWW), 0), GetSysColor(COLOR_WINDOW));
         expect_readable_heading(window, false);
+        expect_readable_filter_box(window, false);
     });
 }
 
@@ -1354,6 +1382,7 @@ TEST(main_window, turns_everything_light_with_a_contrast_theme)
         set_mode(target, color_mode::contrast);
         expect_darkness(window, false);
         expect_readable_heading(window, false);
+        expect_readable_filter_box(window, false);
     });
 }
 

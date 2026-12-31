@@ -288,6 +288,10 @@ auto main_window::handle_message(UINT message, WPARAM wparam, LPARAM lparam) -> 
     case WM_CTLCOLORBTN:
         // The background around the buttons.
         return std::bit_cast<LRESULT>(brush_for(std::bit_cast<HDC>(wparam), background_of(style)));
+    case WM_CTLCOLOREDIT:
+        SetTextColor(std::bit_cast<HDC>(wparam), text_color_of(style));
+        SetBkColor(std::bit_cast<HDC>(wparam), background_of(style));
+        return std::bit_cast<LRESULT>(brush_for(std::bit_cast<HDC>(wparam), background_of(style)));
     case WM_DRAWITEM:
         draw_message(*std::bit_cast<const DRAWITEMSTRUCT*>(lparam));
         return TRUE;
@@ -507,6 +511,7 @@ void main_window::apply_colors() const
         set_control_theme(control, style.colors.mode);
     }
     set_bar_theme(status_line, is_dark);
+    set_bar_theme(filter_box, is_dark);
     table->apply_colors(style.colors);
     set_menu_theme(is_dark);
     const BOOL has_dark_title = is_dark ? TRUE : FALSE;
