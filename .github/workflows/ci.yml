@@ -10,6 +10,11 @@ on:
 permissions:
   contents: read
 
+# SonarQube fails when overlapping runs of a PR upload their analyses out of order.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
 jobs:
   conventional-commit:
     name: Conventional Commit
