@@ -11,10 +11,9 @@ git rev-parse HEAD
 Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' | Select-Object CurrentBuild, UBR, DisplayVersion
 whoami /groups
 whoami /priv
-cmake --preset x64-release && cmake --build --preset x64-release --target ProcessScope
-cl /nologo /O2 /MD /EHsc /std:c++23 /W4 /WX /permissive- /utf-8 /DNOMINMAX /DUNICODE /D_UNICODE /DWIN32_LEAN_AND_MEAN /Isrc /Iout/build/x64-release/vcpkg_installed/x64-windows/include docs/research/verify.cpp out/build/x64-release/snapshot.lib /Foout/verify.obj /Feout/verify.exe
-Copy-Item out/verify.exe out/prova-雪.exe -Force
-./out/verify.exe > out/results.txt
+cmake --preset x64-release && cmake --build --preset x64-release --target ProcessScope verify
+Copy-Item out/build/x64-release/verify.exe out/prova-雪.exe -Force
+./out/build/x64-release/verify.exe > out/results.txt
 $LASTEXITCODE
 Get-Content out/results.txt
 ```

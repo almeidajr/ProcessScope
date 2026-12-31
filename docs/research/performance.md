@@ -39,10 +39,9 @@ Follow the [build prerequisites](../../README.md#build-and-run). From a non-elev
 
 ```powershell
 cmake --preset x64-release
-cmake --build --preset x64-release --target snapshot
-cl /nologo /O2 /MD /EHsc /std:c++23 /W4 /WX /permissive- /utf-8 /DNOMINMAX /DUNICODE /D_UNICODE /DWIN32_LEAN_AND_MEAN /Isrc docs/research/performance.cpp out/build/x64-release/snapshot.lib /Foout/performance.obj /Feout/performance.exe
+cmake --build --preset x64-release --target performance
 
-$idle = [System.Diagnostics.ProcessStartInfo]::new((Resolve-Path ./out/performance.exe).Path, '--idle')
+$idle = [System.Diagnostics.ProcessStartInfo]::new((Resolve-Path ./out/build/x64-release/performance.exe).Path, '--idle')
 $idle.UseShellExecute = $false
 $idle.CreateNoWindow = $true
 foreach ($run in 1, 2) {
@@ -54,7 +53,7 @@ foreach ($run in 1, 2) {
             }
             Start-Sleep -Seconds 2
             "Run $run, $load idle children"
-            ./out/performance.exe
+            ./out/build/x64-release/performance.exe
             if ($LASTEXITCODE -ne 0 -or $children.HasExited -contains $true) {
                 throw 'Probe failed or child exited early'
             }

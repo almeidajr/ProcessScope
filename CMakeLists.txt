@@ -37,6 +37,7 @@ target_link_libraries(ProcessScope PRIVATE snapshot)
 target_link_libraries(snapshot PRIVATE mincore comctl32 uxtheme dwmapi uiautomationcore)
 enable_testing()
 add_subdirectory(tests)
+add_subdirectory(docs/research)
 
 foreach(target IN ITEMS ProcessScope ProcessScopeTests)
     set(resource "${CMAKE_CURRENT_BINARY_DIR}/${target}.rc")
@@ -47,7 +48,7 @@ foreach(target IN ITEMS ProcessScope ProcessScopeTests)
     target_sources(${target} PRIVATE "${resource}")
 endforeach()
 
-foreach(target IN ITEMS ProcessScope ProcessScopeTests snapshot)
+foreach(target IN ITEMS ProcessScope ProcessScopeTests snapshot accuracy overhead performance verify)
     target_compile_features(${target}
         PRIVATE cxx_std_23
     )
