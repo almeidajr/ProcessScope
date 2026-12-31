@@ -40,6 +40,9 @@ class process_table
     // To place and focus the table.
     [[nodiscard]] auto handle() const -> HWND;
 
+    // The height that shows this many rows below the header.
+    [[nodiscard]] auto height_of(int rows) const -> int;
+
     // Changes only what differs from what is shown.
     void show();
 

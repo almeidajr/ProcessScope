@@ -353,7 +353,6 @@ void main_window::open_table_menu(LPARAM lparam)
 {
     view.set_menu_open(true, api.clock.now());
     refresh();
-    // Returns after the menu has closed, and possibly also the window.
     const auto command = table->open_menu(lparam);
     view.set_menu_open(false, api.clock.now());
     refresh();
@@ -537,12 +536,10 @@ void main_window::draw_message(const DRAWITEMSTRUCT& drawing) const
 
 void main_window::limit_size(MINMAXINFO& limits) const
 {
-    // The list adds one row, which leaves room for a horizontal scroll bar.
-    constexpr WPARAM rows = 3;
-    const auto table_size = SendMessageW(table->handle(), LVM_APPROXIMATEVIEWRECT, rows, MAKELPARAM(-1, -1));
+    constexpr int rows = 3;
     const auto [width, height] = smallest_client_area(style, {.status_line = height_of(status_line),
                                                               .message_text = line_height(fonts.text.get()),
-                                                              .table_rows = HIWORD(table_size)});
+                                                              .table_rows = table->height_of(rows)});
     RECT frame{.left = 0, .top = 0, .right = width, .bottom = height};
     THROW_IF_WIN32_BOOL_FALSE(AdjustWindowRectExForDpi(&frame, WS_OVERLAPPEDWINDOW, FALSE, 0, settings.display_dpi));
     limits.ptMinTrackSize.x = frame.right - frame.left;

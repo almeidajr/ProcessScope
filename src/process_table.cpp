@@ -251,6 +251,12 @@ auto process_table::handle() const -> HWND
     return table;
 }
 
+auto process_table::height_of(int rows) const -> int
+{
+    // The list adds one row, which leaves room for a horizontal scroll bar.
+    return HIWORD(SendMessageW(table, LVM_APPROXIMATEVIEWRECT, static_cast<WPARAM>(rows), MAKELPARAM(-1, -1)));
+}
+
 void process_table::show()
 {
     show_rows();

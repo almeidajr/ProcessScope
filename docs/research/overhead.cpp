@@ -818,7 +818,7 @@ auto check_gui_overhead(std::chrono::seconds duration) -> bool
         std::this_thread::sleep_for(gui_settling_time);
         const auto share = measure_shares(std::array{gui.program.process.get()}, duration, cycle_rate).front();
         std::println("Interval {}, {}", interval, duration);
-        print_share("ProcessScopeGui.exe", share);
+        print_share("ProcessScope.exe", share);
         const bool is_shown = check_window(gui.window);
         return check(std::max(share.by_cycles, share.by_times) <= limit,
                      std::format("the program uses at most {}% of the machine by either measure", limit)) &&
