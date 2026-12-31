@@ -96,16 +96,21 @@ auto main_window::handle() const -> HWND
 void main_window::run(int show_command)
 {
     std::array keys{ACCEL{.fVirt = FVIRTKEY, .key = VK_F5, .cmd = update_row_order},
+                    ACCEL{.fVirt = FVIRTKEY | FCONTROL, .key = 'F', .cmd = go_to_filter_box},
                     ACCEL{.fVirt = FVIRTKEY | FCONTROL, .key = 'C', .cmd = copy_selected_row}};
     const wil::unique_haccel shortcuts{CreateAcceleratorTableW(keys.data(), static_cast<int>(keys.size()))};
     THROW_LAST_ERROR_IF_NULL(shortcuts);
+    // In the filter box, Ctrl+C belongs to its text.
+    keys.back() = {.fVirt = FVIRTKEY, .key = VK_DOWN, .cmd = go_to_table};
+    const wil::unique_haccel box_shortcuts{CreateAcceleratorTableW(keys.data(), static_cast<int>(keys.size()))};
+    THROW_LAST_ERROR_IF_NULL(box_shortcuts);
     ShowWindow(window, show_command);
     MSG message{};
     while (GetMessageW(&message, nullptr, 0, 0) > 0)
     {
-        // IsDialogMessageW handles Tab, Enter and the underlined characters of the buttons.
-        if (TranslateAcceleratorW(window, shortcuts.get(), &message) == 0 &&
-            IsDialogMessageW(window, &message) == FALSE)
+        auto* const active = message.hwnd == filter_box ? box_shortcuts.get() : shortcuts.get();
+        // IsDialogMessageW handles Tab, Enter, Esc and the underlined characters of the buttons.
+        if (TranslateAcceleratorW(window, active, &message) == 0 && IsDialogMessageW(window, &message) == FALSE)
         {
             TranslateMessage(&message);
             DispatchMessageW(&message);
@@ -187,6 +192,16 @@ static auto settings_from(const windows_appearance& appearance, unsigned display
             .has_dark_theme = appearance.has_dark_theme};
 }
 
+static auto command_of(WPARAM wparam) -> WORD
+{
+    if (wparam == MAKEWPARAM(filter_box_number, EN_CHANGE))
+    {
+        return apply_typed_filter;
+    }
+    // Enter in the filter box arrives with the number of the box, like its notifications, but without their code.
+    return wparam == filter_box_number ? go_to_table : LOWORD(wparam);
+}
+
 auto main_window::handle_message(UINT message, WPARAM wparam, LPARAM lparam) -> std::optional<LRESULT>
 {
     if (message == WM_DESTROY)
@@ -194,8 +209,11 @@ auto main_window::handle_message(UINT message, WPARAM wparam, LPARAM lparam) -> 
         theme = nullptr;
         // Waits for a running capture.
         worker = nullptr;
-        accessible_names->ClearHwndProps(interval_button, static_cast<DWORD>(OBJID_CLIENT), CHILDID_SELF,
-                                         &PROPID_ACC_NAME, 1);
+        for (auto* const control : {interval_button, filter_box})
+        {
+            accessible_names->ClearHwndProps(control, static_cast<DWORD>(OBJID_CLIENT), CHILDID_SELF, &PROPID_ACC_NAME,
+                                             1);
+        }
         accessible_names->ClearHwndProps(message_bar, static_cast<DWORD>(OBJID_CLIENT), CHILDID_SELF,
                                          &LiveSetting_Property_GUID, 1);
         PostQuitMessage(EXIT_SUCCESS);
@@ -270,8 +288,12 @@ auto main_window::handle_message(UINT message, WPARAM wparam, LPARAM lparam) -> 
     case WM_ERASEBKGND:
         fill_background(window, std::bit_cast<HDC>(wparam), background_of(style));
         return TRUE;
+    case WM_CTLCOLOREDIT:
+        SetTextColor(std::bit_cast<HDC>(wparam), text_color_of(style));
+        SetBkColor(std::bit_cast<HDC>(wparam), background_of(style));
+        [[fallthrough]];
     case WM_CTLCOLORBTN:
-        // The background around the buttons.
+        // For a button, the background around it.
         return std::bit_cast<LRESULT>(brush_for(std::bit_cast<HDC>(wparam), background_of(style)));
     case WM_DRAWITEM:
         draw_message(*std::bit_cast<const DRAWITEMSTRUCT*>(lparam));
@@ -280,7 +302,7 @@ auto main_window::handle_message(UINT message, WPARAM wparam, LPARAM lparam) -> 
         // The table can already notify the window while it is being created.
         return table ? table->answer(lparam) : std::nullopt;
     case WM_COMMAND:
-        return handle_command(LOWORD(wparam));
+        return handle_command(command_of(wparam));
     case WM_CONTEXTMENU:
         // The table also asks for its header.
         if (std::bit_cast<HWND>(wparam) != table->handle())
@@ -327,6 +349,24 @@ auto main_window::handle_command(WORD command) -> std::optional<LRESULT>
     case copy_selected_row:
         copy_row();
         return 0;
+    case apply_typed_filter:
+        apply_filter();
+        return 0;
+    case go_to_filter_box:
+        SendMessageW(filter_box, EM_SETSEL, 0, -1);
+        SetFocus(filter_box);
+        return 0;
+    case IDCANCEL:
+        // Esc arrives as this command from every control.
+        if (GetFocus() != filter_box)
+        {
+            return std::nullopt;
+        }
+        SetWindowTextW(filter_box, L"");
+        [[fallthrough]];
+    case go_to_table:
+        SetFocus(table->handle());
+        return 0;
     case pause_or_resume_command:
         change_session(view.pause_or_resume(api.clock.now()));
         refresh();
@@ -345,6 +385,16 @@ auto main_window::handle_command(WORD command) -> std::optional<LRESULT>
     change_session(view.choose_interval(std::size_t{command} - first_interval_command));
     refresh();
     return 0;
+}
+
+void main_window::apply_filter()
+{
+    const auto announcement = view.filter_by(to_utf8(text_of(filter_box)), api.clock.now());
+    refresh();
+    if (announcement.has_value())
+    {
+        announce(window, to_utf16(*announcement));
+    }
 }
 
 void main_window::open_table_menu(LPARAM lparam)
@@ -389,12 +439,24 @@ static auto create_button(HWND parent, WORD command) -> HWND
     return button;
 }
 
+static void set_accessible_name(IAccPropServices& names, HWND control, std::string_view name)
+{
+    THROW_IF_FAILED(names.SetHwndPropStr(control, static_cast<DWORD>(OBJID_CLIENT), CHILDID_SELF, PROPID_ACC_NAME,
+                                         to_utf16(name).c_str()));
+}
+
 void main_window::create_controls()
 {
     constexpr INITCOMMONCONTROLSEX classes{.dwSize = sizeof(classes), .dwICC = ICC_LISTVIEW_CLASSES | ICC_BAR_CLASSES};
     THROW_IF_WIN32_BOOL_FALSE(InitCommonControlsEx(&classes));
     pause_button = create_button(window, pause_or_resume_command);
     interval_button = create_button(window, choose_interval_command);
+    filter_box = create_control(window, WC_EDITW, WS_GROUP | WS_TABSTOP | ES_AUTOHSCROLL);
+    SetWindowLongPtrW(filter_box, GWLP_ID, filter_box_number);
+    // The theme of Windows draws the border only for this style.
+    SetWindowLongPtrW(filter_box, GWL_EXSTYLE, WS_EX_CLIENTEDGE);
+    SendMessageW(filter_box, EM_SETCUEBANNER, TRUE, std::bit_cast<LPARAM>(to_utf16(filter_box_hint).c_str()));
+    set_accessible_name(*accessible_names, filter_box, filter_box_text);
     table = std::make_unique<process_table>(window, view, style);
     status_line = create_control(window, STATUSCLASSNAMEW, SBARS_SIZEGRIP);
     message_bar = create_control(window, WC_STATICW, SS_OWNERDRAW | SS_NOPREFIX);
@@ -415,12 +477,18 @@ void main_window::open_at_default_size()
     THROW_IF_WIN32_BOOL_FALSE(GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &monitor));
     const auto& screen = monitor.rcWork;
     // Windows has chosen a position for another size.
-    auto area = area_of(window);
-    area.left = std::clamp(area.left, screen.left, std::max(screen.left, screen.right - initial.window_width));
-    area.top = std::clamp(area.top, screen.top, std::max(screen.top, screen.bottom - initial.window_height));
-    area.right = std::min(area.left + initial.window_width, screen.right);
-    area.bottom = std::min(area.top + initial.window_height, screen.bottom);
-    apply_style(area);
+    const auto chosen = area_of(window);
+    apply_style({.left = screen.left,
+                 .top = screen.top,
+                 .right = std::min(screen.left + initial.window_width, screen.right),
+                 .bottom = std::min(screen.top + initial.window_height, screen.bottom)});
+    // With large text, the window is now larger than its default size.
+    const auto area = area_of(window);
+    const auto left =
+        std::clamp(chosen.left, screen.left, std::max(screen.left, screen.right - area.right + area.left));
+    const auto top = std::clamp(chosen.top, screen.top, std::max(screen.top, screen.bottom - area.bottom + area.top));
+    THROW_IF_WIN32_BOOL_FALSE(
+        SetWindowPos(window, nullptr, left, top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE));
     apply_colors();
 }
 
@@ -440,7 +508,7 @@ void main_window::apply_style(const RECT& area)
     fonts.icons = create_font(style.icons);
     auto text = create_font(style.text);
     auto numbers = create_font(style.numbers);
-    for (auto* const control : {pause_button, interval_button, status_line})
+    for (auto* const control : {pause_button, interval_button, filter_box, status_line})
     {
         SendMessageW(control, WM_SETFONT, std::bit_cast<WPARAM>(text.get()), TRUE);
     }
@@ -464,6 +532,7 @@ void main_window::apply_colors() const
         set_control_theme(control, style.colors.mode);
     }
     set_bar_theme(status_line, is_dark);
+    set_bar_theme(filter_box, is_dark);
     table->apply_colors(style.colors);
     set_menu_theme(is_dark);
     const BOOL has_dark_title = is_dark ? TRUE : FALSE;
@@ -563,7 +632,8 @@ void main_window::lay_out() const
     const auto layout = arrange_controls(style, {.width = client.right, .height = client.bottom}, heights);
     for (const auto& [control, area] :
          {std::pair{table->handle(), layout.table}, std::pair{message_bar, layout.message_bar},
-          std::pair{pause_button, layout.pause_button}, std::pair{interval_button, layout.interval_button}})
+          std::pair{pause_button, layout.pause_button}, std::pair{interval_button, layout.interval_button},
+          std::pair{filter_box, layout.filter_box}})
     {
         THROW_IF_WIN32_BOOL_FALSE(SetWindowPos(control, nullptr, area.left, area.top, area.width, area.height,
                                                SWP_NOZORDER | SWP_NOACTIVATE));
@@ -689,8 +759,7 @@ void main_window::show_interval() const
         return;
     }
     // Before the text, whose change makes screen readers ask for the name.
-    THROW_IF_FAILED(accessible_names->SetHwndPropStr(interval_button, static_cast<DWORD>(OBJID_CLIENT), CHILDID_SELF,
-                                                     PROPID_ACC_NAME, to_utf16(name).c_str()));
+    set_accessible_name(*accessible_names, interval_button, name);
     SetWindowTextW(interval_button, text.c_str());
 }
 

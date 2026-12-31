@@ -66,6 +66,8 @@ struct window_style
     int button_margin = 0;
     int pause_button_width = 0;
     int interval_button_width = 0;
+    int filter_box_width = 0;
+    int filter_box_height = 0;
     // At the left and right of the message bar.
     int message_margin = 0;
     // Between its icon and its text.
@@ -112,6 +114,7 @@ struct window_layout
 {
     control_area pause_button;
     control_area interval_button;
+    control_area filter_box;
     control_area table;
     // Without a message, it has no height.
     control_area message_bar;

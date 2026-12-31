@@ -31,7 +31,7 @@ set_source_files_properties(src/system_theme.cpp PROPERTIES COMPILE_DEFINITIONS 
 add_executable(ProcessScope WIN32 src/main.cpp src/ProcessScope.manifest)
 target_link_libraries(ProcessScope PRIVATE snapshot)
 # QueryInterruptTime is not in kernel32.lib.
-target_link_libraries(snapshot PRIVATE mincore comctl32 uxtheme dwmapi)
+target_link_libraries(snapshot PRIVATE mincore comctl32 uxtheme dwmapi uiautomationcore)
 enable_testing()
 add_subdirectory(tests)
 

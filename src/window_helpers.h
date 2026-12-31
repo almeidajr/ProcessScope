@@ -8,6 +8,7 @@
 
 // Invalid text becomes replacement characters.
 auto to_utf16(std::string_view text) -> std::wstring;
+auto to_utf8(std::wstring_view text) -> std::string;
 
 // Takes 0xRRGGBB.
 auto to_colorref(std::uint32_t color) -> COLORREF;
@@ -29,3 +30,6 @@ auto text_of(HWND window) -> std::wstring;
 
 // Does nothing if the window already has the text.
 void show_text(HWND window, const std::wstring& text);
+
+// Makes screen readers say the text in place of an earlier one that they have not finished.
+void announce(HWND window, const std::wstring& text);

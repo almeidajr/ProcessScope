@@ -6,12 +6,18 @@
 inline constexpr WORD update_row_order = 100;
 inline constexpr WORD pause_or_resume_command = 101;
 inline constexpr WORD choose_interval_command = 102;
+inline constexpr WORD go_to_filter_box = 103;
+inline constexpr WORD go_to_table = 104;
+inline constexpr WORD apply_typed_filter = 105;
 // The first of interval_choices. The others follow in their order.
 inline constexpr WORD first_interval_command = 110;
 inline constexpr WORD copy_selected_row = 120;
 static_assert(first_interval_command + interval_choices.size() <= copy_selected_row);
 // Sorts by the first column. The others follow in their order. The table also sends these for a clicked heading.
 inline constexpr WORD first_sort_command = 130;
+// Not a command: the notifications of the filter box and Enter in it arrive with this number.
+inline constexpr WORD filter_box_number = 140;
+static_assert(first_sort_command + table_headings.size() <= filter_box_number);
 
 // The messages of the window, without data. Dialog functions use the first WM_USER numbers.
 

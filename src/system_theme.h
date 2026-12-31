@@ -27,7 +27,7 @@ struct settings_reader
 // For the table with its scroll bars, and for buttons.
 void set_control_theme(HWND control, color_mode mode);
 
-// For the header of the table and the status line. The dark one leaves the text of the header black.
+// For the header of the table, the status line and the filter box. The dark one leaves the text of the header black.
 void set_bar_theme(HWND bar, bool is_dark);
 
 // For all popup menus of the program. They stay light if Windows lacks one of the undocumented functions.

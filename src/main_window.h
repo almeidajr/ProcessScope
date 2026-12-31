@@ -55,6 +55,7 @@ class main_window
     auto handle_message(UINT message, WPARAM wparam, LPARAM lparam) -> std::optional<LRESULT>;
     auto handle_command(WORD command) -> std::optional<LRESULT>;
 
+    void apply_filter();
     // Takes the LPARAM of WM_CONTEXTMENU.
     void open_table_menu(LPARAM lparam);
     void copy_row() const;
@@ -85,7 +86,8 @@ class main_window
     HWND window = nullptr;
     HWND pause_button = nullptr;
     HWND interval_button = nullptr;
-    // Gives the interval button a name without the arrow, and makes the message bar a live region.
+    HWND filter_box = nullptr;
+    // Also makes the message bar a live region.
     wil::com_ptr<IAccPropServices> accessible_names =
         wil::CoCreateInstance<CAccPropServices, IAccPropServices>(CLSCTX_INPROC_SERVER);
     // Exists from WM_CREATE on. A menu can return to it after the window has closed.

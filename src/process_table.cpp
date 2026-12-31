@@ -26,22 +26,6 @@
 static constexpr UINT_PTR input_reporter = 1;
 static constexpr UINT_PTR header_connector = 2;
 
-// Invalid text becomes replacement characters.
-static auto to_utf8(std::wstring_view text) -> std::string
-{
-    if (text.empty())
-    {
-        return {};
-    }
-    constexpr std::size_t max_bytes_per_unit = 3;
-    std::string result(text.size() * max_bytes_per_unit, '\0');
-    const int size = WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), result.data(),
-                                         static_cast<int>(result.size()), nullptr, nullptr);
-    THROW_LAST_ERROR_IF(size == 0);
-    result.resize(static_cast<std::size_t>(size), '\0');
-    return result;
-}
-
 static auto system_index(system_color color) -> int
 {
     using enum system_color;
@@ -70,15 +54,15 @@ static auto table_header(HWND table) -> HWND
     return std::bit_cast<HWND>(SendMessageW(table, LVM_GETHEADER, 0, 0));
 }
 
-static void fill_cell(const std::vector<table_row>& rows, LVITEMW& item)
+static void fill_cell(const monitoring_view& view, LVITEMW& item)
 {
     const auto row = static_cast<std::size_t>(item.iItem);
     // While rows are being removed, the list can still ask for one of them.
-    if ((item.mask & LVIF_TEXT) == 0 || row >= rows.size())
+    if ((item.mask & LVIF_TEXT) == 0 || row >= view.rows().size())
     {
         return;
     }
-    auto text = to_utf16(rows.at(row).cells.at(static_cast<std::size_t>(item.iSubItem)));
+    auto text = to_utf16(view.row_at(row).cells.at(static_cast<std::size_t>(item.iSubItem)));
     text.resize(std::min(text.size(), static_cast<std::size_t>(item.cchTextMax) - 1), L'\0');
     std::ranges::copy_n(text.c_str(), std::ssize(text) + 1, item.pszText);
 }
@@ -88,15 +72,15 @@ static auto is_selected(const NMCUSTOMDRAW& drawing) -> bool
     return SendMessageW(drawing.hdr.hwndFrom, LVM_GETITEMSTATE, drawing.dwItemSpec, LVIS_SELECTED) != 0;
 }
 
-static void color_row(const std::vector<table_row>& rows, const window_style& style, NMLVCUSTOMDRAW& drawing)
+static void color_row(const monitoring_view& view, const window_style& style, NMLVCUSTOMDRAW& drawing)
 {
     const auto row = drawing.nmcd.dwItemSpec;
-    if (drawing.nmcd.dwDrawStage != CDDS_ITEMPREPAINT || row >= rows.size())
+    if (drawing.nmcd.dwDrawStage != CDDS_ITEMPREPAINT || row >= view.rows().size())
     {
         return;
     }
     const bool is_highlighted = is_selected(drawing.nmcd) && GetFocus() == drawing.nmcd.hdr.hwndFrom;
-    const auto [text, background] = choose_row_style(style.colors, rows.at(row).mark, is_highlighted);
+    const auto [text, background] = choose_row_style(style.colors, view.row_at(row).mark, is_highlighted);
     drawing.clrText = look_up(text);
     drawing.clrTextBk = look_up(background);
     if (style.colors.mode == color_mode::contrast)
@@ -222,7 +206,7 @@ static auto CALLBACK connect_header(HWND table, UINT message, WPARAM wparam, LPA
 process_table::process_table(HWND window, monitoring_view& shown_view, const window_style& initial_style)
     : view{shown_view}, style{initial_style},
       // Screen readers take the name of the table from the text control created just before it.
-      label{create_control(window, WC_STATICW, 0)},
+      label{create_control(window, WC_STATICW, SS_NOPREFIX)},
       table{create_control(window, WC_LISTVIEWW,
                            WS_GROUP | WS_TABSTOP | LVS_REPORT | LVS_OWNERDATA | LVS_SHOWSELALWAYS | LVS_SINGLESEL)}
 {
@@ -314,8 +298,7 @@ static void move_position(HWND table, table_position target)
 
 void process_table::show_rows()
 {
-    const auto& rows = view.rows();
-    const auto count = rows.size();
+    const auto count = view.rows().size();
     const auto shown = static_cast<std::size_t>(SendMessageW(table, LVM_GETITEMCOUNT, 0, 0));
     // LVM_SETITEMCOUNT would raise a focus event. Only one of the loops has work to do.
     for (const auto row : std::views::iota(std::min(count, shown), count))
@@ -333,7 +316,7 @@ void process_table::show_rows()
     shown_rows.resize(count);
     for (const auto index : std::views::iota(std::size_t{0}, count))
     {
-        const auto& row = rows.at(index);
+        const auto& row = view.row_at(index);
         if (auto& last = shown_rows.at(index); last.mark != row.mark || last.cells != row.cells)
         {
             last = {.cells = row.cells, .mark = row.mark};
@@ -344,7 +327,13 @@ void process_table::show_rows()
 
 void process_table::show_sorting() const
 {
-    show_text(label, to_utf16(view.table_name()));
+    auto name = to_utf16(view.table_name());
+    // Windows leaves the first & out of the accessible name, as if it marked an access key.
+    if (const auto first = name.find(L'&', 0); first != std::wstring::npos)
+    {
+        name.insert(first, 1, L'&');
+    }
+    show_text(label, name);
     const auto& [sorted, is_descending] = view.sorting();
     auto* const header = table_header(table);
     for (std::size_t index = 0; index < table_headings.size(); ++index)
@@ -377,10 +366,10 @@ auto process_table::answer(LPARAM lparam) -> std::optional<LRESULT>
     switch (header.code)
     {
     case LVN_GETDISPINFOW:
-        fill_cell(view.rows(), std::bit_cast<NMLVDISPINFOW*>(lparam)->item);
+        fill_cell(view, std::bit_cast<NMLVDISPINFOW*>(lparam)->item);
         return 0;
     case NM_CUSTOMDRAW:
-        color_row(view.rows(), style, *std::bit_cast<NMLVCUSTOMDRAW*>(lparam));
+        color_row(view, style, *std::bit_cast<NMLVCUSTOMDRAW*>(lparam));
         outline_selection(*std::bit_cast<const NMCUSTOMDRAW*>(lparam), style);
         return draw_cell(*std::bit_cast<const NMLVCUSTOMDRAW*>(lparam), fonts.text, fonts.numbers);
     case LVN_COLUMNCLICK:

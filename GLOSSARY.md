@@ -27,6 +27,13 @@ no **Process Snapshot**.
 The set of process entries returned by one Windows capture, including entries
 for processes that exit before the snapshot is displayed.
 
+**Process Filter**
+
+The text that limits which processes the table shows. A process matches if its
+name contains the text or its PID starts with it. It does not change what is
+captured.
+_Avoid_ Search, query
+
 **Process Instance**
 
 One execution of a process from creation to exit.

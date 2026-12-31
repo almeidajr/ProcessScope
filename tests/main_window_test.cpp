@@ -43,6 +43,7 @@
 #include <stop_token>
 #include <string>
 #include <string_view>
+#include <strsafe.h>
 #include <system_error>
 #include <thread>
 #include <tuple>
@@ -55,6 +56,7 @@
 #include <wil/windowing.h>
 #include <wrl/client.h>
 #include <wrl/implements.h>
+#include <wtypes.h>
 #include <wtypesbase.h>
 
 using namespace std::chrono_literals;
@@ -323,6 +325,11 @@ static auto interval_button(HWND window) -> HWND
     return THROW_LAST_ERROR_IF_NULL(FindWindowExW(window, pause_button(window), WC_BUTTONW, nullptr));
 }
 
+static auto filter_box(HWND window) -> HWND
+{
+    return child(window, WC_EDITW);
+}
+
 static constexpr std::size_t longest_text = 300;
 
 static auto text_of(HWND window) -> std::wstring
@@ -567,8 +574,10 @@ static void change_display_scale(HWND window, WORD dpi, RECT suggested)
     SendMessageW(window, WM_DPICHANGED, MAKEWPARAM(dpi, dpi), std::bit_cast<LPARAM>(&suggested));
 }
 
+static constexpr WORD medium_dpi = 144;
 static constexpr WORD double_dpi = 192;
 static constexpr unsigned normal_text = 100;
+static constexpr unsigned large_text = 150;
 static constexpr unsigned largest_text = 225;
 // Fits on the small display of a build server.
 static constexpr RECT suggested_area{.left = 40, .top = 40, .right = 940, .bottom = 740};
@@ -597,6 +606,8 @@ TEST(main_window, follows_the_display_scale_and_area_from_the_message)
         const auto [large_header, large_status_line] = header_and_status_line_heights(handle);
         EXPECT_GT(large_header, header * 3 / 2);
         EXPECT_GT(large_status_line, status_line * 3 / 2);
+        // At a larger scale, the smallest window is wider than this area.
+        change_display_scale(handle, medium_dpi, suggested_area);
         expect_area(area_of(handle), suggested_area);
     });
 }
@@ -606,9 +617,12 @@ TEST(main_window, follows_the_text_size)
     stepped_window target{.engine = {.results = vector_of<collection_result>({snapshot_of({})})}};
     run_with(target.window, [&target](HWND handle) {
         change_display_scale(handle, USER_DEFAULT_SCREEN_DPI, suggested_area);
+        set_text_size(target, large_text);
+        expect_area(area_of(handle), suggested_area);
         set_text_size(target, largest_text);
         EXPECT_EQ(cell_style(handle), expected_style(32, {900, 216, 180, 315, 315}));
-        expect_area(area_of(handle), suggested_area);
+        // The command bar no longer fits.
+        EXPECT_GT(area_of(handle).right, suggested_area.right);
         set_text_size(target, normal_text);
         EXPECT_EQ(cell_style(handle), expected_style(14, {400, 96, 80, 140, 140}));
     });
@@ -616,8 +630,8 @@ TEST(main_window, follows_the_text_size)
 
 static auto placed_controls(HWND window) -> std::vector<HWND>
 {
-    return vector_of(
-        {pause_button(window), interval_button(window), child(window, WC_LISTVIEWW), child(window, STATUSCLASSNAMEW)});
+    return vector_of({pause_button(window), interval_button(window), filter_box(window), child(window, WC_LISTVIEWW),
+                      child(window, STATUSCLASSNAMEW)});
 }
 
 static auto areas_of_controls(HWND window) -> std::vector<std::array<LONG, 4>>
@@ -693,6 +707,14 @@ static auto visible_row_count(HWND window) -> LRESULT
     return SendMessageW(child(window, WC_LISTVIEWW), LVM_GETCOUNTPERPAGE, 0, 0);
 }
 
+static void expect_inside_window(HWND control)
+{
+    const auto place = area_of(control);
+    const auto window = area_of(GetParent(control));
+    EXPECT_GT(place.left, window.left);
+    EXPECT_LT(place.right, window.right);
+}
+
 static void expect_to_fit(HWND button)
 {
     SIZE text{};
@@ -702,9 +724,25 @@ static void expect_to_fit(HWND button)
     const auto place = area_of(button);
     EXPECT_LE(text.cx, place.right - place.left);
     EXPECT_LE(text.cy, place.bottom - place.top);
-    const auto window = area_of(GetParent(button));
-    EXPECT_GT(place.left, window.left);
-    EXPECT_LT(place.right, window.right);
+    expect_inside_window(button);
+}
+
+static void expect_filter_box_to_fit(HWND window)
+{
+    auto* const box = filter_box(window);
+    const auto canvas = wil::GetDC(box);
+    const auto selected = wil::SelectObject(canvas.get(), std::bit_cast<HFONT>(SendMessageW(box, WM_GETFONT, 0, 0)));
+    constexpr std::wstring_view hint = L"Filter by name or PID (Ctrl+F)";
+    SIZE text{};
+    THROW_IF_WIN32_BOOL_FALSE(GetTextExtentPoint32W(canvas.get(), hint.data(), static_cast<int>(hint.size()), &text));
+    RECT place{};
+    THROW_IF_WIN32_BOOL_FALSE(GetClientRect(box, &place));
+    const auto height = place.bottom;
+    // Without the margins.
+    SendMessageW(box, EM_GETRECT, 0, std::bit_cast<LPARAM>(&place));
+    EXPECT_LE(text.cx, place.right - place.left);
+    EXPECT_LE(place.top + text.cy, height);
+    expect_inside_window(box);
 }
 
 static void expect_both_buttons_to_fit(HWND window)
@@ -758,15 +796,20 @@ static void resize(HWND window, SIZE size)
 
 static constexpr SIZE smallest{.cx = 1, .cy = 1};
 
-TEST(main_window, always_has_room_for_the_buttons)
+TEST(main_window, always_has_room_for_the_command_bar)
 {
     run_after({snapshot_of({})}, [](stepped_window& target, HWND handle) {
-        resize(handle, smallest);
-        expect_both_buttons_to_fit(handle);
-        set_text_size(target, largest_text);
-        change_display_scale(handle, double_dpi, suggested_area);
-        resize(handle, smallest);
-        expect_both_buttons_to_fit(handle);
+        for (const auto dpi : {WORD{USER_DEFAULT_SCREEN_DPI}, medium_dpi, double_dpi})
+        {
+            for (const auto text_size : {normal_text, largest_text})
+            {
+                set_text_size(target, text_size);
+                change_display_scale(handle, dpi, suggested_area);
+                resize(handle, smallest);
+                expect_both_buttons_to_fit(handle);
+                expect_filter_box_to_fit(handle);
+            }
+        }
     });
 }
 
@@ -853,14 +896,19 @@ TEST(main_window, grows_the_message_bar_upwards_without_moving_a_row)
     run_with(target.window, [&target](HWND window) { grow_message_bar(target, window); });
 }
 
+static auto work_area(HWND window) -> RECT
+{
+    MONITORINFO monitor{};
+    monitor.cbSize = sizeof(monitor);
+    THROW_IF_WIN32_BOOL_FALSE(GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &monitor));
+    return monitor.rcWork;
+}
+
 TEST(main_window, opens_at_its_default_size_or_as_large_as_the_screen_allows)
 {
     main_window window{quiet_api(), {}};
     run_with(window, [](HWND handle) {
-        MONITORINFO monitor{};
-        monitor.cbSize = sizeof(monitor);
-        THROW_IF_WIN32_BOOL_FALSE(GetMonitorInfoW(MonitorFromWindow(handle, MONITOR_DEFAULTTONEAREST), &monitor));
-        const auto& screen = monitor.rcWork;
+        const auto screen = work_area(handle);
         const auto scaled = [dpi = static_cast<int>(GetDpiForWindow(handle))](int size) {
             return LONG{MulDiv(size, dpi, USER_DEFAULT_SCREEN_DPI)};
         };
@@ -873,17 +921,51 @@ TEST(main_window, opens_at_its_default_size_or_as_large_as_the_screen_allows)
     });
 }
 
+// Stands for a position that Windows can choose.
+static void move_to_corner(HWND window)
+{
+    constexpr int side = 200;
+    const auto screen = work_area(window);
+    THROW_IF_WIN32_BOOL_FALSE(SetWindowPos(window, nullptr, screen.right - side, screen.bottom - side, side, side,
+                                           SWP_NOZORDER | SWP_NOACTIVATE));
+}
+
+TEST(main_window, opens_on_the_screen_when_large_text_makes_it_wider)
+{
+    bool is_moving = false;
+    main_window window{quiet_api(),
+                       [&window, &is_moving](UINT message, WPARAM, LPARAM) {
+                           if (message == WM_CREATE)
+                           {
+                               is_moving = true;
+                               move_to_corner(window.handle());
+                               is_moving = false;
+                           }
+                           // The controls that the window would lay out do not exist yet.
+                           return is_moving && message == WM_SIZE ? std::optional<LRESULT>{0} : std::nullopt;
+                       },
+                       {.read_appearance = [] { return windows_appearance{.text_percent = largest_text}; }}};
+    run_with(window, [](HWND handle) {
+        const auto screen = work_area(handle);
+        const auto area = area_of(handle);
+        EXPECT_EQ(area.left, std::max(screen.left, screen.right - (area.right - area.left)));
+        EXPECT_EQ(area.top, std::max(screen.top, screen.bottom - (area.bottom - area.top)));
+    });
+}
+
 // With normal text at 200%.
-static void expect_buttons_in_place(HWND window)
+static void expect_command_bar_in_place(HWND window)
 {
     POINT origin{};
     ClientToScreen(window, &origin);
     constexpr RECT pause_place{.left = 8, .top = 8, .right = 200, .bottom = 72};
     constexpr RECT interval_place{.left = 216, .top = 8, .right = 576, .bottom = 72};
-    for (const auto& [button, place] :
-         {std::pair{pause_button(window), pause_place}, std::pair{interval_button(window), interval_place}})
+    constexpr RECT box_place{.left = 592, .top = 18, .right = 992, .bottom = 62};
+    for (const auto& [control, place] :
+         {std::pair{pause_button(window), pause_place}, std::pair{interval_button(window), interval_place},
+          std::pair{filter_box(window), box_place}})
     {
-        auto area = area_of(button);
+        auto area = area_of(control);
         OffsetRect(&area, -origin.x, -origin.y);
         expect_area(area, place);
     }
@@ -894,7 +976,7 @@ TEST(main_window, puts_each_control_in_its_place)
     main_window window{quiet_api(), {}, {.read_appearance = [] { return windows_appearance{}; }}};
     run_with(window, [](HWND handle) {
         change_display_scale(handle, double_dpi, suggested_area);
-        expect_buttons_in_place(handle);
+        expect_command_bar_in_place(handle);
         RECT client{};
         THROW_IF_WIN32_BOOL_FALSE(GetClientRect(handle, &client));
         POINT origin{};
@@ -1249,10 +1331,13 @@ static void expect_darkness(HWND window, bool is_dark)
     const auto list = area_of(table);
     const auto header = area_of(child(table, WC_HEADERW));
     const auto status_line = area_of(child(window, STATUSCLASSNAMEW));
+    const auto box = area_of(filter_box(window));
     constexpr LONG inside = 4;
     const std::array places{std::pair{"command bar", POINT{.x = list.right - inside, .y = button.top}},
                             std::pair{"corner of a button", POINT{.x = button.left, .y = button.top}},
                             std::pair{"button", POINT{.x = button.left + inside, .y = button.top + inside}},
+                            std::pair{"filter box", POINT{.x = box.left + inside, .y = box.top + inside}},
+                            std::pair{"box border", POINT{.x = box.left, .y = (box.top + box.bottom) / 2}},
                             std::pair{"header", POINT{.x = header.left + inside, .y = header.top + inside}},
                             std::pair{"scroll bar", POINT{.x = list.right - 2, .y = (list.top + list.bottom) / 2}},
                             std::pair{"status line", POINT{.x = status_line.left + 2, .y = status_line.bottom - 2}}};
@@ -1278,6 +1363,32 @@ static void expect_readable_heading(HWND window, bool is_dark)
     EXPECT_TRUE(is_dark ? lightest > nearly_white : darkest < nearly_black);
 }
 
+// The theme of Windows colors the hint, and the window colors the text.
+static void expect_readable_filter_box(HWND window, bool is_dark)
+{
+    auto* const box = filter_box(window);
+    constexpr LONG border = 3;
+    // PrintWindow fails for the box alone.
+    const auto whole = area_of(window);
+    auto inside = area_of(box);
+    OffsetRect(&inside, -whole.left, -whole.top);
+    InflateRect(&inside, -border, -border);
+    // The caret has the color of the text.
+    constexpr LONG caret = 12;
+    inside.left += caret;
+    const auto background = int{GetRValue(is_dark ? RGB(0x20, 0x20, 0x20) : GetSysColor(COLOR_WINDOW))};
+    const auto text = int{GetRValue(is_dark ? RGB(0xFF, 0xFF, 0xFF) : GetSysColor(COLOR_WINDOWTEXT))};
+    const auto [darkest, lightest] = reds_in(window, inside);
+    EXPECT_EQ(is_dark ? darkest : lightest, background);
+    // At least 4.5:1.
+    constexpr int light_enough = 0x87;
+    constexpr int dark_enough = 0x76;
+    EXPECT_TRUE(is_dark ? lightest >= light_enough : darkest <= dark_enough) << darkest << " to " << lightest;
+    SetWindowTextW(box, L"HHHH");
+    EXPECT_EQ(reds_in(window, inside), std::minmax({background, text}));
+    SetWindowTextW(box, L"");
+}
+
 TEST(main_window, follows_the_light_and_dark_setting)
 {
     if (!read_appearance().has_dark_theme)
@@ -1290,6 +1401,7 @@ TEST(main_window, follows_the_light_and_dark_setting)
             set_colors(target, is_dark);
             expect_darkness(window, is_dark);
             expect_readable_heading(window, is_dark);
+            expect_readable_filter_box(window, is_dark);
         }
     });
 }
@@ -1301,6 +1413,7 @@ TEST(main_window, stays_light_without_the_dark_theme)
         expect_darkness(window, false);
         EXPECT_EQ(background_of(child(window, WC_LISTVIEWW), 0), GetSysColor(COLOR_WINDOW));
         expect_readable_heading(window, false);
+        expect_readable_filter_box(window, false);
     });
 }
 
@@ -1311,6 +1424,7 @@ TEST(main_window, turns_everything_light_with_a_contrast_theme)
         set_mode(target, color_mode::contrast);
         expect_darkness(window, false);
         expect_readable_heading(window, false);
+        expect_readable_filter_box(window, false);
     });
 }
 
@@ -1521,6 +1635,76 @@ static auto shown_and_waiting(HWND window) -> std::pair<std::vector<std::wstring
 {
     return {pids(child(window, WC_LISTVIEWW)),
             text_of(child(window, STATUSCLASSNAMEW)).contains(L"New processes waiting: 1")};
+}
+
+using pids_and_position = std::pair<std::vector<std::wstring>, std::pair<int, int>>;
+
+static auto type_in_box(stepped_window& target, std::initializer_list<int> characters) -> pids_and_position
+{
+    auto* const window = target.window.handle();
+    for (const auto character : characters)
+    {
+        PostMessageW(filter_box(window), WM_CHAR, static_cast<WPARAM>(character), 0);
+    }
+    wait_until_shown(target);
+    auto* const table = child(window, WC_LISTVIEWW);
+    return {pids(table), position(table)};
+}
+
+static void filter_while_typing(stepped_window& target, HWND window)
+{
+    auto* const table = child(window, WC_LISTVIEWW);
+    select(table, 1);
+    EXPECT_EQ(type_in_box(target, {'C'}), (pids_and_position{row_of({L"1", L"2"}), {1, 1}}));
+    EXPECT_EQ(type_in_box(target, {'H'}), (pids_and_position{row_of({L"1"}), {-1, 0}}));
+    EXPECT_TRUE(text_of(child(window, STATUSCLASSNAMEW)).starts_with(L"Processes: 1 of 3  "));
+    EXPECT_FALSE(is_order_held(window));
+    EXPECT_EQ(type_in_box(target, {'\b', '\b'}), (pids_and_position{row_of({L"1", L"2", L"3"}), {-1, 0}}));
+    EXPECT_EQ(type_in_box(target, {L'\u{e9}', '&', '&'}), (pids_and_position{row_of({L"3"}), {-1, 0}}));
+}
+
+static void filter_while_typing_and_ask_for_name(stepped_window& target, HWND window)
+{
+    filter_while_typing(target, window);
+    const auto com = wil::CoInitializeEx(COINIT_MULTITHREADED);
+    EXPECT_STREQ(accessible_name(child(window, WC_LISTVIEWW)).get(),
+                 L"Processes filtered by \"\u{e9}&&\", sorted by CPU, descending");
+}
+
+TEST(main_window, filters_the_table_with_each_typed_character_and_names_it_after_the_filter)
+{
+    clear_key_state();
+    run_after({snapshot_of({process(1, "chrome.exe", 0), process(2, "cmd.exe", 0), process(3, "\u{e9}&&.exe", 0)})},
+              filter_while_typing_and_ask_for_name);
+}
+
+TEST(main_window, updates_the_row_order_with_f5_in_the_filter_box)
+{
+    clear_key_state();
+    run_after({snapshot_of({process(1, "a", 0)}), snapshot_of({process(1, "a", 0)}),
+               snapshot_of({process(1, "a", 0), process(2, "ab", 0)})},
+              [](stepped_window& target, HWND window) {
+                  EXPECT_EQ(pids(child(window, WC_LISTVIEWW)), row_of({L"1"}));
+                  PostMessageW(filter_box(window), WM_KEYDOWN, VK_F5, 0);
+                  wait_until_shown(target);
+                  EXPECT_EQ(pids(child(window, WC_LISTVIEWW)), row_of({L"1", L"2"}));
+              });
+}
+
+TEST(main_window, describes_the_filter_box_with_a_hint_and_a_name)
+{
+    main_window window{quiet_api(), {}};
+    run_with(window, [](HWND handle) {
+        const auto com = wil::CoInitializeEx(COINIT_MULTITHREADED);
+        auto* const box = filter_box(handle);
+        std::wstring hint(longest_text, L'\0');
+        SendMessageW(box, EM_GETCUEBANNER, std::bit_cast<WPARAM>(hint.data()), static_cast<LPARAM>(longest_text));
+        EXPECT_STREQ(hint.c_str(), L"Filter by name or PID (Ctrl+F)");
+        EXPECT_STREQ(accessible_name(box).get(), L"Filter by name or PID");
+        CONTROLTYPEID role = 0;
+        THROW_IF_FAILED(element_of(box)->get_CurrentControlType(&role));
+        EXPECT_EQ(role, UIA_EditControlTypeId);
+    });
 }
 
 static void hold_and_update_order(stepped_window& target, HWND window)
@@ -1759,7 +1943,7 @@ static void expect_no_event(stepped_window& target, const auto& action)
     EXPECT_EQ(count_events(target), before);
 }
 
-static void refresh_without_changes(stepped_window& target, HWND window)
+static void refresh_without_changes(stepped_window& target, HWND window, const wchar_t* filter)
 {
     auto* const table = child(window, WC_LISTVIEWW);
     const auto press_key = [table] { SendMessageW(table, WM_KEYDOWN, VK_SHIFT, 0); };
@@ -1769,6 +1953,7 @@ static void refresh_without_changes(stepped_window& target, HWND window)
     };
     ASSERT_TRUE(is_signalled(target.engine.idle));
     wait_until_shown(target);
+    SetWindowTextW(filter_box(window), filter);
     select(table, 1);
     press_key();
     step(target.engine);
@@ -1783,19 +1968,35 @@ static void refresh_without_changes(stepped_window& target, HWND window)
     expect_no_event(target, update_order);
 }
 
-static void refresh_without_changes_with_events()
+static void refresh_without_changes_with_events(const wchar_t* filter)
 {
     clear_key_state();
     run_with_events(
         {EVENT_MIN, EVENT_MAX},
-        vector_of<collection_result>({snapshot_of({process(1, "a", 0), process(2, "b", 0)}),
-                                      incomplete({process(1, "a", 0), process(2, "b", 0), process(3, "c", 0)})}),
-        refresh_without_changes);
+        vector_of<collection_result>(
+            {snapshot_of({process(1, "ax", 0), process(2, "bx", 0), process(3, "c", 0)}),
+             incomplete({process(1, "ax", 0), process(2, "bx", 0), process(3, "c", 0), process(4, "dx", 0)})}),
+        [filter](stepped_window& target, HWND window) { refresh_without_changes(target, window, filter); });
+}
+
+static void refresh_all_without_changes()
+{
+    refresh_without_changes_with_events(L"");
+}
+
+static void refresh_filtered_without_changes()
+{
+    refresh_without_changes_with_events(L"x");
 }
 
 TEST(main_window, raises_no_event_for_a_refresh_without_changes)
 {
-    EXPECT_EXIT(exit_after(refresh_without_changes_with_events), testing::ExitedWithCode(EXIT_SUCCESS), "");
+    EXPECT_EXIT(exit_after(refresh_all_without_changes), testing::ExitedWithCode(EXIT_SUCCESS), "");
+}
+
+TEST(main_window, raises_no_event_for_a_refresh_without_changes_with_a_filter)
+{
+    EXPECT_EXIT(exit_after(refresh_filtered_without_changes), testing::ExitedWithCode(EXIT_SUCCESS), "");
 }
 
 static void hold_and_wait(stepped_window& target, HWND window)
@@ -2076,6 +2277,7 @@ static void change_everything(stepped_window& target, HWND window, int rounds, s
         change_display_scale(window, round % 2 == 0 ? double_dpi : USER_DEFAULT_SCREEN_DPI, suggested_area);
         SendMessageW(window, WM_COMMAND, pause_or_resume_command, 0);
         SendMessageW(window, WM_COMMAND, pause_or_resume_command, 0);
+        SetWindowTextW(filter_box(window), round % 2 == 0 ? L"a" : L"b");
         ASSERT_TRUE(is_signalled(captured));
         UpdateWindow(window);
     }
@@ -2122,7 +2324,9 @@ static void move_focus_and_press(stepped_window& target, HWND window)
     auto* const table = child(window, WC_LISTVIEWW);
     auto* const pause = pause_button(window);
     auto* const interval = interval_button(window);
+    auto* const box = filter_box(window);
     expect_first_observation(target);
+    SetWindowTextW(box, L"a");
     EXPECT_EQ(focus_of(window), table);
     // The control with the focus, whether monitoring is paused, and whether the menu is open.
     using window_state = std::tuple<HWND, bool, bool>;
@@ -2135,6 +2339,7 @@ static void move_focus_and_press(stepped_window& target, HWND window)
                         std::pair{VK_ESCAPE, window_state{interval, false, false}},
                         std::pair{VK_SPACE, window_state{interval, false, true}},
                         std::pair{VK_ESCAPE, window_state{interval, false, false}},
+                        std::pair{VK_TAB, window_state{box, false, false}},
                         std::pair{VK_TAB, window_state{table, false, false}},
                         std::pair{VK_RETURN, window_state{table, false, false}},
                         std::pair{VK_ESCAPE, window_state{table, false, false}}};
@@ -2143,6 +2348,7 @@ static void move_focus_and_press(stepped_window& target, HWND window)
         press(target, static_cast<WPARAM>(key), false);
         EXPECT_EQ((window_state{focus_of(window), is_paused(window), menu_window(window) != nullptr}), expected);
     }
+    EXPECT_EQ(text_of(box), L"a");
 }
 
 static void move_focus_and_press_on_own_desktop()
@@ -2150,9 +2356,40 @@ static void move_focus_and_press_on_own_desktop()
     run_sessions_on_own_desktop(2, move_focus_and_press);
 }
 
-TEST(main_window, moves_between_the_buttons_and_the_table_with_tab)
+TEST(main_window, moves_through_the_command_bar_and_the_table_with_tab)
 {
     EXPECT_EXIT(exit_after(move_focus_and_press_on_own_desktop), testing::ExitedWithCode(EXIT_SUCCESS), "");
+}
+
+static void leave_filter_box(stepped_window& target, HWND window)
+{
+    auto* const table = child(window, WC_LISTVIEWW);
+    auto* const box = filter_box(window);
+    expect_first_observation(target);
+    SetWindowTextW(box, L"b");
+    // The control with the focus, the filter and the processes that match it.
+    using filter_state = std::tuple<HWND, std::wstring, std::vector<std::wstring>>;
+    for (const auto& [key, expected] :
+         {std::pair{VK_RETURN, filter_state{table, L"b", {}}}, std::pair{VK_DOWN, filter_state{table, L"b", {}}},
+          std::pair{VK_ESCAPE, filter_state{table, L"", row_of({L"1"})}}})
+    {
+        SendMessageW(window, WM_COMMAND, go_to_filter_box, 0);
+        EXPECT_EQ(focus_of(window), box);
+        press(target, static_cast<WPARAM>(key), false);
+        EXPECT_EQ((filter_state{focus_of(window), text_of(box), pids(table)}), expected);
+    }
+    press(target, VK_DOWN, false);
+    EXPECT_EQ(position(table), (std::pair{0, 0}));
+}
+
+static void leave_filter_box_on_own_desktop()
+{
+    run_sessions_on_own_desktop(1, leave_filter_box);
+}
+
+TEST(main_window, leaves_the_filter_box_with_enter_down_and_esc_and_clears_it_only_with_esc)
+{
+    EXPECT_EXIT(exit_after(leave_filter_box_on_own_desktop), testing::ExitedWithCode(EXIT_SUCCESS), "");
 }
 
 static void leave_and_return(HWND window, HWND other)
@@ -2177,7 +2414,8 @@ static void return_to_focused_control()
                                                  nullptr, wil::GetModuleInstanceHandle(), nullptr)};
     ShowWindow(handle, SW_SHOWNORMAL);
     EXPECT_EQ(GetFocus(), child(handle, WC_LISTVIEWW));
-    for (auto* const control : {interval_button(handle), child(handle, WC_LISTVIEWW), pause_button(handle)})
+    for (auto* const control :
+         {interval_button(handle), filter_box(handle), child(handle, WC_LISTVIEWW), pause_button(handle)})
     {
         SetFocus(control);
         leave_and_return(handle, other.get());
@@ -2509,12 +2747,19 @@ TEST(main_window, sorts_updates_and_copies_a_process_that_ends_while_the_menu_is
     EXPECT_EXIT(exit_after(use_menu_on_own_window_station), testing::ExitedWithCode(EXIT_SUCCESS), "");
 }
 
-// Without the focus in the table. Returns the text on the clipboard.
-static auto press_ctrl_c(stepped_window& target) -> std::wstring
+static auto press_ctrl_c_in(stepped_window& target, HWND control) -> std::wstring
 {
-    PostMessageW(child(target.window.handle(), STATUSCLASSNAMEW), WM_KEYDOWN, 'C', 0);
+    PostMessageW(control, WM_KEYDOWN, 'C', 0);
+    wait_until_shown(target);
+    // The key posts a character to the box.
     wait_until_shown(target);
     return clipboard_text();
+}
+
+// Without the focus in the table.
+static auto press_ctrl_c(stepped_window& target) -> std::wstring
+{
+    return press_ctrl_c_in(target, child(target.window.handle(), STATUSCLASSNAMEW));
 }
 
 static void press_ctrl_c_while_blocked(stepped_window& target)
@@ -2540,6 +2785,17 @@ static void copy_with_shortcut(stepped_window& target, HWND window)
     EXPECT_EQ(press_ctrl_c(target), L"b\t2\tN/A\t1.0\t2.0");
 }
 
+static void copy_from_filter_box(stepped_window& target, HWND window)
+{
+    auto* const box = filter_box(window);
+    select(child(window, WC_LISTVIEWW), 1);
+    SetWindowTextW(box, L" b");
+    EXPECT_EQ(press_ctrl_c_in(target, box), L"");
+    SendMessageW(box, EM_SETSEL, 0, -1);
+    EXPECT_EQ(press_ctrl_c_in(target, box), L" b");
+    EXPECT_EQ(press_ctrl_c(target), L"b\t2\tN/A\t1.0\t2.0");
+}
+
 static void copy_on_own_window_station()
 {
     hold_key(VK_CONTROL);
@@ -2549,6 +2805,104 @@ static void copy_on_own_window_station()
 TEST(main_window, copies_the_selected_row_with_ctrl_c_unless_the_clipboard_is_blocked)
 {
     EXPECT_EXIT(exit_after(copy_on_own_window_station), testing::ExitedWithCode(EXIT_SUCCESS), "");
+}
+
+static void copy_from_filter_box_on_own_window_station()
+{
+    hold_key(VK_CONTROL);
+    run_on_own_window_station(two_processes(), copy_from_filter_box);
+}
+
+TEST(main_window, copies_the_selected_text_of_the_filter_box_with_ctrl_c)
+{
+    EXPECT_EXIT(exit_after(copy_from_filter_box_on_own_window_station), testing::ExitedWithCode(EXIT_SUCCESS), "");
+}
+
+static void paste_and_undo(stepped_window& target, HWND window)
+{
+    auto* const table = child(window, WC_LISTVIEWW);
+    auto* const box = filter_box(window);
+    SetWindowTextW(box, L"b");
+    SendMessageW(window, WM_COMMAND, go_to_filter_box, 0);
+    EXPECT_EQ(press_ctrl_c_in(target, box), L"b");
+    SetWindowTextW(box, L"");
+    PostMessageW(box, WM_KEYDOWN, 'V', 0);
+    wait_until_shown(target);
+    wait_until_shown(target);
+    EXPECT_EQ(text_of(box), L"b");
+    EXPECT_EQ(pids(table), row_of({L"2"}));
+    PostMessageW(box, WM_KEYDOWN, 'Z', 0);
+    wait_until_shown(target);
+    wait_until_shown(target);
+    EXPECT_EQ(text_of(box), L"");
+    EXPECT_EQ(pids(table), row_of({L"1", L"2"}));
+}
+
+static void paste_and_undo_on_own_window_station()
+{
+    hold_key(VK_CONTROL);
+    run_on_own_window_station(two_processes(), paste_and_undo);
+}
+
+TEST(main_window, pastes_and_undoes_in_the_filter_box_with_ctrl_v_and_ctrl_z)
+{
+    EXPECT_EXIT(exit_after(paste_and_undo_on_own_window_station), testing::ExitedWithCode(EXIT_SUCCESS), "");
+}
+
+static void show_hint_with_focus(stepped_window& /*target*/, HWND window)
+{
+    SendMessageW(window, WM_COMMAND, go_to_filter_box, 0);
+    EXPECT_EQ(focus_of(window), filter_box(window));
+    expect_readable_filter_box(window, false);
+}
+
+static void show_hint_with_focus_on_own_desktop()
+{
+    run_sessions_on_own_desktop(1, show_hint_with_focus);
+}
+
+TEST(main_window, keeps_the_hint_while_the_filter_box_has_the_focus)
+{
+    EXPECT_EXIT(exit_after(show_hint_with_focus_on_own_desktop), testing::ExitedWithCode(EXIT_SUCCESS), "");
+}
+
+// Returns the control with the focus and the selected part of the filter.
+static auto press_and_get_selection(stepped_window& target, WPARAM key) -> std::pair<HWND, LRESULT>
+{
+    auto* const window = target.window.handle();
+    SendMessageW(filter_box(window), EM_SETSEL, 0, 0);
+    press(target, key, false);
+    return {focus_of(window), SendMessageW(filter_box(window), EM_GETSEL, 0, 0)};
+}
+
+static void reach_filter_box(stepped_window& target, HWND window)
+{
+    auto* const box = filter_box(window);
+    SetWindowTextW(box, L"text");
+    const std::pair<HWND, LRESULT> all_in_box{box, MAKELONG(0, 4)};
+    for (const auto& [start, tabs] : {std::pair{child(window, WC_LISTVIEWW), 0}, std::pair{box, 0},
+                                      std::pair{pause_button(window), 2}, std::pair{interval_button(window), 3}})
+    {
+        for ([[maybe_unused]] const auto tab : std::views::iota(0, tabs))
+        {
+            press(target, VK_TAB, false);
+        }
+        EXPECT_EQ(focus_of(window), start);
+        EXPECT_EQ(press_and_get_selection(target, 'F'), all_in_box);
+    }
+    EXPECT_EQ(press_and_get_selection(target, 'A'), all_in_box);
+    EXPECT_EQ(text_of(box), L"text");
+}
+
+static void reach_filter_box_on_own_desktop()
+{
+    hold_key(VK_CONTROL);
+    run_with_focus(vector_of<collection_result>({snapshot_of({process(1, "a", 0)})}), reach_filter_box);
+}
+
+TEST(main_window, reaches_the_filter_box_and_selects_its_text_with_ctrl_f)
+{
+    EXPECT_EXIT(exit_after(reach_filter_box_on_own_desktop), testing::ExitedWithCode(EXIT_SUCCESS), "");
 }
 
 namespace
@@ -2797,6 +3151,87 @@ static void compare_announcements(stepped_window& target, HWND window)
     EXPECT_EQ(heard.texts, expected_texts);
 }
 
+namespace
+{
+class notification_listener
+    : public Microsoft::WRL::RuntimeClass<Microsoft::WRL::RuntimeClassFlags<Microsoft::WRL::ClassicCom>,
+                                          IUIAutomationNotificationEventHandler>
+{
+  public:
+    explicit notification_listener(announcements& heard) : target{&heard} {}
+
+    auto STDMETHODCALLTYPE HandleNotificationEvent(IUIAutomationElement* /*sender*/, NotificationKind /*kind*/,
+                                                   NotificationProcessing processing, BSTR text,
+                                                   BSTR /*activity*/) noexcept -> HRESULT override
+    try
+    {
+        EXPECT_EQ(processing, NotificationProcessing_MostRecent);
+        target->texts.emplace_back(text);
+        target->arrived.release(1);
+        return S_OK;
+    }
+    catch (...)
+    {
+        return wil::ResultFromCaughtException();
+    }
+
+  private:
+    announcements* target;
+};
+} // namespace
+
+// Needs COM on the calling thread. Hears the notifications of the window until the result is gone.
+static auto listen_to_notifications(HWND window, announcements& heard) -> wil::com_ptr<IUIAutomation5>
+{
+    auto automation = wil::CoCreateInstance<CUIAutomation8, IUIAutomation5>(CLSCTX_INPROC_SERVER);
+    const auto listener = Microsoft::WRL::Make<notification_listener>(heard);
+    THROW_IF_FAILED(
+        automation->AddNotificationEventHandler(element_of(window).get(), TreeScope_Subtree, nullptr, listener.Get()));
+    return automation;
+}
+
+static void change_filter_and_listen(stepped_window& target, HWND window)
+{
+    ASSERT_TRUE(is_signalled(target.engine.idle));
+    wait_until_shown(target);
+    const auto com = wil::CoInitializeEx(COINIT_MULTITHREADED);
+    announcements heard;
+    const auto automation = listen_to_notifications(window, heard);
+    const auto type_and_hear = [&target, &heard](int character) {
+        type_in_box(target, {character});
+        EXPECT_TRUE(is_signalled(heard.arrived));
+    };
+    type_and_hear('C');
+    type_and_hear('H');
+    // Neither the same filter nor an observation announces anything.
+    type_in_box(target, {' '});
+    show_next(target);
+    EXPECT_TRUE(text_of(child(window, STATUSCLASSNAMEW)).starts_with(L"Processes: 2 of 4  "));
+    type_in_box(target, {'\b'});
+    type_and_hear('\b');
+    PostMessageW(window, WM_COMMAND, go_to_filter_box, 0);
+    PostMessageW(filter_box(window), WM_KEYDOWN, VK_ESCAPE, 0);
+    EXPECT_TRUE(is_signalled(heard.arrived));
+    THROW_IF_FAILED(automation->RemoveAllEventHandlers());
+    EXPECT_EQ(heard.texts, row_of({L"2 of 3 processes", L"1 of 3 processes", L"3 of 4 processes", L"4 processes"}));
+}
+
+// On the shared desktop, a listener in the process of the window can hear each notification twice.
+static void change_filter_and_listen_on_own_desktop()
+{
+    clear_key_state();
+    run_with_focus(vector_of<collection_result>(
+                       {snapshot_of({process(1, "chrome.exe", 0), process(2, "cmd.exe", 0), process(3, "a", 0)}),
+                        snapshot_of({process(1, "chrome.exe", 0), process(2, "cmd.exe", 0), process(3, "a", 0),
+                                     process(4, "ch", 0)})}),
+                   change_filter_and_listen);
+}
+
+TEST(main_window, announces_the_number_of_matches_once_after_each_change_of_the_filter)
+{
+    EXPECT_EXIT(exit_after(change_filter_and_listen_on_own_desktop), testing::ExitedWithCode(EXIT_SUCCESS), "");
+}
+
 TEST(main_window, announces_each_new_message_once)
 {
     run_with_messages(compare_announcements);
@@ -3009,7 +3444,7 @@ static auto wait_for_window(const PROCESS_INFORMATION& process) -> HWND
     return nullptr;
 }
 
-TEST(gui_program, starts_with_per_monitor_scaling_and_closes_with_exit_code_zero)
+static void run_program(const auto& action)
 {
     STARTUPINFOW startup{};
     startup.cb = sizeof(startup);
@@ -3022,12 +3457,45 @@ TEST(gui_program, starts_with_per_monitor_scaling_and_closes_with_exit_code_zero
     const auto end = wil::scope_exit([&process] { TerminateProcess(process.hProcess, EXIT_FAILURE); });
     auto* const window = wait_for_window(process);
     ASSERT_NE(window, nullptr);
-    EXPECT_TRUE(
-        AreDpiAwarenessContextsEqual(GetWindowDpiAwarenessContext(window), DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2));
+    action(window);
     PostMessageW(window, WM_CLOSE, 0, 0);
     ASSERT_EQ(WaitForSingleObject(process.hProcess, static_cast<DWORD>(std::chrono::milliseconds{deadline}.count())),
               WAIT_OBJECT_0);
     DWORD exit_code = EXIT_FAILURE;
     THROW_IF_WIN32_BOOL_FALSE(GetExitCodeProcess(process.hProcess, &exit_code));
     EXPECT_EQ(exit_code, static_cast<DWORD>(EXIT_SUCCESS));
+}
+
+TEST(gui_program, starts_with_per_monitor_scaling_and_closes_with_exit_code_zero)
+{
+    run_program([](HWND window) {
+        EXPECT_TRUE(AreDpiAwarenessContextsEqual(GetWindowDpiAwarenessContext(window),
+                                                 DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2));
+    });
+}
+
+// Polls because no test code runs in the program.
+static void wait_for_rows(HWND table)
+{
+    const auto end = std::chrono::steady_clock::now() + deadline;
+    while (SendMessageW(table, LVM_GETITEMCOUNT, 0, 0) == 0)
+    {
+        ASSERT_LT(std::chrono::steady_clock::now(), end);
+        Sleep(1);
+    }
+}
+
+TEST(gui_program, announces_the_number_of_matches_and_closes_while_a_screen_reader_listens)
+{
+    const auto com = wil::CoInitializeEx(COINIT_MULTITHREADED);
+    announcements heard;
+    wil::com_ptr<IUIAutomation5> automation;
+    run_program([&heard, &automation](HWND window) {
+        wait_for_rows(child(window, WC_LISTVIEWW));
+        automation = listen_to_notifications(window, heard);
+        // No file name can contain this character.
+        PostMessageW(filter_box(window), WM_CHAR, '?', 0);
+        ASSERT_TRUE(is_signalled(heard.arrived));
+        EXPECT_TRUE(heard.texts.front().starts_with(L"0 of "));
+    });
 }
