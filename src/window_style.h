@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <optional>
 #include <string_view>
+#include <variant>
 
 // 100% display scaling.
 inline constexpr unsigned base_dpi = 96;
@@ -80,3 +81,75 @@ struct window_style
 };
 
 auto choose_style(const style_settings& settings) -> window_style;
+
+struct area_size
+{
+    int width = 0;
+    int height = 0;
+};
+
+// Relative to the client area of the window.
+struct control_area
+{
+    int left = 0;
+    int top = 0;
+    int width = 0;
+    int height = 0;
+};
+
+// What only the window can measure.
+struct measured_heights
+{
+    int status_line = 0;
+    // At message_text_width. Empty without a message.
+    std::optional<int> message_text;
+    // Only for the smallest size: the header and the rows that must stay visible.
+    int table_rows = 0;
+};
+
+// The status line places itself.
+struct window_layout
+{
+    control_area pause_button;
+    control_area interval_button;
+    control_area table;
+    // Without a message, it has no height.
+    control_area message_bar;
+};
+
+auto arrange_controls(const window_style& style, area_size client, const measured_heights& heights) -> window_layout;
+
+auto smallest_client_area(const window_style& style, const measured_heights& heights) -> area_size;
+
+// The width for the text of a message.
+auto message_text_width(const window_style& style, int client_width) -> int;
+
+// Relative to the message bar.
+struct message_layout
+{
+    // Includes the gap before the text.
+    control_area icon;
+    control_area text;
+};
+
+auto arrange_message(const window_style& style, area_size bar, int line_height) -> message_layout;
+
+enum class system_color : std::uint8_t
+{
+    window,
+    window_text,
+    highlight,
+    highlight_text
+};
+
+// 0xRRGGBB, or a system color that the window looks up.
+using row_color = std::variant<std::uint32_t, system_color>;
+
+struct row_style
+{
+    row_color text;
+    row_color background;
+};
+
+// A highlighted row is selected in a table with the focus.
+auto choose_row_style(const color_style& colors, process_mark mark, bool is_highlighted) -> row_style;

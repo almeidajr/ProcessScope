@@ -1,4 +1,7 @@
 #include "window_style.h"
+#include "monitoring_view.h"
+#include <algorithm>
+#include <cstdint>
 #include <optional>
 #include <string_view>
 
@@ -104,4 +107,92 @@ auto choose_style(const style_settings& settings) -> window_style
     style.window_width = scaled(base.window_width, base_text_percent);
     style.window_height = scaled(base.window_height, base_text_percent);
     return style;
+}
+
+static auto command_bar_height(const window_style& style) -> int
+{
+    return style.button_height + (2 * style.button_margin);
+}
+
+static auto interval_button_left(const window_style& style) -> int
+{
+    return style.pause_button_width + (3 * style.button_margin);
+}
+
+static auto message_bar_height(const window_style& style, std::optional<int> text) -> int
+{
+    return text.has_value() ? (2 * style.message_padding) + std::max(style.icons.size, *text) : 0;
+}
+
+auto arrange_controls(const window_style& style, area_size client, const measured_heights& heights) -> window_layout
+{
+    const auto margin = style.button_margin;
+    const auto top = command_bar_height(style);
+    const auto height = client.height - top - heights.status_line;
+    // A long message in a small window can need more than the space of the table.
+    const auto bar_height = std::min(message_bar_height(style, heights.message_text), height);
+    const auto table_height = height - bar_height;
+    return {.pause_button = {.left = margin,
+                             .top = margin,
+                             .width = style.pause_button_width,
+                             .height = style.button_height},
+            .interval_button = {.left = interval_button_left(style),
+                                .top = margin,
+                                .width = style.interval_button_width,
+                                .height = style.button_height},
+            .table = {.left = 0, .top = top, .width = client.width, .height = table_height},
+            .message_bar = {.left = 0, .top = top + table_height, .width = client.width, .height = bar_height}};
+}
+
+auto smallest_client_area(const window_style& style, const measured_heights& heights) -> area_size
+{
+    return {.width = interval_button_left(style) + style.interval_button_width + style.button_margin,
+            .height = command_bar_height(style) + heights.table_rows + message_bar_height(style, heights.message_text) +
+                      heights.status_line};
+}
+
+static auto message_text_left(const window_style& style) -> int
+{
+    return style.message_margin + style.icons.size + style.message_gap;
+}
+
+auto message_text_width(const window_style& style, int client_width) -> int
+{
+    return client_width - message_text_left(style) - style.message_margin;
+}
+
+auto arrange_message(const window_style& style, area_size bar, int line_height) -> message_layout
+{
+    const auto left = message_text_left(style);
+    const auto first_row = std::max(style.icons.size, line_height);
+    const auto top = style.message_padding + ((first_row - line_height) / 2);
+    return {
+        .icon = {.left = style.message_margin,
+                 .top = style.message_padding,
+                 .width = left - style.message_margin,
+                 .height = first_row},
+        .text = {.left = left, .top = top, .width = message_text_width(style, bar.width), .height = bar.height - top}};
+}
+
+static auto color_or(std::optional<std::uint32_t> color, system_color otherwise) -> row_color
+{
+    return color.has_value() ? row_color{*color} : row_color{otherwise};
+}
+
+auto choose_row_style(const color_style& colors, process_mark mark, bool is_highlighted) -> row_style
+{
+    using enum system_color;
+    // In the other modes, Windows draws the highlight over the background.
+    if (is_highlighted && colors.mode == color_mode::contrast)
+    {
+        return {.text = highlight_text, .background = highlight};
+    }
+    if (mark == process_mark::ended)
+    {
+        return {.text = color_or(colors.ended_text, window_text),
+                .background = color_or(colors.ended_background, window)};
+    }
+    return {.text = color_or(colors.foreground, window_text),
+            .background =
+                color_or(mark == process_mark::arrived ? colors.arrived_background : colors.background, window)};
 }
