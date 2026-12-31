@@ -13,6 +13,7 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <format>
 #include <optional>
 #include <ranges>
 #include <string>
@@ -392,6 +393,11 @@ static void add_item(HMENU menu, UINT flags, UINT_PTR command_or_menu, std::stri
     THROW_IF_WIN32_BOOL_FALSE(AppendMenuW(menu, flags, command_or_menu, to_utf16(text).c_str()));
 }
 
+static auto with_key(std::string_view text, const shortcut& shown) -> std::string
+{
+    return std::format("{}\t{}", text, shown.key_text);
+}
+
 static auto create_table_menu(table_column sorted, bool can_copy) -> wil::unique_hmenu
 {
     wil::unique_hmenu columns{CreatePopupMenu()};
@@ -405,11 +411,12 @@ static auto create_table_menu(table_column sorted, bool can_copy) -> wil::unique
                                                  first_sort_command + UINT{std::to_underlying(sorted)}, MF_BYCOMMAND));
     wil::unique_hmenu menu{CreatePopupMenu()};
     THROW_LAST_ERROR_IF_NULL(menu);
-    add_item(menu.get(), can_copy ? MF_ENABLED : MF_GRAYED, copy_selected_row, copy_command_text);
+    add_item(menu.get(), can_copy ? MF_ENABLED : MF_GRAYED, copy_selected_row,
+             with_key(copy_command_text, copy_shortcut));
     add_item(menu.get(), MF_POPUP, std::bit_cast<UINT_PTR>(columns.get()), sort_command_text);
     // It now belongs to the other menu.
     columns.release();
-    add_item(menu.get(), MF_STRING, update_row_order, update_order_command_text);
+    add_item(menu.get(), MF_STRING, update_row_order, with_key(update_order_command_text, update_order_shortcut));
     return menu;
 }
 

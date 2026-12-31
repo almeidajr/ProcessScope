@@ -88,11 +88,15 @@ auto main_window::handle() const -> HWND
     return window;
 }
 
+static auto to_accelerator(const shortcut& shown) -> ACCEL
+{
+    return {.fVirt = static_cast<BYTE>(FVIRTKEY | shown.modifiers), .key = shown.key, .cmd = shown.command};
+}
+
 void main_window::run(int show_command)
 {
-    std::array keys{ACCEL{.fVirt = FVIRTKEY, .key = VK_F5, .cmd = update_row_order},
-                    ACCEL{.fVirt = FVIRTKEY | FCONTROL, .key = 'F', .cmd = go_to_filter_box},
-                    ACCEL{.fVirt = FVIRTKEY | FCONTROL, .key = 'C', .cmd = copy_selected_row}};
+    std::array keys{to_accelerator(update_order_shortcut), to_accelerator(filter_box_shortcut),
+                    to_accelerator(copy_shortcut)};
     const wil::unique_haccel shortcuts{CreateAcceleratorTableW(keys.data(), static_cast<int>(keys.size()))};
     THROW_LAST_ERROR_IF_NULL(shortcuts);
     // In the filter box, Ctrl+C belongs to its text.
@@ -450,7 +454,8 @@ void main_window::create_controls()
     SetWindowLongPtrW(filter_box, GWLP_ID, filter_box_number);
     // The theme of Windows draws the border only for this style.
     SetWindowLongPtrW(filter_box, GWL_EXSTYLE, WS_EX_CLIENTEDGE);
-    SendMessageW(filter_box, EM_SETCUEBANNER, TRUE, std::bit_cast<LPARAM>(to_utf16(filter_box_hint).c_str()));
+    const auto hint = to_utf16(std::format("{} ({})", filter_box_text, filter_box_shortcut.key_text));
+    SendMessageW(filter_box, EM_SETCUEBANNER, TRUE, std::bit_cast<LPARAM>(hint.c_str()));
     set_accessible_name(*accessible_names, filter_box, filter_box_text);
     table = std::make_unique<process_table>(window, view, style);
     status_line = create_control(window, STATUSCLASSNAMEW, SBARS_SIZEGRIP);
