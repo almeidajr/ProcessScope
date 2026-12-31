@@ -1,0 +1,95 @@
+# Trial for issue 182. Needs clang-tidy 22 with --experimental-custom-checks and
+# --extra-arg=/clang:-Wnonportable-system-include-path --extra-arg=/clang:-Wshadow-all.
+Checks: '-*,custom-*,clang-diagnostic-nonportable-system-include-path,clang-diagnostic-shadow*'
+CustomChecks:
+  - Name: sonar-s3608
+    Query: |
+      match lambdaExpr(forEachLambdaCapture(lambdaCapture(isImplicit()))).bind("x")
+    Diagnostic:
+      - BindName: x
+        Message: "sonar-s3608"
+        Level: Warning
+  - Name: sonar-s1669
+    Query: |
+      match namedDecl(hasAnyName("module","import","final","override")).bind("x")
+    Diagnostic:
+      - BindName: x
+        Message: "sonar-s1669"
+        Level: Warning
+  - Name: sonar-s112
+    Query: |
+      match cxxThrowExpr(has(expr(hasType(cxxRecordDecl(hasAnyName("::std::runtime_error","::std::logic_error","::std::exception")))))).bind("x")
+    Diagnostic:
+      - BindName: x
+        Message: "sonar-s112"
+        Level: Warning
+  - Name: sonar-s5205
+    Query: |
+      match parmVarDecl(hasType(pointerType(pointee(ignoringParens(functionType()))))).bind("x")
+    Diagnostic:
+      - BindName: x
+        Message: "sonar-s5205"
+        Level: Warning
+  - Name: sonar-s8460
+    Query: |
+      match callExpr(callee(functionDecl(hasName("::std::async")))).bind("x")
+    Diagnostic:
+      - BindName: x
+        Message: "sonar-s8460"
+        Level: Warning
+  - Name: sonar-s8467
+    Query: |
+      match varDecl(hasType(cxxRecordDecl(hasName("::std::condition_variable_any")))).bind("x")
+    Diagnostic:
+      - BindName: x
+        Message: "sonar-s8467"
+        Level: Warning
+  - Name: sonar-s3574
+    Query: |
+      match cxxMethodDecl(ofClass(cxxRecordDecl(isLambda())), hasOverloadedOperatorName("()"), unless(returns(autoType())), unless(returns(referenceType())), unless(hasParent(functionTemplateDecl())), unless(isInstantiated()), anyOf(returns(voidType()),hasDescendant(returnStmt())), unless(hasDescendant(returnStmt(hasReturnValue(anyOf(implicitCastExpr(unless(hasCastKind("CK_LValueToRValue")),unless(hasCastKind("CK_NoOp"))),exprWithCleanups(has(implicitCastExpr(unless(hasCastKind("CK_LValueToRValue")),unless(hasCastKind("CK_NoOp"))))),initListExpr(),cxxConstructExpr(isListInitialization()),exprWithCleanups(has(cxxConstructExpr(isListInitialization()))))))))).bind("x")
+    Diagnostic:
+      - BindName: x
+        Message: "sonar-s3574"
+        Level: Warning
+  - Name: sonar-s7172
+    Query: |
+      match cxxMemberCallExpr(callee(cxxConversionDecl(ofClass(classTemplateSpecializationDecl(hasAnyName("::std::optional","::std::expected"),hasTemplateArgument(0,refersToType(qualType(anyOf(isInteger(),booleanType(),realFloatingPointType(),isAnyPointer(),hasDeclaration(cxxRecordDecl(hasMethod(cxxConversionDecl(returns(booleanType())))))))))))))).bind("x")
+    Diagnostic:
+      - BindName: x
+        Message: "sonar-s7172"
+        Level: Warning
+  - Name: sonar-s5213
+    Query: |
+      match parmVarDecl(hasType(qualType(anyOf(hasUnqualifiedDesugaredType(recordType(hasDeclaration(namedDecl(hasAnyName("::std::function","::std::move_only_function"))))),references(qualType(hasUnqualifiedDesugaredType(recordType(hasDeclaration(namedDecl(hasAnyName("::std::function","::std::move_only_function")))))))))), hasAncestor(functionDecl(isDefinition(), unless(cxxConstructorDecl())))).bind("x")
+    Diagnostic:
+      - BindName: x
+        Message: "sonar-s5213"
+        Level: Warning
+  - Name: sonar-s5008
+    Query: |
+      match declaratorDecl(anyOf(hasType(pointerType(pointee(voidType()))),hasType(typedefNameDecl(hasAnyName("PVOID","LPVOID")))), unless(hasType(pointerType(pointee(autoType())))), unless(isInstantiated())).bind("x")
+    Diagnostic:
+      - BindName: x
+        Message: "sonar-s5008"
+        Level: Warning
+  - Name: sonar-s936
+    Query: |
+      match declaratorDecl(anyOf(fieldDecl(hasInClassInitializer(ignoringImplicit(declRefExpr(to(functionDecl()))))),varDecl(hasInitializer(ignoringImplicit(declRefExpr(to(functionDecl()))))))).bind("x")
+    Diagnostic:
+      - BindName: x
+        Message: "sonar-s936"
+        Level: Warning
+  - Name: sonar-s2738
+    Query: |
+      match cxxCatchStmt(isCatchAll(), unless(forCallable(functionDecl(anyOf(isNoThrow(),isMain(),hasAnyName("::wWinMain","::wmain","::WinMain")))))).bind("x")
+    Diagnostic:
+      - BindName: x
+        Message: "sonar-s2738"
+        Level: Warning
+  - Name: sonar-s1181
+    Query: |
+      match cxxCatchStmt(has(varDecl(hasType(references(cxxRecordDecl(hasAnyName("::std::exception","::std::runtime_error","::std::logic_error")))))), unless(forCallable(functionDecl(anyOf(isNoThrow(),isMain(),hasAnyName("::wWinMain","::wmain","::WinMain")))))).bind("x")
+    Diagnostic:
+      - BindName: x
+        Message: "sonar-s1181"
+        Level: Warning

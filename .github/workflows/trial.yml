@@ -1,31 +1,35 @@
-name: Trial clang-tidy version
+name: Trial clang-tidy checks
 on:
   push:
     branches: [trial/clang-tidy-checks]
 permissions:
   contents: read
 jobs:
-  version:
+  trial:
     runs-on: windows-2025
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
-      - shell: pwsh
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Configure
+        shell: pwsh
         run: |
-          $vsWhere = "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe"
-          & $vsWhere -latest -prerelease -products '*' -property catalog_productDisplayVersion
-          $vs = & $vsWhere -latest -prerelease -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-          $tidy = "$vs/VC/Tools/Llvm/x64/bin/clang-tidy.exe"
-          & $tidy --version
-          & 'C:/Program Files/LLVM/bin/clang-tidy.exe' --version
-          Set-Content t.cpp 'int f(int x) { return [=] { return x; }(); }'
-          Set-Content c.yaml @'
-          Checks: '-*,custom-*'
-          CustomChecks:
-            - Name: s3608
-              Query: match lambdaExpr(forEachLambdaCapture(lambdaCapture(isImplicit()))).bind("x")
-              Diagnostic:
-                - BindName: x
-                  Message: "default capture"
-          '@
-          & $tidy --experimental-custom-checks --config-file=c.yaml t.cpp -- -std=c++20
-          exit 0
+          . ./.github/scripts/Initialize-WindowsDebugBuild.ps1
+          "TIDY=$visualStudioPath/VC/Tools/Llvm/x64/bin/clang-tidy.exe" >> $env:GITHUB_ENV
+      - name: Run the trial checks
+        shell: pwsh
+        run: |
+          & $env:TIDY --version
+          $root = [regex]::Escape($PWD.Path) -replace '\\\\', '[\\/]'
+          $files = Get-ChildItem src, tests -Filter *.cpp | Sort-Object Length -Descending
+          $watch = [Diagnostics.Stopwatch]::StartNew()
+          $results = $files | ForEach-Object -ThrottleLimit ([Environment]::ProcessorCount) -Parallel {
+              $output = & $env:TIDY -p out/build/x64-debug --experimental-custom-checks --config-file=trial.yaml `
+                  '--removed-arg=-std:c++23' '--extra-arg=/clang:-std=c++23' `
+                  '--extra-arg=/clang:-Wnonportable-system-include-path' '--extra-arg=/clang:-Wshadow-all' `
+                  "--header-filter=^($using:root[\\/])?(src|tests)[\\/]" $_.FullName 2>&1
+              [pscustomobject]@{ File = $_.Name; Exit = $LASTEXITCODE; Hits = @($output -match '\[(custom|clang-diagnostic)-').ForEach({ "$_" }) }
+          }
+          "TRIAL $($files.Count) files on $([Environment]::ProcessorCount) processors in $($watch.Elapsed.TotalSeconds) s, $(@($results.Hits).Count) hits, failed: $(@($results | Where-Object Exit).File)"
+          $results.Hits
