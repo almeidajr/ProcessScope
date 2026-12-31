@@ -1,5 +1,6 @@
 #pragma once
 #include "accessibility.h"
+#include "message_bar.h"
 #include "monitoring.h"
 #include "monitoring_view.h"
 #include "monitoring_worker.h"
@@ -64,7 +65,6 @@ class main_window
     void apply_colors() const;
     void limit_size(MINMAXINFO& limits) const;
     void lay_out() const;
-    void draw_message(const DRAWITEMSTRUCT& drawing) const;
     void start_monitoring();
     void change_session(session_change change);
     void open_interval_menu() const;
@@ -72,7 +72,6 @@ class main_window
     // Belongs after every change to the view. Changes only what differs from what is shown, because each change can
     // raise an event for screen readers.
     void refresh();
-    void show_message() const;
     void show_interval() const;
 
     // Declared first, so that it outlives everything that uses COM.
@@ -90,7 +89,8 @@ class main_window
     // Exists from WM_CREATE on. A menu can return to it after the window has closed.
     std::unique_ptr<process_table> table;
     HWND status_line = nullptr;
-    HWND message_bar = nullptr;
+    // Exists from WM_CREATE on, like the table.
+    std::unique_ptr<message_bar> messages;
     style_settings settings;
     window_style style = choose_style(settings);
     window_fonts fonts;

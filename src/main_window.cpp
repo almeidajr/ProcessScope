@@ -1,5 +1,6 @@
 #include "main_window.h"
 #include "accessibility.h"
+#include "message_bar.h"
 #include "monitoring.h"
 #include "monitoring_view.h"
 #include "monitoring_worker.h"
@@ -282,7 +283,7 @@ auto main_window::handle_message(UINT message, WPARAM wparam, LPARAM lparam) -> 
         // For a button, the background around it.
         return std::bit_cast<LRESULT>(brush_for(std::bit_cast<HDC>(wparam), background_of(style)));
     case WM_DRAWITEM:
-        draw_message(*std::bit_cast<const DRAWITEMSTRUCT*>(lparam));
+        messages->draw(*std::bit_cast<const DRAWITEMSTRUCT*>(lparam));
         return TRUE;
     case WM_NOTIFY:
         // The table can already notify the window while it is being created.
@@ -441,9 +442,7 @@ void main_window::create_controls()
     screen_readers->set_name(filter_box, filter_box_text);
     table = std::make_unique<process_table>(window, view, style);
     status_line = create_control(window, STATUSCLASSNAMEW, SBARS_SIZEGRIP);
-    message_bar = create_control(window, WC_STATICW, SS_OWNERDRAW | SS_NOPREFIX);
-    ShowWindow(message_bar, SW_HIDE);
-    screen_readers->make_live_region(message_bar);
+    messages = std::make_unique<message_bar>(window, *screen_readers, style);
     refresh();
 }
 
@@ -484,7 +483,7 @@ static auto create_font(const font_style& font) -> wil::unique_hfont
 void main_window::apply_style(const RECT& area)
 {
     style = choose_style(settings);
-    fonts.icons = create_font(style.icons);
+    auto icons = create_font(style.icons);
     auto text = create_font(style.text);
     auto numbers = create_font(style.numbers);
     for (auto* const control : {pause_button, interval_button, filter_box, status_line})
@@ -492,7 +491,9 @@ void main_window::apply_style(const RECT& area)
         SendMessageW(control, WM_SETFONT, std::bit_cast<WPARAM>(text.get()), TRUE);
     }
     table->apply_style(style, {.text = text.get(), .numbers = numbers.get()});
+    messages->apply_style(style, {.text = text.get(), .icons = icons.get()});
     // The controls have used the previous fonts until now.
+    fonts.icons = std::move(icons);
     fonts.text = std::move(text);
     fonts.numbers = std::move(numbers);
     // The status line does not grow with its font.
@@ -513,6 +514,7 @@ void main_window::apply_colors() const
     set_bar_theme(status_line, is_dark);
     set_bar_theme(filter_box, is_dark);
     table->apply_colors(style.colors);
+    messages->apply_colors(style.colors);
     set_menu_theme(is_dark);
     const BOOL has_dark_title = is_dark ? TRUE : FALSE;
     // Only the title bar keeps the other colors if this fails.
@@ -523,68 +525,17 @@ void main_window::apply_colors() const
     THROW_IF_WIN32_BOOL_FALSE(RedrawWindow(window, nullptr, nullptr, everything));
 }
 
-// A long word without a place to break continues on the next line too.
-static constexpr UINT message_format = DT_WORDBREAK | DT_EDITCONTROL | DT_NOPREFIX;
-
-static auto text_height(HFONT font, std::wstring_view text, int width) -> int
-{
-    const auto canvas = wil::GetDC(nullptr);
-    const auto selected = wil::SelectObject(canvas.get(), font);
-    RECT area{.left = 0, .top = 0, .right = width, .bottom = 0};
-    return DrawTextW(canvas.get(), text.data(), static_cast<int>(text.size()), &area, message_format | DT_CALCRECT);
-}
-
-static auto line_height(HFONT font) -> int
-{
-    constexpr int enough = 100;
-    return text_height(font, L"X", enough);
-}
-
 static auto height_of(HWND window) -> int
 {
     const auto area = area_of(window);
     return area.bottom - area.top;
 }
 
-static auto to_rect(const control_area& area) -> RECT
-{
-    return {.left = area.left, .top = area.top, .right = area.left + area.width, .bottom = area.top + area.height};
-}
-
-void main_window::draw_message(const DRAWITEMSTRUCT& drawing) const
-{
-    const auto& message = view.message();
-    if (!message.has_value())
-    {
-        return;
-    }
-    const auto& look = style.colors.messages.at(std::to_underlying(message->kind));
-    auto* const canvas = drawing.hDC;
-    FillRect(canvas, &drawing.rcItem, brush_for(canvas, background_or_system(look.background)));
-    if (style.colors.mode == color_mode::contrast)
-    {
-        FrameRect(canvas, &drawing.rcItem, brush_for(canvas, text_color_of(style)));
-    }
-    SetBkMode(canvas, TRANSPARENT);
-
-    const auto [icon, text] = arrange_message(style, {.width = drawing.rcItem.right, .height = drawing.rcItem.bottom},
-                                              line_height(fonts.text.get()));
-    auto place = to_rect(icon);
-    const auto previous = wil::SelectObject(canvas, fonts.icons.get());
-    SetTextColor(canvas, foreground_or_system(look.icon_color));
-    DrawTextW(canvas, to_utf16(look.icon).c_str(), -1, &place, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
-
-    place = to_rect(text);
-    SelectObject(canvas, fonts.text.get());
-    SetTextColor(canvas, text_color_of(style));
-    DrawTextW(canvas, to_utf16(message->text).c_str(), -1, &place, message_format);
-}
-
 void main_window::limit_size(MINMAXINFO& limits) const
 {
     constexpr int rows = 3;
     const auto [width, height] = smallest_client_area(style, {.status_line = height_of(status_line),
-                                                              .message_text = line_height(fonts.text.get()),
+                                                              .message_text = messages->line_height(),
                                                               .table_rows = table->height_of(rows)});
     RECT frame{.left = 0, .top = 0, .right = width, .bottom = height};
     THROW_IF_WIN32_BOOL_FALSE(AdjustWindowRectExForDpi(&frame, WS_OVERLAPPEDWINDOW, FALSE, 0, settings.display_dpi));
@@ -602,15 +553,11 @@ void main_window::lay_out() const
     }
     RECT client{};
     THROW_IF_WIN32_BOOL_FALSE(GetClientRect(window, &client));
-    measured_heights heights{.status_line = height_of(status_line), .message_text = std::nullopt};
-    if (const auto& message = view.message(); message.has_value())
-    {
-        heights.message_text =
-            text_height(fonts.text.get(), to_utf16(message->text), message_text_width(style, client.right));
-    }
+    const measured_heights heights{.status_line = height_of(status_line),
+                                   .message_text = messages->text_height(client.right)};
     const auto layout = arrange_controls(style, {.width = client.right, .height = client.bottom}, heights);
     for (const auto& [control, area] :
-         {std::pair{table->handle(), layout.table}, std::pair{message_bar, layout.message_bar},
+         {std::pair{table->handle(), layout.table}, std::pair{messages->handle(), layout.message_bar},
           std::pair{pause_button, layout.pause_button}, std::pair{interval_button, layout.interval_button},
           std::pair{filter_box, layout.filter_box}})
     {
@@ -618,7 +565,7 @@ void main_window::lay_out() const
                                                SWP_NOZORDER | SWP_NOACTIVATE));
     }
     // Windows would keep what is already drawn, but the text can wrap at other places.
-    InvalidateRect(message_bar, nullptr, FALSE);
+    InvalidateRect(messages->handle(), nullptr, FALSE);
 }
 
 void main_window::start_monitoring()
@@ -696,7 +643,7 @@ void main_window::show_update()
     refresh();
     if (is_new_message)
     {
-        accessibility::report_new_text(message_bar);
+        messages->announce();
     }
 }
 
@@ -711,22 +658,11 @@ void main_window::refresh()
     show_text(window, to_utf16(view.title()));
     show_text(pause_button, with_access_key(view.pause_command_text()));
     show_interval();
-    show_message();
-    show_text(status_line, to_utf16(view.status_text()));
-}
-
-void main_window::show_message() const
-{
-    // Each message has a text, so the hidden bar has none.
-    const auto& message = view.message();
-    const auto text = message.has_value() ? to_utf16(message->text) : std::wstring{};
-    if (text_of(message_bar) == text)
+    if (messages->show(view.message()))
     {
-        return;
+        lay_out();
     }
-    SetWindowTextW(message_bar, text.c_str());
-    lay_out();
-    ShowWindow(message_bar, message.has_value() ? SW_SHOWNA : SW_HIDE);
+    show_text(status_line, to_utf16(view.status_text()));
 }
 
 void main_window::show_interval() const
