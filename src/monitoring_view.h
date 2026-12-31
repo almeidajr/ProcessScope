@@ -149,8 +149,8 @@ class monitoring_view
     // Also adds the waiting processes. Works even while the rows are held.
     void move_rows(std::chrono::steady_clock::time_point now);
     // Shows only the processes whose name contains the text or whose PID starts with it. Another filter also moves the
-    // rows.
-    void filter_by(std::string_view text, std::chrono::steady_clock::time_point now);
+    // rows, and returns the number of matches to announce if there is a snapshot.
+    auto filter_by(std::string_view text, std::chrono::steady_clock::time_point now) -> std::optional<std::string>;
     // For mouse or keyboard input in the table.
     void hold_rows(std::chrono::steady_clock::time_point now);
     // An open menu also holds the rows.
@@ -208,15 +208,10 @@ class monitoring_view
     void count_skipped(std::uint64_t number, std::chrono::steady_clock::time_point now);
     // Only two normal snapshots can tell for each process whether its continuity is unknown.
     void update_values(std::vector<observed_process> processes, bool can_mark_unknown);
-    // Marks have no timer: their time is over at the first snapshot after it.
-    [[nodiscard]] auto is_mark_over(const table_row& row) const -> bool;
     void update_row(table_row& row, bool can_mark_unknown);
     void add_waiting(process_mark mark, std::chrono::steady_clock::time_point now);
-    void sort_rows();
-    [[nodiscard]] auto is_match(const observed_process& process) const -> bool;
     // Belongs after every change to the rows or their order.
     void find_matches();
-    [[nodiscard]] auto matching_waiting_count() const -> std::ptrdiff_t;
     // Takes the number of all processes in the last snapshot.
     [[nodiscard]] auto process_count_text(std::size_t all) const -> std::string;
 

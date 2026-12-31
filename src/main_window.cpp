@@ -195,6 +195,10 @@ static auto settings_from(const windows_appearance& appearance, unsigned display
 // Takes the WPARAM of WM_COMMAND.
 static auto command_of(WPARAM wparam) -> WORD
 {
+    if (wparam == MAKEWPARAM(filter_box_number, EN_CHANGE))
+    {
+        return apply_typed_filter;
+    }
     // Enter in the filter box arrives with the number of the box, like its notifications, but without their code.
     return wparam == filter_box_number ? go_to_table : LOWORD(wparam);
 }
@@ -299,12 +303,6 @@ auto main_window::handle_message(UINT message, WPARAM wparam, LPARAM lparam) -> 
         // The table can already notify the window while it is being created.
         return table ? table->answer(lparam) : std::nullopt;
     case WM_COMMAND:
-        if (wparam == MAKEWPARAM(filter_box_number, EN_CHANGE))
-        {
-            view.filter_by(to_utf8(text_of(filter_box)), api.clock.now());
-            refresh();
-            return 0;
-        }
         return handle_command(command_of(wparam));
     case WM_CONTEXTMENU:
         // The table also asks for its header.
@@ -352,6 +350,9 @@ auto main_window::handle_command(WORD command) -> std::optional<LRESULT>
     case copy_selected_row:
         copy_row();
         return 0;
+    case apply_typed_filter:
+        apply_filter();
+        return 0;
     case go_to_filter_box:
         SendMessageW(filter_box, EM_SETSEL, 0, -1);
         SetFocus(filter_box);
@@ -385,6 +386,16 @@ auto main_window::handle_command(WORD command) -> std::optional<LRESULT>
     change_session(view.choose_interval(std::size_t{command} - first_interval_command));
     refresh();
     return 0;
+}
+
+void main_window::apply_filter()
+{
+    const auto announcement = view.filter_by(to_utf8(text_of(filter_box)), api.clock.now());
+    refresh();
+    if (announcement.has_value())
+    {
+        announce(window, to_utf16(*announcement));
+    }
 }
 
 void main_window::open_table_menu(LPARAM lparam)

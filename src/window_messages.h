@@ -8,6 +8,7 @@ inline constexpr WORD pause_or_resume_command = 101;
 inline constexpr WORD choose_interval_command = 102;
 inline constexpr WORD go_to_filter_box = 103;
 inline constexpr WORD go_to_table = 104;
+inline constexpr WORD apply_typed_filter = 105;
 // The first of interval_choices. The others follow in their order.
 inline constexpr WORD first_interval_command = 110;
 inline constexpr WORD copy_selected_row = 120;

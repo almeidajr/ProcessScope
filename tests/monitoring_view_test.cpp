@@ -1053,9 +1053,11 @@ TEST(monitoring_view, sorts_and_updates_the_row_order_while_paused)
     EXPECT_EQ(pids(view), texts({"1", "2", "3"}));
 }
 
-static void filter(monitoring_view& view, std::chrono::seconds time, std::string_view text)
+// Returns what to announce.
+static auto filter(monitoring_view& view, std::chrono::seconds time, std::string_view text)
+    -> std::optional<std::string>
 {
-    view.filter_by(text, session_start + time);
+    return view.filter_by(text, session_start + time);
 }
 
 TEST(monitoring_view, shows_the_processes_whose_name_contains_the_filter_or_whose_pid_starts_with_it)
@@ -1260,6 +1262,29 @@ TEST(monitoring_view, counts_the_matching_processes_of_the_last_snapshot)
     EXPECT_EQ(view.status_text(), "Processes: 0 of 2  \u{2022}  Updated: 11:00:02");
     filter(view, 2s, " ");
     EXPECT_EQ(view.status_text(), "Processes: 2  \u{2022}  Updated: 11:00:02");
+}
+
+TEST(monitoring_view, announces_the_number_of_matches_after_each_change_of_the_filter)
+{
+    auto view = make_view();
+    show(view, 0s, {process(1, "ax", 1), process(2, "bx", 1), process(3, "c", 1)});
+    EXPECT_EQ(filter(view, 0s, "x"), "2 of 3 processes");
+    EXPECT_EQ(filter(view, 0s, " x "), std::nullopt);
+    // One match has ended and two are waiting.
+    show(view, 1s, {process(1, "ax", 1), process(3, "c", 1), process(4, "dx", 1), process(0, "ex", 1)});
+    EXPECT_EQ(filter(view, 1s, "X"), "3 of 4 processes");
+    view.pause_or_resume(session_start + 1s);
+    EXPECT_EQ(filter(view, 1s, "nothing"), "0 of 4 processes");
+    EXPECT_EQ(filter(view, 1s, " "), "4 processes");
+    EXPECT_EQ(filter(view, 1s, ""), std::nullopt);
+}
+
+TEST(monitoring_view, announces_no_number_of_matches_before_the_first_snapshot)
+{
+    auto view = make_view();
+    EXPECT_EQ(filter(view, 0s, "x"), std::nullopt);
+    show_failed(view, 0s);
+    EXPECT_EQ(filter(view, 0s, ""), std::nullopt);
 }
 
 TEST(monitoring_view, names_the_table_with_its_filter)

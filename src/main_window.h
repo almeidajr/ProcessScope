@@ -55,6 +55,7 @@ class main_window
     auto handle_message(UINT message, WPARAM wparam, LPARAM lparam) -> std::optional<LRESULT>;
     auto handle_command(WORD command) -> std::optional<LRESULT>;
 
+    void apply_filter();
     // Takes the LPARAM of WM_CONTEXTMENU.
     void open_table_menu(LPARAM lparam);
     void copy_row() const;

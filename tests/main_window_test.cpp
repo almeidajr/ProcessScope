@@ -43,6 +43,7 @@
 #include <stop_token>
 #include <string>
 #include <string_view>
+#include <strsafe.h>
 #include <system_error>
 #include <thread>
 #include <tuple>
@@ -55,6 +56,7 @@
 #include <wil/windowing.h>
 #include <wrl/client.h>
 #include <wrl/implements.h>
+#include <wtypes.h>
 #include <wtypesbase.h>
 
 using namespace std::chrono_literals;
@@ -3063,6 +3065,89 @@ static void compare_announcements(stepped_window& target, HWND window)
     EXPECT_EQ(heard.texts, expected_texts);
 }
 
+namespace
+{
+class notification_listener
+    : public Microsoft::WRL::RuntimeClass<Microsoft::WRL::RuntimeClassFlags<Microsoft::WRL::ClassicCom>,
+                                          IUIAutomationNotificationEventHandler>
+{
+  public:
+    explicit notification_listener(announcements& heard) : target{&heard} {}
+
+    auto STDMETHODCALLTYPE HandleNotificationEvent(IUIAutomationElement* /*sender*/, NotificationKind /*kind*/,
+                                                   NotificationProcessing processing, BSTR text,
+                                                   BSTR /*activity*/) noexcept -> HRESULT override
+    try
+    {
+        EXPECT_EQ(processing, NotificationProcessing_MostRecent);
+        target->texts.emplace_back(text);
+        target->arrived.release(1);
+        return S_OK;
+    }
+    catch (...)
+    {
+        return wil::ResultFromCaughtException();
+    }
+
+  private:
+    announcements* target;
+};
+} // namespace
+
+// Needs COM on the calling thread. Hears the notifications of the window until the result is gone.
+static auto listen_to_notifications(HWND window, announcements& heard) -> wil::com_ptr<IUIAutomation5>
+{
+    auto automation = wil::CoCreateInstance<CUIAutomation8, IUIAutomation5>(CLSCTX_INPROC_SERVER);
+    const auto listener = Microsoft::WRL::Make<notification_listener>(heard);
+    THROW_IF_FAILED(
+        automation->AddNotificationEventHandler(element_of(window).get(), TreeScope_Subtree, nullptr, listener.Get()));
+    return automation;
+}
+
+static void change_filter_and_listen(stepped_window& target, HWND window)
+{
+    ASSERT_TRUE(is_signalled(target.engine.idle));
+    wait_until_shown(target);
+    const auto com = wil::CoInitializeEx(COINIT_MULTITHREADED);
+    announcements heard;
+    const auto automation = listen_to_notifications(window, heard);
+    const auto type_and_hear = [&target, &heard](int character) {
+        type_in_box(target, {character});
+        EXPECT_TRUE(is_signalled(heard.arrived));
+    };
+    type_and_hear('C');
+    type_and_hear('H');
+    // The same filter, and then an observation with another match.
+    type_in_box(target, {' '});
+    show_next(target);
+    EXPECT_TRUE(text_of(child(window, STATUSCLASSNAMEW)).starts_with(L"Processes: 2 of 4  "));
+    type_in_box(target, {'\b'});
+    type_and_hear('\b');
+    PostMessageW(window, WM_COMMAND, go_to_filter_box, 0);
+    PostMessageW(filter_box(window), WM_KEYDOWN, VK_ESCAPE, 0);
+    EXPECT_TRUE(is_signalled(heard.arrived));
+    THROW_IF_FAILED(automation->RemoveAllEventHandlers());
+    EXPECT_EQ(heard.texts, row_of({L"2 of 3 processes", L"1 of 3 processes", L"3 of 4 processes", L"4 processes"}));
+}
+
+// On the shared desktop, a listener in the process of the window can hear each notification twice.
+static void change_filter_and_listen_on_own_desktop()
+{
+    clear_key_state();
+    const auto desktop = use_own_desktop();
+    stepped_window target{
+        .engine = {.results = vector_of<collection_result>(
+                       {snapshot_of({process(1, "chrome.exe", 0), process(2, "cmd.exe", 0), process(3, "a", 0)}),
+                        snapshot_of({process(1, "chrome.exe", 0), process(2, "cmd.exe", 0), process(3, "a", 0),
+                                     process(4, "ch", 0)})})}};
+    run_on_own_desktop(target, desktop, change_filter_and_listen);
+}
+
+TEST(main_window, announces_the_number_of_matches_once_after_each_change_of_the_filter)
+{
+    EXPECT_EXIT(exit_after(change_filter_and_listen_on_own_desktop), testing::ExitedWithCode(EXIT_SUCCESS), "");
+}
+
 TEST(main_window, announces_each_new_message_once)
 {
     run_with_messages(compare_announcements);
@@ -3275,7 +3360,8 @@ static auto wait_for_window(const PROCESS_INFORMATION& process) -> HWND
     return nullptr;
 }
 
-TEST(gui_program, starts_with_per_monitor_scaling_and_closes_with_exit_code_zero)
+// Closes the window after the action, and expects the program to end without an error.
+static void run_program(const auto& action)
 {
     STARTUPINFOW startup{};
     startup.cb = sizeof(startup);
@@ -3288,12 +3374,45 @@ TEST(gui_program, starts_with_per_monitor_scaling_and_closes_with_exit_code_zero
     const auto end = wil::scope_exit([&process] { TerminateProcess(process.hProcess, EXIT_FAILURE); });
     auto* const window = wait_for_window(process);
     ASSERT_NE(window, nullptr);
-    EXPECT_TRUE(
-        AreDpiAwarenessContextsEqual(GetWindowDpiAwarenessContext(window), DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2));
+    action(window);
     PostMessageW(window, WM_CLOSE, 0, 0);
     ASSERT_EQ(WaitForSingleObject(process.hProcess, static_cast<DWORD>(std::chrono::milliseconds{deadline}.count())),
               WAIT_OBJECT_0);
     DWORD exit_code = EXIT_FAILURE;
     THROW_IF_WIN32_BOOL_FALSE(GetExitCodeProcess(process.hProcess, &exit_code));
     EXPECT_EQ(exit_code, static_cast<DWORD>(EXIT_SUCCESS));
+}
+
+TEST(gui_program, starts_with_per_monitor_scaling_and_closes_with_exit_code_zero)
+{
+    run_program([](HWND window) {
+        EXPECT_TRUE(AreDpiAwarenessContextsEqual(GetWindowDpiAwarenessContext(window),
+                                                 DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2));
+    });
+}
+
+// Polls because no test code runs in the program.
+static void wait_for_rows(HWND table)
+{
+    const auto end = std::chrono::steady_clock::now() + deadline;
+    while (SendMessageW(table, LVM_GETITEMCOUNT, 0, 0) == 0)
+    {
+        ASSERT_LT(std::chrono::steady_clock::now(), end);
+        Sleep(1);
+    }
+}
+
+TEST(gui_program, announces_the_number_of_matches_and_closes_while_a_screen_reader_listens)
+{
+    const auto com = wil::CoInitializeEx(COINIT_MULTITHREADED);
+    announcements heard;
+    wil::com_ptr<IUIAutomation5> automation;
+    run_program([&heard, &automation](HWND window) {
+        wait_for_rows(child(window, WC_LISTVIEWW));
+        automation = listen_to_notifications(window, heard);
+        // No file name can contain this character.
+        PostMessageW(filter_box(window), WM_CHAR, '?', 0);
+        ASSERT_TRUE(is_signalled(heard.arrived));
+        EXPECT_TRUE(heard.texts.front().starts_with(L"0 of "));
+    });
 }

@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <format>
+#include <map>
 #include <optional>
 #include <ranges>
 #include <string>
@@ -155,6 +156,32 @@ static auto is_before(const table_row& left, const table_row& right, const table
     return left.mark == process_mark::ended && right.mark != process_mark::ended;
 }
 
+static void sort_rows(std::vector<table_row>& rows, const table_sorting& sorting)
+{
+    std::ranges::stable_sort(
+        rows, [&sorting](const auto& left, const auto& right) { return is_before(left, right, sorting); }, {});
+}
+
+// Marks have no timer: their time is over at the first snapshot after it.
+static auto is_mark_over(const table_row& row, std::chrono::steady_clock::time_point last_shown) -> bool
+{
+    return last_shown - row.marked_at >= mark_time;
+}
+
+static auto is_match(const observed_process& process, std::string_view filter) -> bool
+{
+    const auto& [pid, executable] = process.row.info;
+    return std::ranges::contains_subrange(executable, filter, {}, &fold_case, &fold_case) ||
+           std::to_string(pid).starts_with(filter);
+}
+
+static auto count_matches(const std::multimap<std::uint32_t, observed_process>& processes, std::string_view filter)
+    -> std::ptrdiff_t
+{
+    return std::ranges::count_if(processes | std::views::values,
+                                 [filter](const auto& process) { return is_match(process, filter); }, {});
+}
+
 static auto problem_in(const monitoring_observation& observation) -> std::optional<monitoring_problem>
 {
     if (!observation.outcome)
@@ -207,7 +234,7 @@ auto monitoring_view::observe(monitoring_observation observation, observation_co
     {
         add_waiting(process_mark::none, now);
         // The first snapshot has no CPU Usage, so this usually sorts by name.
-        sort_rows();
+        sort_rows(shown, current_sorting);
     }
     if (const bool is_due = is_first_sort || (!is_screen_reader_running && now - last_move >= move_interval);
         is_first || (is_due && !last_input.has_value()))
@@ -351,11 +378,6 @@ void monitoring_view::update_values(std::vector<observed_process> processes, boo
     }
 }
 
-auto monitoring_view::is_mark_over(const table_row& row) const -> bool
-{
-    return last_shown - row.marked_at >= mark_time;
-}
-
 void monitoring_view::update_row(table_row& row, bool can_mark_unknown)
 {
     if (row.mark == process_mark::ended)
@@ -380,7 +402,7 @@ void monitoring_view::update_row(table_row& row, bool can_mark_unknown)
         process.row.creation_time = row.process.row.creation_time;
     }
     row.process = std::move(process);
-    if (is_mark_over(row))
+    if (is_mark_over(row, last_shown))
     {
         row.mark = process_mark::none;
     }
@@ -408,12 +430,13 @@ void monitoring_view::add_waiting(process_mark mark, std::chrono::steady_clock::
 void monitoring_view::move_rows(std::chrono::steady_clock::time_point now)
 {
     const auto focused = position().focused;
-    std::erase_if(shown, [this](const auto& row) { return row.mark == process_mark::ended && is_mark_over(row); });
+    std::erase_if(shown,
+                  [this](const auto& row) { return row.mark == process_mark::ended && is_mark_over(row, last_shown); });
     add_waiting(process_mark::arrived, now);
     if (std::ranges::any_of(
             shown, [this](const auto& row) { return number_in(current_sorting.column, row.process).has_value(); }, {}))
     {
-        sort_rows();
+        sort_rows(shown, current_sorting);
         was_sorted = true;
     }
     find_matches();
@@ -425,12 +448,6 @@ void monitoring_view::move_rows(std::chrono::steady_clock::time_point now)
     last_move = now;
 }
 
-void monitoring_view::sort_rows()
-{
-    std::ranges::stable_sort(
-        shown, [this](const auto& left, const auto& right) { return is_before(left, right, current_sorting); }, {});
-}
-
 void monitoring_view::sort_by(table_column column, std::chrono::steady_clock::time_point now)
 {
     current_sorting = {.column = column,
@@ -439,12 +456,13 @@ void monitoring_view::sort_by(table_column column, std::chrono::steady_clock::ti
     move_rows(now);
     if (!was_sorted)
     {
-        sort_rows();
+        sort_rows(shown, current_sorting);
         find_matches();
     }
 }
 
-void monitoring_view::filter_by(std::string_view text, std::chrono::steady_clock::time_point now)
+auto monitoring_view::filter_by(std::string_view text, std::chrono::steady_clock::time_point now)
+    -> std::optional<std::string>
 {
     while (text.starts_with(' '))
     {
@@ -454,18 +472,14 @@ void monitoring_view::filter_by(std::string_view text, std::chrono::steady_clock
     {
         text.remove_suffix(1);
     }
-    if (text != filter)
+    if (text == filter)
     {
-        filter = text;
-        move_rows(now);
+        return std::nullopt;
     }
-}
-
-auto monitoring_view::is_match(const observed_process& process) const -> bool
-{
-    const auto& [pid, executable] = process.row.info;
-    return std::ranges::contains_subrange(executable, filter, {}, &fold_case, &fold_case) ||
-           std::to_string(pid).starts_with(filter);
+    filter = text;
+    move_rows(now);
+    return last_snapshot.transform(
+        [this](const auto& snapshot) { return process_count_text(snapshot.process_count) + " processes"; });
 }
 
 void monitoring_view::find_matches()
@@ -473,7 +487,7 @@ void monitoring_view::find_matches()
     matching.clear();
     for (std::size_t index = 0; index < shown.size(); ++index)
     {
-        if (auto& row = shown.at(index); is_match(row.process))
+        if (auto& row = shown.at(index); is_match(row.process, filter))
         {
             matching.push_back(index);
         }
@@ -568,12 +582,6 @@ auto monitoring_view::message() const -> const std::optional<monitoring_message>
     return current_message;
 }
 
-auto monitoring_view::matching_waiting_count() const -> std::ptrdiff_t
-{
-    return std::ranges::count_if(waiting | std::views::values,
-                                 [this](const auto& process) { return is_match(process); }, {});
-}
-
 auto monitoring_view::process_count_text(std::size_t all) const -> std::string
 {
     if (filter.empty())
@@ -582,7 +590,7 @@ auto monitoring_view::process_count_text(std::size_t all) const -> std::string
     }
     const auto count =
         std::ranges::count_if(rows(), [](const auto& row) { return row.mark != process_mark::ended; }, {}) +
-        matching_waiting_count();
+        count_matches(waiting, filter);
     return std::format("{} of {}", count, all);
 }
 
@@ -603,7 +611,7 @@ auto monitoring_view::status_text() const -> std::string
     {
         text += "  \u{2022}  CPU Usage appears after the next observation";
     }
-    if (const auto count = matching_waiting_count(); count != 0)
+    if (const auto count = count_matches(waiting, filter); count != 0)
     {
         text += std::format("  \u{2022}  New processes waiting: {}", count);
     }
