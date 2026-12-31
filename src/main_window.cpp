@@ -395,7 +395,7 @@ auto main_window::handle_command(WORD command) -> std::optional<LRESULT>
 {
     if (command >= first_sort_command && command < first_sort_command + table_headings.size())
     {
-        view.sort_by(static_cast<table_column>(command - first_sort_command), std::chrono::steady_clock::now());
+        view.sort_by(static_cast<table_column>(command - first_sort_command), api.clock.now());
         show_rows();
         show_sorting();
         show_status();
@@ -404,7 +404,7 @@ auto main_window::handle_command(WORD command) -> std::optional<LRESULT>
     switch (command)
     {
     case update_row_order:
-        view.move_rows(std::chrono::steady_clock::now());
+        view.move_rows(api.clock.now());
         show_rows();
         show_status();
         return 0;
@@ -412,7 +412,7 @@ auto main_window::handle_command(WORD command) -> std::optional<LRESULT>
         copy_row();
         return 0;
     case pause_or_resume_command:
-        change_session(view.pause_or_resume(std::chrono::steady_clock::now()));
+        change_session(view.pause_or_resume(api.clock.now()));
         show_message(false);
         show_state();
         show_status();
@@ -489,12 +489,12 @@ void main_window::open_table_menu(LPARAM lparam)
     // Any other click has already selected its row, or cleared the selection.
     const bool is_for_header = lparam != from_keyboard && PtInRect(&header, place) != FALSE;
     const auto menu = create_table_menu(view.sorting().column, !is_for_header && view.copied_text().has_value());
-    view.set_menu_open(true, std::chrono::steady_clock::now());
+    view.set_menu_open(true, api.clock.now());
     show_status();
     // Returns after the menu has closed, and possibly also the window.
     const auto command =
         TrackPopupMenuEx(menu.get(), TPM_RETURNCMD | TPM_RIGHTBUTTON, place.x, place.y, window, nullptr);
-    view.set_menu_open(false, std::chrono::steady_clock::now());
+    view.set_menu_open(false, api.clock.now());
     show_status();
     handle_command(static_cast<WORD>(command));
 }
@@ -673,7 +673,7 @@ void main_window::handle_table_input(UINT message, LPARAM lparam)
     {
         return;
     }
-    if (view.hold_rows(std::chrono::steady_clock::now()))
+    if (view.hold_rows(api.clock.now()))
     {
         show_status();
     }
@@ -1062,7 +1062,7 @@ void main_window::show_update()
         is_new_message =
             view.observe(std::move(*update.observation),
                          {.has_problem = update.has_problem, .is_screen_reader_flag_set = read_screen_reader_flag()},
-                         std::chrono::steady_clock::now());
+                         api.clock.now());
         show_rows();
     }
     if (update.failure)

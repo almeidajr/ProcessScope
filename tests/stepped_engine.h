@@ -4,6 +4,7 @@
 #include "scripted_monitoring.h"
 #include <gtest/gtest.h>
 
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <semaphore>
@@ -23,7 +24,8 @@ struct stepped_engine
 {
     std::vector<collection_result> results;
     std::size_t captures = 0;
-    std::chrono::steady_clock::time_point now = session_start;
+    // Atomic, because a window can read it at any time.
+    std::atomic<std::chrono::steady_clock::time_point> now = session_start;
     // Signalled after each delivery.
     std::counting_semaphore<> idle{0};
     std::counting_semaphore<> due{0};
@@ -40,7 +42,7 @@ inline auto stepped_api(stepped_engine& engine) -> monitoring_api
     };
     return {.capture = [&engine] { return engine.results.at(engine.captures++); },
             .processor_count = [] { return 1U; },
-            .clock = {.now = [&engine] { return engine.now; },
+            .clock = {.now = [&engine] -> std::chrono::steady_clock::time_point { return engine.now; },
                       .time_asleep = [] { return std::chrono::steady_clock::duration::zero(); },
                       .wait = wait}};
 }
