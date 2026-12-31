@@ -154,3 +154,120 @@ TEST(window_style, grows_text_but_not_the_window_with_the_text_size)
     EXPECT_EQ(style.window_width, 1800);
     EXPECT_EQ(style.window_height, 1520);
 }
+
+// The left edge, the top edge, the width and the height.
+static auto numbers_of(const control_area& area) -> std::array<int, 4>
+{
+    return {area.left, area.top, area.width, area.height};
+}
+
+TEST(window_style, puts_the_table_between_the_buttons_and_the_status_line)
+{
+    const auto layout = arrange_controls(choose_style({}), {.width = 900, .height = 700},
+                                         {.status_line = 22, .message_text = std::nullopt});
+    EXPECT_EQ(numbers_of(layout.pause_button), (std::array{4, 4, 96, 32}));
+    EXPECT_EQ(numbers_of(layout.interval_button), (std::array{108, 4, 180, 32}));
+    EXPECT_EQ(numbers_of(layout.table), (std::array{0, 40, 900, 638}));
+    EXPECT_EQ(numbers_of(layout.message_bar), (std::array{0, 678, 900, 0}));
+}
+
+TEST(window_style, puts_the_message_bar_between_the_table_and_the_status_line)
+{
+    const auto style = choose_style({});
+    // The icon is higher than one line of text.
+    const auto one_line =
+        arrange_controls(style, {.width = 900, .height = 700}, {.status_line = 22, .message_text = 18});
+    EXPECT_EQ(numbers_of(one_line.table), (std::array{0, 40, 900, 594}));
+    EXPECT_EQ(numbers_of(one_line.message_bar), (std::array{0, 634, 900, 44}));
+    const auto two_lines =
+        arrange_controls(style, {.width = 900, .height = 700}, {.status_line = 22, .message_text = 36});
+    EXPECT_EQ(numbers_of(two_lines.table), (std::array{0, 40, 900, 578}));
+    EXPECT_EQ(numbers_of(two_lines.message_bar), (std::array{0, 618, 900, 60}));
+}
+
+TEST(window_style, gives_a_long_message_in_a_small_window_only_the_space_of_the_table)
+{
+    const auto layout =
+        arrange_controls(choose_style({}), {.width = 292, .height = 200}, {.status_line = 22, .message_text = 180});
+    EXPECT_EQ(numbers_of(layout.table), (std::array{0, 40, 292, 0}));
+    EXPECT_EQ(numbers_of(layout.message_bar), (std::array{0, 40, 292, 138}));
+}
+
+TEST(window_style, keeps_room_for_the_buttons_some_rows_and_a_line_of_a_message)
+{
+    const auto [width, height] =
+        smallest_client_area(choose_style({}), {.status_line = 22, .message_text = 18, .table_rows = 110});
+    EXPECT_EQ((std::pair{width, height}), (std::pair{292, 216}));
+    const auto [large_width, large_height] =
+        smallest_client_area(choose_style({.display_dpi = 192, .text_percent = 225}),
+                             {.status_line = 95, .message_text = 85, .table_rows = 300});
+    EXPECT_EQ((std::pair{large_width, large_height}), (std::pair{1314, 708}));
+}
+
+TEST(window_style, shows_the_measured_rows_at_the_smallest_size)
+{
+    const auto style = choose_style({});
+    const measured_heights heights{.status_line = 22, .message_text = 18, .table_rows = 110};
+    const auto layout = arrange_controls(style, smallest_client_area(style, heights), heights);
+    EXPECT_EQ(numbers_of(layout.table), (std::array{0, 40, 292, 110}));
+    EXPECT_EQ(numbers_of(layout.message_bar), (std::array{0, 150, 292, 44}));
+}
+
+TEST(window_style, centers_the_icon_of_a_message_on_its_first_line)
+{
+    const auto style = choose_style({});
+    EXPECT_EQ(message_text_width(style, 900), 836);
+    const auto [icon, text] = arrange_message(style, {.width = 900, .height = 60}, 18);
+    EXPECT_EQ(numbers_of(icon), (std::array{16, 12, 32, 20}));
+    EXPECT_EQ(numbers_of(text), (std::array{48, 13, 836, 47}));
+    // The text is higher than the icon.
+    const auto large = choose_style({.display_dpi = 192, .text_percent = 225});
+    EXPECT_EQ(message_text_width(large, 1800), 1672);
+    const auto [large_icon, large_text] = arrange_message(large, {.width = 1800, .height = 133}, 85);
+    EXPECT_EQ(numbers_of(large_icon), (std::array{32, 24, 64, 85}));
+    EXPECT_EQ(numbers_of(large_text), (std::array{96, 24, 1672, 109}));
+}
+
+using text_and_background = std::pair<row_color, row_color>;
+using colors_of_marks = std::array<text_and_background, 4>;
+
+// Of a row without a mark, a new one, one with unknown continuity and an ended one.
+static auto colors_of_rows(const style_settings& settings, bool is_highlighted) -> colors_of_marks
+{
+    using enum process_mark;
+    const auto look = [colors = choose_style(settings).colors, is_highlighted](process_mark mark) {
+        const auto [text, background] = choose_row_style(colors, mark, is_highlighted);
+        return text_and_background{text, background};
+    };
+    return {look(none), look(arrived), look(unknown_continuity), look(ended)};
+}
+
+// Windows draws the highlight over the background.
+TEST(window_style, colors_light_rows_by_their_mark_even_if_highlighted)
+{
+    using enum system_color;
+    const colors_of_marks expected{
+        {{window_text, window}, {window_text, 0xDDF4DDU}, {window_text, window}, {0x5F5F5FU, 0xFAE2E2U}}};
+    EXPECT_EQ(colors_of_rows({}, false), expected);
+    EXPECT_EQ(colors_of_rows({}, true), expected);
+}
+
+TEST(window_style, colors_dark_rows_by_their_mark_even_if_highlighted)
+{
+    const style_settings settings{.mode = color_mode::dark, .has_dark_theme = true};
+    const colors_of_marks expected{
+        {{0xFFFFFFU, 0x202020U}, {0xFFFFFFU, 0x1E4226U}, {0xFFFFFFU, 0x202020U}, {0xB8B8B8U, 0x4C2629U}}};
+    EXPECT_EQ(colors_of_rows(settings, false), expected);
+    EXPECT_EQ(colors_of_rows(settings, true), expected);
+}
+
+TEST(window_style, colors_contrast_rows_only_by_their_highlight)
+{
+    using enum system_color;
+    const style_settings settings{.mode = color_mode::contrast};
+    colors_of_marks expected;
+    expected.fill({window_text, window});
+    EXPECT_EQ(colors_of_rows(settings, false), expected);
+    expected.fill({highlight_text, highlight});
+    EXPECT_EQ(colors_of_rows(settings, true), expected);
+}

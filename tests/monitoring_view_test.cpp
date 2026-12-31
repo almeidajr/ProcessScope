@@ -726,8 +726,8 @@ TEST(monitoring_view, holds_the_rows_until_three_seconds_after_the_last_input)
 {
     auto view = make_view();
     show(view, 0s, {process(1, "a", 2), process(2, "b", 1)});
-    EXPECT_TRUE(view.hold_rows(session_start + 3s));
-    EXPECT_FALSE(view.hold_rows(session_start + 4s));
+    view.hold_rows(session_start + 3s);
+    view.hold_rows(session_start + 4s);
     const auto held = {move_interval, 6s};
     for (const auto time : held)
     {
@@ -1028,12 +1028,13 @@ TEST(monitoring_view, reports_held_rows_only_while_running)
     show(view, 0s, {process(1, "a", 1)});
     view.hold_rows(session_start);
     view.pause_or_resume(session_start);
+    view.hold_rows(session_start + 1s);
     EXPECT_FALSE(view.status_text().contains("Order held"));
-    EXPECT_FALSE(view.hold_rows(session_start + 1s));
     view.pause_or_resume(session_start + 2s);
     EXPECT_TRUE(view.status_text().ends_with("Order held while you use the table"));
     view.pause_or_resume(session_start + 2s);
-    EXPECT_FALSE(view.hold_rows(session_start + 2s));
+    view.hold_rows(session_start + 2s);
+    EXPECT_FALSE(view.status_text().contains("Order held"));
     view.pause_or_resume(session_start + 2s + hold_time);
     EXPECT_FALSE(view.status_text().contains("Order held"));
 }
@@ -1273,8 +1274,8 @@ TEST(monitoring_view, promises_nothing_in_the_status_line_after_monitoring_stopp
     show(view, 0s, {process(1, "a")});
     view.hold_rows(session_start);
     view.stop("bad allocation");
+    view.hold_rows(session_start + hold_time);
     EXPECT_EQ(view.status_text(), "Processes: 1  \u{2022}  Updated: 11:00:00");
-    EXPECT_FALSE(view.hold_rows(session_start + hold_time));
 }
 
 TEST(monitoring_view, promises_no_cpu_usage_after_a_failure)
