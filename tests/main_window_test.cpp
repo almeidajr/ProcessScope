@@ -840,12 +840,29 @@ TEST(main_window, opens_at_its_default_size_or_as_large_as_the_screen_allows)
     });
 }
 
+// With normal text at 200%.
+static void expect_buttons_in_place(HWND window)
+{
+    POINT origin{};
+    ClientToScreen(window, &origin);
+    constexpr RECT pause_place{.left = 8, .top = 8, .right = 200, .bottom = 72};
+    constexpr RECT interval_place{.left = 216, .top = 8, .right = 576, .bottom = 72};
+    for (const auto& [button, place] :
+         {std::pair{pause_button(window), pause_place}, std::pair{interval_button(window), interval_place}})
+    {
+        auto area = area_of(button);
+        OffsetRect(&area, -origin.x, -origin.y);
+        expect_area(area, place);
+    }
+}
+
 TEST(main_window, puts_each_control_in_its_place)
 {
     main_window window{quiet_api(), {}};
     run_with(window, [](HWND handle) {
         SendMessageW(handle, text_size_changed, normal_text, 0);
         change_display_scale(handle, double_dpi, suggested_area);
+        expect_buttons_in_place(handle);
         RECT client{};
         THROW_IF_WIN32_BOOL_FALSE(GetClientRect(handle, &client));
         POINT origin{};
@@ -853,16 +870,7 @@ TEST(main_window, puts_each_control_in_its_place)
         OffsetRect(&client, origin.x, origin.y);
         const auto table = area_of(child(handle, WC_LISTVIEWW));
         const auto status_line = area_of(child(handle, STATUSCLASSNAMEW));
-        auto pause = area_of(pause_button(handle));
-        auto interval = area_of(interval_button(handle));
-        for (auto* const button : {&pause, &interval})
-        {
-            OffsetRect(button, -origin.x, -origin.y);
-        }
-        constexpr RECT pause_place{.left = 8, .top = 8, .right = 200, .bottom = 72};
-        constexpr RECT interval_place{.left = 216, .top = 8, .right = 576, .bottom = 72};
-        expect_area(pause, pause_place);
-        expect_area(interval, interval_place);
+        // The command bar is 40 pixels high at 100%.
         constexpr LONG command_bar_height = 80;
         client.top += command_bar_height;
         RECT both{};
