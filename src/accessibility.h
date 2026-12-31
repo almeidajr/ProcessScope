@@ -7,12 +7,13 @@
 #include <set>
 #include <string_view>
 #include <wil/com.h>
+#include <wtypesbase.h>
 
 // What the window tells screen readers in addition to the texts of its controls. Needs COM on the thread of the window.
 class accessibility
 {
   public:
-    accessibility();
+    accessibility() = default;
     accessibility(const accessibility&) = delete;
     accessibility(accessibility&&) = delete;
     auto operator=(const accessibility&) -> accessibility& = delete;
@@ -31,6 +32,7 @@ class accessibility
     static void announce(HWND window, std::string_view text);
 
   private:
-    wil::com_ptr<IAccPropServices> properties;
+    wil::com_ptr<IAccPropServices> properties =
+        wil::CoCreateInstance<CAccPropServices, IAccPropServices>(CLSCTX_INPROC_SERVER);
     std::set<HWND> controls;
 };

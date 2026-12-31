@@ -21,14 +21,8 @@
 #include <wil/resource.h>
 #include <wil/result_macros.h>
 #include <wrl/implements.h>
-#include <wtypesbase.h>
 
 static constexpr auto client = static_cast<DWORD>(OBJID_CLIENT);
-
-accessibility::accessibility()
-    : properties{wil::CoCreateInstance<CAccPropServices, IAccPropServices>(CLSCTX_INPROC_SERVER)}
-{
-}
 
 accessibility::~accessibility()
 {
