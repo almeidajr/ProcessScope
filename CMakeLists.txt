@@ -25,6 +25,7 @@ add_library(snapshot STATIC
     src/system_theme.cpp
     src/window_helpers.cpp
     src/accessibility.cpp
+    src/message_bar.cpp
     src/process_table.cpp
     src/main_window.cpp
 )
