@@ -57,13 +57,23 @@ static auto has_contrast_theme() -> bool
            (contrast.dwFlags & HCF_HIGHCONTRASTON) != 0;
 }
 
-auto has_dark_theme() -> bool
+static auto has_dark_theme() -> bool
 {
     // Windows accepts any name, but gives no color for one that it does not know.
     const wil::unique_htheme header{OpenThemeData(nullptr, L"DarkMode_DarkTheme::Header")};
     COLORREF text = 0;
     // Failures are negative.
     return header && GetThemeColor(header.get(), HP_HEADERITEM, HIS_NORMAL, TMT_TEXTCOLOR, &text) >= 0;
+}
+
+auto read_appearance() -> windows_appearance
+{
+    using enum color_mode;
+    const auto settings = open_settings();
+    const auto mode = is_dark_in(settings) ? dark : light;
+    return {.text_percent = text_percent_of(settings),
+            .mode = has_contrast_theme() ? contrast : mode,
+            .has_dark_theme = has_dark_theme()};
 }
 
 void set_control_theme(HWND control, color_mode mode)
@@ -109,31 +119,12 @@ class system_theme::listener
     explicit listener(HWND window)
     {
         // Runs on a thread of Windows, and can still be running after the window has closed.
-        const auto report_text_size = [window](const view_management::UISettings& changed,
-                                               const winrt::Windows::Foundation::IInspectable& /*arguments*/) {
-            PostMessageW(window, text_size_changed, text_percent_of(changed), 0);
+        const auto report = [window](const view_management::UISettings& /*changed*/,
+                                     const winrt::Windows::Foundation::IInspectable& /*arguments*/) {
+            PostMessageW(window, settings_changed, 0, 0);
         };
-        text_size = values.TextScaleFactorChanged(winrt::auto_revoke, report_text_size);
-        const auto report_colors = [window](const view_management::UISettings& /*changed*/,
-                                            const winrt::Windows::Foundation::IInspectable& /*arguments*/) {
-            PostMessageW(window, colors_outdated, 0, 0);
-        };
-        colors = values.ColorValuesChanged(winrt::auto_revoke, report_colors);
-    }
-
-    [[nodiscard]] auto text_percent() const -> unsigned
-    {
-        return text_percent_of(values);
-    }
-
-    [[nodiscard]] auto mode() const -> color_mode
-    {
-        using enum color_mode;
-        if (has_contrast_theme())
-        {
-            return contrast;
-        }
-        return is_dark_in(values) ? dark : light;
+        text_size = values.TextScaleFactorChanged(winrt::auto_revoke, report);
+        colors = values.ColorValuesChanged(winrt::auto_revoke, report);
     }
 
   private:
@@ -142,16 +133,15 @@ class system_theme::listener
     view_management::UISettings::ColorValuesChanged_revoker colors;
 };
 
-system_theme::system_theme(HWND window) : settings{std::make_unique<listener>(window)} {}
+system_theme::system_theme(HWND window) : target{window}, settings{std::make_unique<listener>(window)} {}
 
 system_theme::~system_theme() = default;
 
-auto system_theme::text_percent() const -> unsigned
+void system_theme::inspect(UINT message, WPARAM wparam) const
 {
-    return settings->text_percent();
-}
-
-auto system_theme::mode() const -> color_mode
-{
-    return settings->mode();
+    if (message == WM_SYSCOLORCHANGE || message == WM_THEMECHANGED ||
+        (message == WM_SETTINGCHANGE && wparam == SPI_SETHIGHCONTRAST))
+    {
+        PostMessageW(target, settings_changed, 0, 0);
+    }
 }

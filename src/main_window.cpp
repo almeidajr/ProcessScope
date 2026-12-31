@@ -88,12 +88,12 @@ static auto to_utf8(std::wstring_view text) -> std::string
 }
 
 main_window::main_window(monitoring_api source, message_handler first_handler)
-    : main_window{std::move(source), std::move(first_handler), &is_screen_reader_flag_set}
+    : main_window{std::move(source), std::move(first_handler), {}}
 {
 }
 
-main_window::main_window(monitoring_api source, message_handler first_handler, std::function<bool()> flag_reader)
-    : api{std::move(source)}, handler{std::move(first_handler)}, read_screen_reader_flag{std::move(flag_reader)}
+main_window::main_window(monitoring_api source, message_handler first_handler, settings_reader windows_settings)
+    : api{std::move(source)}, handler{std::move(first_handler)}, reader{std::move(windows_settings)}
 {
     auto* const instance = wil::GetModuleInstanceHandle();
     WNDCLASSEXW window_class{};
@@ -284,6 +284,10 @@ auto main_window::handle_message(UINT message, WPARAM wparam, LPARAM lparam) -> 
     {
         return result;
     }
+    if (theme)
+    {
+        theme->inspect(message, wparam);
+    }
     switch (message)
     {
     case WM_CREATE:
@@ -315,33 +319,13 @@ auto main_window::handle_message(UINT message, WPARAM wparam, LPARAM lparam) -> 
         settings.display_dpi = HIWORD(wparam);
         apply_style(*std::bit_cast<const RECT*>(lparam));
         return 0;
-    case text_size_changed:
-        settings.text_percent = static_cast<unsigned>(wparam);
-        apply_style(area_of(window));
-        return 0;
-    case colors_changed:
-        settings.mode = static_cast<color_mode>(wparam);
-        settings.has_dark_theme = lparam != 0;
-        style = choose_style(settings);
-        apply_colors();
-        return 0;
-    case colors_outdated:
-        SendMessageW(window, colors_changed, std::to_underlying(theme->mode()), LPARAM{has_dark_theme()});
+    case settings_changed:
+        follow_settings();
         return 0;
     case WM_SYSCOLORCHANGE:
         for (auto* const control : {table, table_header(table), status_line})
         {
             SendMessageW(control, message, wparam, lparam);
-        }
-        PostMessageW(window, colors_outdated, 0, 0);
-        return std::nullopt;
-    case WM_THEMECHANGED:
-        PostMessageW(window, colors_outdated, 0, 0);
-        return std::nullopt;
-    case WM_SETTINGCHANGE:
-        if (wparam == SPI_SETHIGHCONTRAST)
-        {
-            PostMessageW(window, colors_outdated, 0, 0);
         }
         return std::nullopt;
     case WM_ACTIVATE:
@@ -799,10 +783,8 @@ void main_window::create_controls()
 
 void main_window::open_at_default_size()
 {
-    settings = {.display_dpi = GetDpiForWindow(window),
-                .text_percent = theme->text_percent(),
-                .mode = theme->mode(),
-                .has_dark_theme = has_dark_theme()};
+    settings.display_dpi = GetDpiForWindow(window);
+    read_settings();
     const auto initial = choose_style(settings);
     MONITORINFO monitor{};
     monitor.cbSize = sizeof(monitor);
@@ -815,6 +797,27 @@ void main_window::open_at_default_size()
     area.right = std::min(area.left + initial.window_width, screen.right);
     area.bottom = std::min(area.top + initial.window_height, screen.bottom);
     apply_style(area);
+    apply_colors();
+}
+
+void main_window::read_settings()
+{
+    const auto appearance = reader.read_appearance();
+    settings.text_percent = appearance.text_percent;
+    settings.mode = appearance.mode;
+    settings.has_dark_theme = appearance.has_dark_theme;
+}
+
+void main_window::follow_settings()
+{
+    const auto previous_text_percent = settings.text_percent;
+    read_settings();
+    if (settings.text_percent != previous_text_percent)
+    {
+        apply_style(area_of(window));
+    }
+    style.colors = choose_style(settings).colors;
+    // Even in the same mode, because one contrast theme can replace another.
     apply_colors();
 }
 
@@ -1059,10 +1062,10 @@ void main_window::show_update()
     bool is_new_message = false;
     if (update.observation)
     {
-        is_new_message =
-            view.observe(std::move(*update.observation),
-                         {.has_problem = update.has_problem, .is_screen_reader_flag_set = read_screen_reader_flag()},
-                         std::chrono::steady_clock::now());
+        is_new_message = view.observe(
+            std::move(*update.observation),
+            {.has_problem = update.has_problem, .is_screen_reader_flag_set = reader.is_screen_reader_flag_set()},
+            std::chrono::steady_clock::now());
         show_rows();
     }
     if (update.failure)
