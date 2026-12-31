@@ -1053,7 +1053,6 @@ TEST(monitoring_view, sorts_and_updates_the_row_order_while_paused)
     EXPECT_EQ(pids(view), texts({"1", "2", "3"}));
 }
 
-// Returns what to announce.
 static auto filter(monitoring_view& view, std::chrono::seconds time, std::string_view text)
     -> std::optional<std::string>
 {

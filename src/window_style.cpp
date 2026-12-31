@@ -70,8 +70,8 @@ static constexpr window_style base{
     .interval_button_width = 180,
     // Fits its hint, also with a shortcut.
     .filter_box_width = 200,
-    // One line of text. The border comes on top.
-    .filter_box_height = 19,
+    // Fits one line of text and the border.
+    .filter_box_height = 25,
     .message_margin = 16,
     .message_gap = 12,
     .message_padding = 12,
@@ -102,7 +102,7 @@ auto choose_style(const style_settings& settings) -> window_style
     style.filter_box_width = scaled_text(base.filter_box_width);
     // Twice 2 pixels of border and 1 of space, at every scale. The box does not center its text by itself.
     constexpr int filter_box_border = 6;
-    style.filter_box_height = scaled_text(base.filter_box_height) + filter_box_border;
+    style.filter_box_height = scaled_text(base.filter_box_height - filter_box_border) + filter_box_border;
     style.status_line_height = scaled_text(base.status_line_height);
     for (auto& width : style.column_widths)
     {

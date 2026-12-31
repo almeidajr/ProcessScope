@@ -148,8 +148,7 @@ class monitoring_view
     void sort_by(table_column column, std::chrono::steady_clock::time_point now);
     // Also adds the waiting processes. Works even while the rows are held.
     void move_rows(std::chrono::steady_clock::time_point now);
-    // Shows only the processes whose name contains the text or whose PID starts with it. Another filter also moves the
-    // rows, and returns the number of matches to announce if there is a snapshot.
+    // Another filter moves the rows, and returns the number of matches to announce if there is a snapshot.
     auto filter_by(std::string_view text, std::chrono::steady_clock::time_point now) -> std::optional<std::string>;
     // For mouse or keyboard input in the table.
     void hold_rows(std::chrono::steady_clock::time_point now);
