@@ -34,7 +34,6 @@ class main_window
   public:
     // Creates the window hidden and starts monitoring. The handler, if any, gets each message except WM_DESTROY first.
     // Throws if the window cannot start.
-    main_window(monitoring_api source, message_handler first_handler);
     main_window(monitoring_api source, message_handler first_handler, settings_reader windows_settings);
     main_window(const main_window&) = delete;
     main_window(main_window&&) = delete;
