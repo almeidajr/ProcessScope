@@ -40,6 +40,7 @@ inline constexpr std::string_view copy_command_text = "Copy\tCtrl+C";
 inline constexpr std::string_view sort_command_text = "Sort by";
 inline constexpr std::string_view update_order_command_text = "Update row order\tF5";
 inline constexpr std::string_view filter_box_text = "Filter by name or PID";
+inline constexpr std::string_view filter_box_hint = "Filter by name or PID (Ctrl+F)";
 
 struct table_sorting
 {

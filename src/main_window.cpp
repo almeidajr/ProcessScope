@@ -96,18 +96,21 @@ auto main_window::handle() const -> HWND
 void main_window::run(int show_command)
 {
     std::array keys{ACCEL{.fVirt = FVIRTKEY, .key = VK_F5, .cmd = update_row_order},
+                    ACCEL{.fVirt = FVIRTKEY | FCONTROL, .key = 'F', .cmd = go_to_filter_box},
                     ACCEL{.fVirt = FVIRTKEY | FCONTROL, .key = 'C', .cmd = copy_selected_row}};
     const wil::unique_haccel shortcuts{CreateAcceleratorTableW(keys.data(), static_cast<int>(keys.size()))};
     THROW_LAST_ERROR_IF_NULL(shortcuts);
+    // In the filter box, Ctrl+C belongs to its text.
+    keys.back() = {.fVirt = FVIRTKEY, .key = VK_DOWN, .cmd = go_to_table};
+    const wil::unique_haccel box_shortcuts{CreateAcceleratorTableW(keys.data(), static_cast<int>(keys.size()))};
+    THROW_LAST_ERROR_IF_NULL(box_shortcuts);
     ShowWindow(window, show_command);
     MSG message{};
     while (GetMessageW(&message, nullptr, 0, 0) > 0)
     {
-        // Ctrl+C belongs to the text of the filter box while it has the focus.
-        const bool is_copy_in_box = message.hwnd == filter_box && message.wParam == 'C';
-        // IsDialogMessageW handles Tab, Enter and the underlined characters of the buttons.
-        if ((is_copy_in_box || TranslateAcceleratorW(window, shortcuts.get(), &message) == 0) &&
-            IsDialogMessageW(window, &message) == FALSE)
+        auto* const active = message.hwnd == filter_box ? box_shortcuts.get() : shortcuts.get();
+        // IsDialogMessageW handles Tab, Enter, Esc and the underlined characters of the buttons.
+        if (TranslateAcceleratorW(window, active, &message) == 0 && IsDialogMessageW(window, &message) == FALSE)
         {
             TranslateMessage(&message);
             DispatchMessageW(&message);
@@ -187,6 +190,13 @@ static auto settings_from(const windows_appearance& appearance, unsigned display
             .text_percent = appearance.text_percent,
             .mode = appearance.mode,
             .has_dark_theme = appearance.has_dark_theme};
+}
+
+// Takes the WPARAM of WM_COMMAND.
+static auto command_of(WPARAM wparam) -> WORD
+{
+    // Enter in the filter box arrives with the number of the box, like its notifications, but without their code.
+    return wparam == filter_box_number ? go_to_table : LOWORD(wparam);
 }
 
 auto main_window::handle_message(UINT message, WPARAM wparam, LPARAM lparam) -> std::optional<LRESULT>
@@ -285,14 +295,13 @@ auto main_window::handle_message(UINT message, WPARAM wparam, LPARAM lparam) -> 
         // The table can already notify the window while it is being created.
         return table ? table->answer(lparam) : std::nullopt;
     case WM_COMMAND:
-        // Enter in the box arrives with the same number, but without this notification.
         if (wparam == MAKEWPARAM(filter_box_number, EN_CHANGE))
         {
             view.filter_by(to_utf8(text_of(filter_box)), api.clock.now());
             refresh();
             return 0;
         }
-        return handle_command(LOWORD(wparam));
+        return handle_command(command_of(wparam));
     case WM_CONTEXTMENU:
         // The table also asks for its header.
         if (std::bit_cast<HWND>(wparam) != table->handle())
@@ -338,6 +347,21 @@ auto main_window::handle_command(WORD command) -> std::optional<LRESULT>
         return 0;
     case copy_selected_row:
         copy_row();
+        return 0;
+    case go_to_filter_box:
+        SendMessageW(filter_box, EM_SETSEL, 0, -1);
+        SetFocus(filter_box);
+        return 0;
+    case IDCANCEL:
+        // Esc arrives as this command from every control.
+        if (GetFocus() != filter_box)
+        {
+            return std::nullopt;
+        }
+        SetWindowTextW(filter_box, L"");
+        [[fallthrough]];
+    case go_to_table:
+        SetFocus(table->handle());
         return 0;
     case pause_or_resume_command:
         change_session(view.pause_or_resume(api.clock.now()));
@@ -411,10 +435,9 @@ void main_window::create_controls()
     SetWindowLongPtrW(filter_box, GWLP_ID, filter_box_number);
     // The theme of Windows draws the border only for this style.
     SetWindowLongPtrW(filter_box, GWL_EXSTYLE, WS_EX_CLIENTEDGE);
-    const auto hint = to_utf16(filter_box_text);
-    SendMessageW(filter_box, EM_SETCUEBANNER, TRUE, std::bit_cast<LPARAM>(hint.c_str()));
+    SendMessageW(filter_box, EM_SETCUEBANNER, TRUE, std::bit_cast<LPARAM>(to_utf16(filter_box_hint).c_str()));
     THROW_IF_FAILED(accessible_names->SetHwndPropStr(filter_box, static_cast<DWORD>(OBJID_CLIENT), CHILDID_SELF,
-                                                     PROPID_ACC_NAME, hint.c_str()));
+                                                     PROPID_ACC_NAME, to_utf16(filter_box_text).c_str()));
     table = std::make_unique<process_table>(window, view, style);
     status_line = create_control(window, STATUSCLASSNAMEW, SBARS_SIZEGRIP);
     message_bar = create_control(window, WC_STATICW, SS_OWNERDRAW | SS_NOPREFIX);

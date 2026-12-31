@@ -725,7 +725,6 @@ static void expect_to_fit(HWND button)
     expect_inside_window(button);
 }
 
-// The hint fits now and with the shortcut that it will name.
 static void expect_filter_box_to_fit(HWND window)
 {
     auto* const box = filter_box(window);
@@ -1630,7 +1629,7 @@ TEST(main_window, describes_the_filter_box_with_a_hint_and_a_name)
         auto* const box = filter_box(handle);
         std::wstring hint(longest_text, L'\0');
         SendMessageW(box, EM_GETCUEBANNER, std::bit_cast<WPARAM>(hint.data()), static_cast<LPARAM>(longest_text));
-        EXPECT_STREQ(hint.c_str(), L"Filter by name or PID");
+        EXPECT_STREQ(hint.c_str(), L"Filter by name or PID (Ctrl+F)");
         EXPECT_STREQ(accessible_name(box).get(), L"Filter by name or PID");
         CONTROLTYPEID role = 0;
         THROW_IF_FAILED(element_of(box)->get_CurrentControlType(&role));
@@ -2271,8 +2270,6 @@ static void move_focus_and_press(stepped_window& target, HWND window)
                         std::pair{VK_SPACE, window_state{interval, false, true}},
                         std::pair{VK_ESCAPE, window_state{interval, false, false}},
                         std::pair{VK_TAB, window_state{box, false, false}},
-                        std::pair{VK_RETURN, window_state{box, false, false}},
-                        std::pair{VK_ESCAPE, window_state{box, false, false}},
                         std::pair{VK_TAB, window_state{table, false, false}},
                         std::pair{VK_RETURN, window_state{table, false, false}},
                         std::pair{VK_ESCAPE, window_state{table, false, false}}};
@@ -2292,6 +2289,37 @@ static void move_focus_and_press_on_own_desktop()
 TEST(main_window, moves_through_the_command_bar_and_the_table_with_tab)
 {
     EXPECT_EXIT(exit_after(move_focus_and_press_on_own_desktop), testing::ExitedWithCode(EXIT_SUCCESS), "");
+}
+
+static void leave_filter_box(stepped_window& target, HWND window)
+{
+    auto* const table = child(window, WC_LISTVIEWW);
+    auto* const box = filter_box(window);
+    expect_first_observation(target);
+    SetWindowTextW(box, L"b");
+    // The control with the focus, the filter and the processes that match it.
+    using filter_state = std::tuple<HWND, std::wstring, std::vector<std::wstring>>;
+    for (const auto& [key, expected] :
+         {std::pair{VK_RETURN, filter_state{table, L"b", {}}}, std::pair{VK_DOWN, filter_state{table, L"b", {}}},
+          std::pair{VK_ESCAPE, filter_state{table, L"", row_of({L"1"})}}})
+    {
+        SendMessageW(window, WM_COMMAND, go_to_filter_box, 0);
+        EXPECT_EQ(focus_of(window), box);
+        press(target, static_cast<WPARAM>(key), false);
+        EXPECT_EQ((filter_state{focus_of(window), text_of(box), pids(table)}), expected);
+    }
+    press(target, VK_DOWN, false);
+    EXPECT_EQ(position(table), (std::pair{0, 0}));
+}
+
+static void leave_filter_box_on_own_desktop()
+{
+    run_sessions_on_own_desktop(1, leave_filter_box);
+}
+
+TEST(main_window, leaves_the_filter_box_with_enter_down_and_esc_and_clears_it_only_with_esc)
+{
+    EXPECT_EXIT(exit_after(leave_filter_box_on_own_desktop), testing::ExitedWithCode(EXIT_SUCCESS), "");
 }
 
 static void leave_and_return(HWND window, HWND other)
@@ -2719,6 +2747,45 @@ static void copy_from_filter_box_on_own_window_station()
 TEST(main_window, copies_the_selected_text_of_the_filter_box_with_ctrl_c)
 {
     EXPECT_EXIT(exit_after(copy_from_filter_box_on_own_window_station), testing::ExitedWithCode(EXIT_SUCCESS), "");
+}
+
+// Starts without selected text. Returns the control with the focus and the selected part of the filter.
+static auto press_and_get_selection(stepped_window& target, WPARAM key) -> std::pair<HWND, LRESULT>
+{
+    auto* const window = target.window.handle();
+    SendMessageW(filter_box(window), EM_SETSEL, 0, 0);
+    press(target, key, false);
+    return {focus_of(window), SendMessageW(filter_box(window), EM_GETSEL, 0, 0)};
+}
+
+static void reach_filter_box(stepped_window& target, HWND window)
+{
+    auto* const box = filter_box(window);
+    SetWindowTextW(box, L"text");
+    const std::pair<HWND, LRESULT> all_in_box{box, MAKELONG(0, 4)};
+    for (const auto& [start, tabs] : {std::pair{child(window, WC_LISTVIEWW), 0}, std::pair{box, 0},
+                                      std::pair{pause_button(window), 2}, std::pair{interval_button(window), 3}})
+    {
+        for ([[maybe_unused]] const auto tab : std::views::iota(0, tabs))
+        {
+            press(target, VK_TAB, false);
+        }
+        EXPECT_EQ(focus_of(window), start);
+        EXPECT_EQ(press_and_get_selection(target, 'F'), all_in_box);
+    }
+    EXPECT_EQ(press_and_get_selection(target, 'A'), all_in_box);
+    EXPECT_EQ(text_of(box), L"text");
+}
+
+static void reach_filter_box_on_own_desktop()
+{
+    hold_key(VK_CONTROL);
+    run_with_focus(vector_of<collection_result>({snapshot_of({process(1, "a", 0)})}), reach_filter_box);
+}
+
+TEST(main_window, reaches_the_filter_box_and_selects_its_text_with_ctrl_f)
+{
+    EXPECT_EXIT(exit_after(reach_filter_box_on_own_desktop), testing::ExitedWithCode(EXIT_SUCCESS), "");
 }
 
 namespace
