@@ -145,8 +145,8 @@ class monitoring_view
     void sort_by(table_column column, std::chrono::steady_clock::time_point now);
     // Also adds the waiting processes. Works even while the rows are held.
     void move_rows(std::chrono::steady_clock::time_point now);
-    // For mouse or keyboard input in the table. Returns whether this changes the status line.
-    auto hold_rows(std::chrono::steady_clock::time_point now) -> bool;
+    // For mouse or keyboard input in the table.
+    void hold_rows(std::chrono::steady_clock::time_point now);
     // An open menu also holds the rows.
     void set_menu_open(bool is_open, std::chrono::steady_clock::time_point now);
     // The selection and focus stay with their processes when rows move.

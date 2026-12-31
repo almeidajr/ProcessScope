@@ -60,7 +60,7 @@ using namespace std::chrono_literals;
 
 // The window itself uses WM_APP.
 static constexpr UINT test_message = WM_APP + 1;
-static constexpr UINT focus_event_message = WM_APP + 3;
+static constexpr UINT heard_event_message = WM_APP + 3;
 static constexpr UINT hold_message = WM_APP + 4;
 
 static auto process(std::uint32_t pid, std::string name, std::int64_t used_ticks) -> process_row
@@ -403,11 +403,13 @@ struct stepped_window
     // The window's thread waits for this one after it has received hold_message.
     std::counting_semaphore<> released{0};
     std::atomic<bool> is_screen_reader_flag_set = false;
-    // Focus and selection events. Belongs to the window's thread.
-    int focus_events = 0;
+    // Those that the test listens to. Belongs to the window's thread.
+    int heard_events = 0;
     int failed_copies = 0;
+    // How often the table has drawn each of its first rows.
+    std::array<int, 4> draws{};
     main_window window{api,
-                       [this](UINT message, WPARAM, LPARAM) -> std::optional<LRESULT> {
+                       [this](UINT message, WPARAM, LPARAM lparam) -> std::optional<LRESULT> {
                            if (message == test_message)
                            {
                                handled.release(1);
@@ -416,8 +418,16 @@ struct stepped_window
                            {
                                EXPECT_TRUE(is_signalled_while_answering(released));
                            }
-                           focus_events += message == focus_event_message ? 1 : 0;
+                           heard_events += message == heard_event_message ? 1 : 0;
                            failed_copies += message == copy_failed ? 1 : 0;
+                           if (message == WM_NOTIFY && std::bit_cast<const NMHDR*>(lparam)->code == NM_CUSTOMDRAW)
+                           {
+                               if (const auto& drawing = *std::bit_cast<const NMCUSTOMDRAW*>(lparam);
+                                   drawing.dwDrawStage == CDDS_ITEMPREPAINT && drawing.dwItemSpec < draws.size())
+                               {
+                                   ++draws.at(drawing.dwItemSpec);
+                               }
+                           }
                            return std::nullopt;
                        },
                        [this] { return bool{is_screen_reader_flag_set}; }};
@@ -923,6 +933,41 @@ TEST(main_window, shows_each_observation_in_the_table_and_the_status_line)
                 {snapshot_of({process(1, "idle.exe", 0), process(2, "gone.exe", 0), process(3, "caf\u{e9}.exe", 0)}),
                  snapshot_of({process(1, "idle.exe", 0), process(3, "caf\u{e9}.exe", quarter)})})}};
     run_with(target.window, [&target](HWND window) { use_table_and_status_line(target, window); });
+}
+
+static void draw_changed_row(stepped_window& target, HWND window)
+{
+    auto* const table = child(window, WC_LISTVIEWW);
+    ASSERT_TRUE(is_signalled(target.engine.idle));
+    step(target.engine);
+    wait_until_shown(target);
+    UpdateWindow(table);
+    EXPECT_EQ(cell(table, {1, 2}), L"0.0%");
+    wait_until_shown(target);
+    target.draws = {};
+    step(target.engine);
+    wait_until_shown(target);
+    UpdateWindow(table);
+    wait_until_shown(target);
+    EXPECT_EQ(cell(table, {1, 2}), L"25.0%");
+    // The list also draws the row below a changed one.
+    EXPECT_GT(target.draws.at(1), 0);
+    EXPECT_EQ(target.draws.front(), 0);
+    EXPECT_EQ(target.draws.back(), 0);
+}
+
+TEST(main_window, draws_only_the_rows_that_an_observation_changes)
+{
+    // In 100 ns ticks: a quarter of one processor for a second.
+    constexpr std::int64_t quarter = 2'500'000;
+    stepped_window target{
+        .engine = {
+            .results = vector_of<collection_result>(
+                {snapshot_of({process(1, "a", 0), process(2, "b", 0), process(3, "c", 0), process(4, "d", 0)}),
+                 snapshot_of({process(1, "a", 0), process(2, "b", quarter), process(3, "c", 0), process(4, "d", 0)}),
+                 snapshot_of({process(1, "a", quarter), process(2, "b", 2 * quarter), process(3, "c", 0),
+                              process(4, "d", 0)})})}};
+    run_with(target.window, [&target](HWND window) { draw_changed_row(target, window); });
 }
 
 // The list and the shortcuts read Ctrl and Shift from here.
@@ -1469,10 +1514,10 @@ TEST(main_window, counts_keys_and_scrolling_as_use_of_the_table)
     }
 }
 
-static void CALLBACK report_focus_event(HWINEVENTHOOK /*hook*/, DWORD /*event*/, HWND window, LONG /*object*/,
-                                        LONG /*child*/, DWORD /*thread*/, DWORD /*time*/)
+static void CALLBACK report_event(HWINEVENTHOOK /*hook*/, DWORD /*event*/, HWND window, LONG /*object*/, LONG /*child*/,
+                                  DWORD /*thread*/, DWORD /*time*/)
 {
-    PostMessageW(GetAncestor(window, GA_ROOT), focus_event_message, 0, 0);
+    PostMessageW(GetAncestor(window, GA_ROOT), heard_event_message, 0, 0);
 }
 
 static void change_row_count(stepped_window& target, HWND window)
@@ -1482,14 +1527,14 @@ static void change_row_count(stepped_window& target, HWND window)
     wait_until_shown(target);
     select(table, 0);
     wait_until_shown(target);
-    const int before = target.focus_events;
+    const int before = target.heard_events;
     EXPECT_GT(before, 0);
     step(target.engine);
     wait_until_shown(target);
     EXPECT_EQ(cells(table).size(), 4U);
     // A late event would arrive before this returns.
     wait_until_shown(target);
-    EXPECT_EQ(target.focus_events, before);
+    EXPECT_EQ(target.heard_events, before);
 }
 
 // Makes a desktop of its own the thread's, so that taking the focus does not disturb the user.
@@ -1512,16 +1557,21 @@ static void run_on_own_desktop(stepped_window& target, const wil::unique_hdesk& 
     });
 }
 
-// Also counts the focus and selection events.
-static void run_with_focus(std::vector<collection_result> results, const auto& action)
+// Also counts the events from the first to the last kind.
+static void run_with_events(std::pair<DWORD, DWORD> kinds, std::vector<collection_result> results, const auto& action)
 {
     const auto desktop = use_own_desktop();
     stepped_window target{.engine = {.results = std::move(results)}};
-    const wil::unique_hwineventhook hook{
-        SetWinEventHook(EVENT_OBJECT_FOCUS, EVENT_OBJECT_SELECTIONWITHIN, wil::GetModuleInstanceHandle(),
-                        &report_focus_event, GetCurrentProcessId(), GetCurrentThreadId(), WINEVENT_INCONTEXT)};
+    const wil::unique_hwineventhook hook{SetWinEventHook(kinds.first, kinds.second, wil::GetModuleInstanceHandle(),
+                                                         &report_event, GetCurrentProcessId(), GetCurrentThreadId(),
+                                                         WINEVENT_INCONTEXT)};
     ASSERT_TRUE(hook);
     run_on_own_desktop(target, desktop, action);
+}
+
+static void run_with_focus(std::vector<collection_result> results, const auto& action)
+{
+    run_with_events({EVENT_OBJECT_FOCUS, EVENT_OBJECT_SELECTIONWITHIN}, std::move(results), action);
 }
 
 static void change_row_count_with_focus()
@@ -1573,7 +1623,7 @@ static void sort_and_select_first(stepped_window& target, HWND table)
     EXPECT_EQ(pids(table), vector_of<std::wstring>({L"2", L"1", L"3"}));
     select(table, 0);
     wait_until_shown(target);
-    EXPECT_GT(target.focus_events, 0);
+    EXPECT_GT(target.heard_events, 0);
 }
 
 static void update_under_screen_reader(stepped_window& target, HWND window)
@@ -1581,7 +1631,7 @@ static void update_under_screen_reader(stepped_window& target, HWND window)
     auto* const table = child(window, WC_LISTVIEWW);
     target.is_screen_reader_flag_set = true;
     sort_and_select_first(target, table);
-    const int before = target.focus_events;
+    const int before = target.heard_events;
     // Without a screen reader, the rows would move at the last of these updates, five seconds after the first move.
     constexpr int move_interval = 5;
     show_seconds(target, move_interval);
@@ -1593,11 +1643,11 @@ static void update_under_screen_reader(stepped_window& target, HWND window)
     EXPECT_EQ(pids(table), vector_of<std::wstring>({L"2", L"1", L"3"}));
     // An event arrives after the update that raised it.
     wait_until_shown(target);
-    EXPECT_EQ(target.focus_events, before);
+    EXPECT_EQ(target.heard_events, before);
     show_next(target);
     EXPECT_EQ(pids(table), vector_of<std::wstring>({L"1", L"2", L"4", L"3"}));
     wait_until_shown(target);
-    EXPECT_GT(target.focus_events, before);
+    EXPECT_GT(target.heard_events, before);
 }
 
 static void update_under_screen_reader_with_focus()
@@ -1619,6 +1669,73 @@ static void update_under_screen_reader_with_focus()
 TEST(main_window, raises_no_focus_or_selection_event_by_itself_while_a_screen_reader_runs)
 {
     EXPECT_EXIT(exit_after(update_under_screen_reader_with_focus), testing::ExitedWithCode(EXIT_SUCCESS), "");
+}
+
+static auto incomplete(std::initializer_list<process_row> rows) -> collected_snapshot
+{
+    auto snapshot = snapshot_of(rows);
+    snapshot.cause = denied;
+    return snapshot;
+}
+
+static void choose_current_interval(HWND window)
+{
+    SendMessageW(window, WM_COMMAND, first_interval_command + 1, 0);
+}
+
+static auto count_events(stepped_window& target) -> int
+{
+    wait_until_shown(target);
+    // The list raises an event for a new row when it first draws it.
+    UpdateWindow(child(target.window.handle(), WC_LISTVIEWW));
+    wait_until_shown(target);
+    return target.heard_events;
+}
+
+static void expect_no_event(stepped_window& target, const auto& action)
+{
+    const int before = count_events(target);
+    action();
+    EXPECT_EQ(count_events(target), before);
+}
+
+static void refresh_without_changes(stepped_window& target, HWND window)
+{
+    auto* const table = child(window, WC_LISTVIEWW);
+    const auto press_key = [table] { SendMessageW(table, WM_KEYDOWN, VK_SHIFT, 0); };
+    const auto update_order = [&target, table] {
+        PostMessageW(table, WM_KEYDOWN, VK_F5, 0);
+        wait_until_shown(target);
+    };
+    ASSERT_TRUE(is_signalled(target.engine.idle));
+    wait_until_shown(target);
+    select(table, 1);
+    press_key();
+    step(target.engine);
+    wait_until_shown(target);
+    // Longer than the 127 characters that a status bar once could hold.
+    EXPECT_GT(text_of(child(window, STATUSCLASSNAMEW)).size(), 127U);
+    expect_no_event(target, press_key);
+    expect_no_event(target, [window] { choose_current_interval(window); });
+    const int before = count_events(target);
+    update_order();
+    EXPECT_GT(count_events(target), before);
+    expect_no_event(target, update_order);
+}
+
+static void refresh_without_changes_with_events()
+{
+    clear_key_state();
+    run_with_events(
+        {EVENT_MIN, EVENT_MAX},
+        vector_of<collection_result>({snapshot_of({process(1, "a", 0), process(2, "b", 0)}),
+                                      incomplete({process(1, "a", 0), process(2, "b", 0), process(3, "c", 0)})}),
+        refresh_without_changes);
+}
+
+TEST(main_window, raises_no_event_for_a_refresh_without_changes)
+{
+    EXPECT_EXIT(exit_after(refresh_without_changes_with_events), testing::ExitedWithCode(EXIT_SUCCESS), "");
 }
 
 static void hold_and_wait(stepped_window& target, HWND window)
@@ -2623,6 +2740,37 @@ TEST(main_window, announces_each_new_message_once)
     run_with_messages(compare_announcements);
 }
 
+static void refresh_with_lasting_problem(stepped_window& target, HWND window)
+{
+    ASSERT_TRUE(is_signalled(target.engine.idle));
+    wait_until_shown(target);
+    show_next(target);
+    click_first_header(child(window, WC_LISTVIEWW));
+    choose_current_interval(window);
+    click(pause_button(window));
+    click(pause_button(window));
+    // Of the new session, with the same problem.
+    ASSERT_TRUE(is_signalled(target.engine.idle));
+    wait_until_shown(target);
+    wait_until_shown(target);
+    EXPECT_NE(message_bar(window), nullptr);
+    EXPECT_EQ(target.heard_events, 1);
+}
+
+static void refresh_with_lasting_problem_and_events()
+{
+    constexpr std::size_t observations = 3;
+    std::vector<collection_result> results;
+    results.assign(observations, incomplete({process(1, "a", 0)}));
+    run_with_events({EVENT_OBJECT_LIVEREGIONCHANGED, EVENT_OBJECT_LIVEREGIONCHANGED}, std::move(results),
+                    refresh_with_lasting_problem);
+}
+
+TEST(main_window, announces_a_lasting_problem_once_across_refreshes)
+{
+    EXPECT_EXIT(exit_after(refresh_with_lasting_problem_and_events), testing::ExitedWithCode(EXIT_SUCCESS), "");
+}
+
 static void choose_interval_while_stopped(const stepped_window& target, HWND window)
 {
     expect_message(window, stopped_message());
@@ -2684,6 +2832,25 @@ TEST(main_window, closes_with_a_wake_up_and_changed_settings_still_queued)
     SendMessageW(window.handle(), WM_CLOSE, 0, 0);
     window.run(SW_SHOWNOACTIVATE);
     EXPECT_EQ(window.handle(), nullptr);
+}
+
+static void close_with_open_menu()
+{
+    clear_key_state();
+    const auto desktop = use_own_desktop();
+    // The message bar is one of the controls that no longer exist when the menu returns.
+    stepped_window target{.engine = {.results = vector_of<collection_result>({incomplete({process(1, "a", 0)})})}};
+    run_on_own_desktop(target, desktop, [](stepped_window& shown, HWND window) {
+        ASSERT_TRUE(is_signalled(shown.engine.idle));
+        wait_until_shown(shown);
+        PostMessageW(window, WM_CONTEXTMENU, std::bit_cast<WPARAM>(child(window, WC_LISTVIEWW)), -1);
+        expect_open_menu(shown, true);
+    });
+}
+
+TEST(main_window, closes_without_an_error_while_the_table_menu_is_open)
+{
+    EXPECT_EXIT(exit_after(close_with_open_menu), testing::ExitedWithCode(EXIT_SUCCESS), "");
 }
 
 TEST(main_window, closes_while_observations_keep_arriving)

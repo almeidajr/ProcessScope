@@ -8,6 +8,7 @@
 // WIL offers its COM types only after this header.
 #include <objbase.h>
 
+#include <array>
 #include <chrono>
 #include <exception>
 #include <functional>
@@ -15,6 +16,7 @@
 #include <oleacc.h>
 #include <optional>
 #include <string>
+#include <vector>
 #include <wil/com.h>
 #include <wil/resource.h>
 
@@ -33,6 +35,12 @@ struct window_fonts
     wil::unique_hfont text;
     wil::unique_hfont numbers;
     wil::unique_hfont icons;
+};
+
+struct shown_row
+{
+    std::array<std::string, table_headings.size()> cells;
+    process_mark mark = process_mark::none;
 };
 
 class main_window
@@ -79,13 +87,12 @@ class main_window
     void change_session(session_change change);
     void open_interval_menu() const;
     void show_update();
-    void show_rows() const;
+    // Belongs after every change to the view. Changes only what differs from what is shown, because each change can
+    // raise an event for screen readers.
+    void refresh();
+    void show_rows();
     void show_sorting() const;
-    void show_status() const;
-    // Announces a new message to screen readers.
-    void show_message(bool is_new) const;
-    void show_title() const;
-    void show_state() const;
+    void show_message() const;
     void show_interval() const;
 
     // Declared first, so that it outlives everything that uses COM.
@@ -103,6 +110,8 @@ class main_window
     // Hidden. Its text is the accessible name of the table.
     HWND table_label = nullptr;
     HWND table = nullptr;
+    // The table does not store them.
+    std::vector<shown_row> shown_rows;
     HWND status_line = nullptr;
     HWND message_bar = nullptr;
     style_settings settings;
