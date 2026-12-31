@@ -9,7 +9,6 @@
 inline constexpr unsigned base_dpi = 96;
 inline constexpr unsigned base_text_percent = 100;
 
-// The choice of the user in Windows.
 enum class color_mode : std::uint8_t
 {
     light,
@@ -17,7 +16,6 @@ enum class color_mode : std::uint8_t
     contrast
 };
 
-// The Windows settings that decide how the window looks.
 struct style_settings
 {
     unsigned display_dpi = base_dpi;

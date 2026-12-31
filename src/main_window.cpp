@@ -42,13 +42,11 @@
 #include <wil/win32_helpers.h>
 
 static constexpr auto class_name = L"ProcessScope";
-// Posted without data when the worker has an update.
 static constexpr UINT update_ready = WM_APP;
-// Sent for each input in the table, with its message and LPARAM. Dialog functions use the first WM_USER numbers.
+// WPARAM: the message of an input in the table. LPARAM: its LPARAM. Dialog messages use the first WM_USER numbers.
 static constexpr UINT table_input = WM_USER + 100;
-// Posted to open the menu of the interval button.
 static constexpr UINT open_menu = WM_USER + 102;
-// Commands. The first numbers belong to standard buttons.
+// The first command numbers belong to standard buttons, such as IDOK.
 static constexpr WORD update_row_order = 100;
 static constexpr WORD choose_interval = 102;
 static constexpr WORD copy_selected_row = 120;
@@ -147,7 +145,7 @@ void main_window::run(int show_command)
     MSG message{};
     while (GetMessageW(&message, nullptr, 0, 0) > 0)
     {
-        // The second one handles Tab, Enter and the underlined characters of the buttons.
+        // IsDialogMessageW handles Tab, Enter and the underlined characters of the buttons.
         if (TranslateAcceleratorW(window, shortcuts.get(), &message) == 0 &&
             IsDialogMessageW(window, &message) == FALSE)
         {
@@ -169,7 +167,7 @@ auto main_window::procedure(HWND window, UINT message, WPARAM wparam, LPARAM lpa
         created->window = window;
         SetWindowLongPtrW(window, GWLP_USERDATA, std::bit_cast<LONG_PTR>(created));
     }
-    // Null for messages that arrive before WM_NCCREATE.
+    // Some messages arrive before WM_NCCREATE.
     auto* const self = std::bit_cast<main_window*>(GetWindowLongPtrW(window, GWLP_USERDATA));
     const auto result = self == nullptr ? std::nullopt : self->try_handle(message, wparam, lparam);
     if (message == WM_NCDESTROY && self != nullptr)
@@ -183,7 +181,6 @@ auto main_window::procedure(HWND window, UINT message, WPARAM wparam, LPARAM lpa
 auto main_window::try_handle(UINT message, WPARAM wparam, LPARAM lparam) noexcept -> std::optional<LRESULT>
 try
 {
-    // After a failure, only the shutdown step still runs.
     return failure && message != WM_DESTROY ? std::nullopt : handle_message(message, wparam, lparam);
 }
 catch (...)
@@ -831,7 +828,6 @@ static auto create_font(const font_style& font) -> wil::unique_hfont
     return created;
 }
 
-// Uses the settings for everything in the window, and moves the window to the area.
 void main_window::apply_style(const RECT& area)
 {
     const auto previous = std::exchange(style, choose_style(settings));
@@ -933,7 +929,6 @@ void main_window::draw_message(const DRAWITEMSTRUCT& drawing) const
     }
     SetBkMode(canvas, TRANSPARENT);
 
-    // The icon and the first line have the same center.
     const auto line = line_height(fonts.text.get());
     const auto first_row = std::max(style.icons.size, line);
     RECT place{.left = style.message_margin,

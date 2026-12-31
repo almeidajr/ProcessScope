@@ -94,7 +94,6 @@ static auto is_narrator_in(const std::vector<observed_process>& processes) -> bo
                                {});
 }
 
-// Empty if the value is unavailable.
 static auto number_in(table_column column, const observed_process& process) -> std::optional<double>
 {
     using enum table_column;
@@ -204,7 +203,7 @@ auto monitoring_view::observe(monitoring_observation observation, observation_co
     if (is_first)
     {
         add_waiting(process_mark::none, now);
-        // Even without values for the sorted column, which leave the names.
+        // The first snapshot has no CPU Usage, so this usually sorts by name.
         sort_rows();
     }
     if (const bool is_due = is_first_sort || (!is_screen_reader_running && now - last_move >= move_interval);
@@ -550,7 +549,7 @@ auto monitoring_view::status_text() const -> std::string
     {
         text += "  \u{2022}  Processes may have restarted";
     }
-    // Otherwise no row moves by itself anyway.
+    // While monitoring is paused or stopped, no row moves by itself.
     if (last_input.has_value() && state == running)
     {
         text += "  \u{2022}  Order held while you use the table";

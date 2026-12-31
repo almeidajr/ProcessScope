@@ -1,7 +1,6 @@
 # ProcessScope
 
-ProcessScope describes Windows processes and their resource use in a single
-capture or over time.
+ProcessScope describes Windows processes and their resource use over time.
 
 ## Language
 
@@ -15,7 +14,7 @@ start again with each session.
 
 The outcome of one completed sampling attempt, including its timing and any
 diagnostics. A successful or degraded attempt includes a **Process Snapshot**
-and any measured changes. A failed attempt has no snapshot.
+and any measured **CPU Usage**. A failed attempt has no snapshot.
 
 **Monitoring Problem**
 

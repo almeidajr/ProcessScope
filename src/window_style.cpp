@@ -2,7 +2,6 @@
 #include <optional>
 #include <string_view>
 
-// Characters of the icon font.
 static constexpr std::string_view warning_icon = "\u{e7ba}";
 static constexpr std::string_view error_icon = "\u{ea39}";
 static constexpr std::string_view completed_icon = "\u{e930}";
@@ -33,7 +32,6 @@ static constexpr color_style dark{
                   {.icon = completed_icon, .icon_color = 0x6CCB5F, .background = 0x2B3D1B},
                   {.icon = error_icon, .icon_color = 0xFF99A4, .background = 0x442726}}}};
 
-// Only system colors.
 static constexpr color_style contrast{
     .mode = color_mode::contrast,
     .background = std::nullopt,
@@ -59,19 +57,19 @@ static auto choose_colors(const style_settings& settings) -> const color_style&
 // The sizes at 100% display scaling and text size.
 static constexpr window_style base{
     .text = {.family = "Segoe UI Variable Text", .size = 14},
-    // The digits of the other font have different widths.
+    // The digits of the text font have different widths.
     .numbers = {.family = "Cascadia Code", .size = 14},
     .icons = {.family = "Segoe Fluent Icons", .size = 20},
     .button_height = 32,
     .button_margin = 4,
-    // The longest text of each button.
+    // Fits the longest text of each button.
     .pause_button_width = 96,
     .interval_button_width = 180,
     .message_margin = 16,
     .message_gap = 12,
     .message_padding = 12,
     .status_line_height = 21,
-    // A long name with "(new)", the largest PID, and the headings of the measurements.
+    // Fits a long name with "(new)", the largest PID, and the headings of the measurements.
     .column_widths = {400, 96, 80, 140, 140},
     .window_width = 900,
     .window_height = 760,

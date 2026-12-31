@@ -85,7 +85,6 @@ class main_window
     // Announces a new message to screen readers.
     void show_message(bool is_new) const;
     void show_title() const;
-    // Whether monitoring is running, paused or stopped.
     void show_state() const;
     void show_interval() const;
 
@@ -105,7 +104,6 @@ class main_window
     HWND table_label = nullptr;
     HWND table = nullptr;
     HWND status_line = nullptr;
-    // Hidden while there is no message.
     HWND message_bar = nullptr;
     style_settings settings;
     window_style style = choose_style(settings);
@@ -119,5 +117,4 @@ class main_window
     std::exception_ptr failure;
 };
 
-// The text for the message box that reports why the program cannot start or has to close.
 auto describe_failure(const std::exception_ptr& failure, bool has_started) -> std::wstring;

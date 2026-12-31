@@ -22,7 +22,6 @@
 using namespace std::chrono_literals;
 
 static constexpr std::uint64_t mib = 1048576;
-// Rows move at most once in this time.
 static constexpr auto move_interval = 5s;
 static constexpr auto skipped_display_time = 5s;
 static constexpr auto hold_time = 3s;
