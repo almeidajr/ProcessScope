@@ -1,6 +1,7 @@
 #pragma once
 #include "monitoring_view.h"
 #include <Windows.h>
+#include <string_view>
 
 // The commands of the window. The first command numbers belong to standard buttons, such as IDOK.
 inline constexpr WORD update_row_order = 100;
@@ -18,6 +19,27 @@ inline constexpr WORD first_sort_command = 130;
 // Not a command: the notifications of the filter box and Enter in it arrive with this number.
 inline constexpr WORD filter_box_number = 140;
 static_assert(first_sort_command + table_headings.size() <= filter_box_number);
+
+inline constexpr std::string_view copy_command_text = "Copy";
+inline constexpr std::string_view sort_command_text = "Sort by";
+inline constexpr std::string_view update_order_command_text = "Update row order";
+inline constexpr std::string_view filter_box_text = "Filter by name or PID";
+
+struct shortcut
+{
+    WORD command;
+    // Flags of ACCEL.
+    BYTE modifiers;
+    WORD key;
+    std::string_view key_text;
+};
+
+inline constexpr shortcut update_order_shortcut{
+    .command = update_row_order, .modifiers = 0, .key = VK_F5, .key_text = "F5"};
+inline constexpr shortcut filter_box_shortcut{
+    .command = go_to_filter_box, .modifiers = FCONTROL, .key = 'F', .key_text = "Ctrl+F"};
+inline constexpr shortcut copy_shortcut{
+    .command = copy_selected_row, .modifiers = FCONTROL, .key = 'C', .key_text = "Ctrl+C"};
 
 // The messages of the window, without data. Dialog functions use the first WM_USER numbers.
 
