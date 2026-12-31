@@ -1,0 +1,31 @@
+name: Trial clang-tidy version
+on:
+  push:
+    branches: [trial/clang-tidy-checks]
+permissions:
+  contents: read
+jobs:
+  version:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - shell: pwsh
+        run: |
+          $vsWhere = "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe"
+          & $vsWhere -latest -prerelease -products '*' -property catalog_productDisplayVersion
+          $vs = & $vsWhere -latest -prerelease -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $tidy = "$vs/VC/Tools/Llvm/x64/bin/clang-tidy.exe"
+          & $tidy --version
+          & 'C:/Program Files/LLVM/bin/clang-tidy.exe' --version
+          Set-Content t.cpp 'int f(int x) { return [=] { return x; }(); }'
+          Set-Content c.yaml @'
+          Checks: '-*,custom-*'
+          CustomChecks:
+            - Name: s3608
+              Query: match lambdaExpr(forEachLambdaCapture(lambdaCapture(isImplicit()))).bind("x")
+              Diagnostic:
+                - BindName: x
+                  Message: "default capture"
+          '@
+          & $tidy --experimental-custom-checks --config-file=c.yaml t.cpp -- -std=c++20
+          exit 0
