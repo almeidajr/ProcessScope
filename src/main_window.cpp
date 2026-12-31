@@ -678,7 +678,7 @@ auto main_window::handle_notification(LPARAM lparam) -> std::optional<LRESULT>
 void main_window::handle_table_input(UINT message, LPARAM lparam)
 {
     // Windows also sends this when something changes below a pointer at rest, as when the window opens.
-    if (message == WM_MOUSEMOVE && std::exchange(last_pointer, lparam).value_or(lparam) == lparam)
+    if (message == WM_MOUSEMOVE && std::exchange(memory.last_pointer, lparam).value_or(lparam) == lparam)
     {
         return;
     }
@@ -1136,11 +1136,11 @@ void main_window::show_rows()
     {
         SendMessageW(table, LVM_DELETEITEM, row, 0);
     }
-    shown_rows.resize(count);
+    memory.rows.resize(count);
     for (const auto index : std::views::iota(std::size_t{0}, count))
     {
         const auto& row = rows.at(index);
-        if (auto& last = shown_rows.at(index); last.mark != row.mark || last.cells != row.cells)
+        if (auto& last = memory.rows.at(index); last.mark != row.mark || last.cells != row.cells)
         {
             last = {.cells = row.cells, .mark = row.mark};
             SendMessageW(table, LVM_REDRAWITEMS, index, static_cast<LPARAM>(index));

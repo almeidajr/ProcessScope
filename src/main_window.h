@@ -43,6 +43,14 @@ struct shown_row
     process_mark mark = process_mark::none;
 };
 
+// What the table itself does not store.
+struct table_memory
+{
+    std::vector<shown_row> rows;
+    // In the table or its header.
+    std::optional<LPARAM> last_pointer;
+};
+
 class main_window
 {
   public:
@@ -110,8 +118,7 @@ class main_window
     // Hidden. Its text is the accessible name of the table.
     HWND table_label = nullptr;
     HWND table = nullptr;
-    // The table does not store them.
-    std::vector<shown_row> shown_rows;
+    table_memory memory;
     HWND status_line = nullptr;
     HWND message_bar = nullptr;
     style_settings settings;
@@ -119,8 +126,6 @@ class main_window
     window_fonts fonts;
     // Exists from WM_CREATE until WM_DESTROY.
     std::unique_ptr<system_theme> theme;
-    // In the table or its header.
-    std::optional<LPARAM> last_pointer;
     // Exists from the end of WM_CREATE until WM_DESTROY.
     std::unique_ptr<monitoring_worker> worker;
     std::exception_ptr failure;

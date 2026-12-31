@@ -393,6 +393,20 @@ static auto is_signalled_while_answering(std::counting_semaphore<>& signal) -> b
     return false;
 }
 
+// Counts how often the table draws each of its first rows.
+static void count_draw(std::array<int, 4>& draws, LPARAM lparam)
+{
+    if (std::bit_cast<const NMHDR*>(lparam)->code != NM_CUSTOMDRAW)
+    {
+        return;
+    }
+    if (const auto& drawing = *std::bit_cast<const NMCUSTOMDRAW*>(lparam);
+        drawing.dwDrawStage == CDDS_ITEMPREPAINT && drawing.dwItemSpec < draws.size())
+    {
+        ++draws.at(drawing.dwItemSpec);
+    }
+}
+
 namespace
 {
 struct stepped_window
@@ -406,7 +420,6 @@ struct stepped_window
     // Those that the test listens to. Belongs to the window's thread.
     int heard_events = 0;
     int failed_copies = 0;
-    // How often the table has drawn each of its first rows.
     std::array<int, 4> draws{};
     main_window window{api,
                        [this](UINT message, WPARAM, LPARAM lparam) -> std::optional<LRESULT> {
@@ -420,13 +433,9 @@ struct stepped_window
                            }
                            heard_events += message == heard_event_message ? 1 : 0;
                            failed_copies += message == copy_failed ? 1 : 0;
-                           if (message == WM_NOTIFY && std::bit_cast<const NMHDR*>(lparam)->code == NM_CUSTOMDRAW)
+                           if (message == WM_NOTIFY)
                            {
-                               if (const auto& drawing = *std::bit_cast<const NMCUSTOMDRAW*>(lparam);
-                                   drawing.dwDrawStage == CDDS_ITEMPREPAINT && drawing.dwItemSpec < draws.size())
-                               {
-                                   ++draws.at(drawing.dwItemSpec);
-                               }
+                               count_draw(draws, lparam);
                            }
                            return std::nullopt;
                        },
