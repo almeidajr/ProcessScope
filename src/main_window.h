@@ -87,8 +87,7 @@ class main_window
     HWND pause_button = nullptr;
     HWND interval_button = nullptr;
     HWND filter_box = nullptr;
-    // Names the filter box, gives the interval button a name without the arrow, and makes the message bar a live
-    // region.
+    // Also makes the message bar a live region.
     wil::com_ptr<IAccPropServices> accessible_names =
         wil::CoCreateInstance<CAccPropServices, IAccPropServices>(CLSCTX_INPROC_SERVER);
     // Exists from WM_CREATE on. A menu can return to it after the window has closed.

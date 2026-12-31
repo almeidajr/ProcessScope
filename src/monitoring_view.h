@@ -148,7 +148,7 @@ class monitoring_view
     void sort_by(table_column column, std::chrono::steady_clock::time_point now);
     // Also adds the waiting processes. Works even while the rows are held.
     void move_rows(std::chrono::steady_clock::time_point now);
-    // Another filter moves the rows, and returns the number of matches to announce if there is a snapshot.
+    // Does nothing for the same filter. Otherwise returns what to announce, if there is a snapshot.
     auto filter_by(std::string_view text, std::chrono::steady_clock::time_point now) -> std::optional<std::string>;
     // For mouse or keyboard input in the table.
     void hold_rows(std::chrono::steady_clock::time_point now);
@@ -211,8 +211,7 @@ class monitoring_view
     void add_waiting(process_mark mark, std::chrono::steady_clock::time_point now);
     // Belongs after every change to the rows or their order.
     void find_matches();
-    // Takes the number of all processes in the last snapshot.
-    [[nodiscard]] auto process_count_text(std::size_t all) const -> std::string;
+    [[nodiscard]] auto process_count_text(std::size_t all_processes) const -> std::string;
 
     const std::chrono::time_zone* zone;
     monitoring_state state = monitoring_state::running;

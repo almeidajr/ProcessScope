@@ -192,7 +192,6 @@ static auto settings_from(const windows_appearance& appearance, unsigned display
             .has_dark_theme = appearance.has_dark_theme};
 }
 
-// Takes the WPARAM of WM_COMMAND.
 static auto command_of(WPARAM wparam) -> WORD
 {
     if (wparam == MAKEWPARAM(filter_box_number, EN_CHANGE))

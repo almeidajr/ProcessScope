@@ -68,7 +68,7 @@ static constexpr window_style base{
     // Fits the longest text of each button.
     .pause_button_width = 96,
     .interval_button_width = 180,
-    // Fits its hint, also with a shortcut.
+    // Fits its hint.
     .filter_box_width = 200,
     // Fits one line of text and the border.
     .filter_box_height = 25,

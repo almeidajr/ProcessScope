@@ -896,7 +896,6 @@ TEST(main_window, grows_the_message_bar_upwards_without_moving_a_row)
     run_with(target.window, [&target](HWND window) { grow_message_bar(target, window); });
 }
 
-// Of the screen with the window.
 static auto work_area(HWND window) -> RECT
 {
     MONITORINFO monitor{};
@@ -1685,7 +1684,6 @@ TEST(main_window, updates_the_row_order_with_f5_in_the_filter_box)
     run_after({snapshot_of({process(1, "a", 0)}), snapshot_of({process(1, "a", 0)}),
                snapshot_of({process(1, "a", 0), process(2, "ab", 0)})},
               [](stepped_window& target, HWND window) {
-                  // Before this, the second process waits.
                   EXPECT_EQ(pids(child(window, WC_LISTVIEWW)), row_of({L"1"}));
                   PostMessageW(filter_box(window), WM_KEYDOWN, VK_F5, 0);
                   wait_until_shown(target);
@@ -2749,7 +2747,6 @@ TEST(main_window, sorts_updates_and_copies_a_process_that_ends_while_the_menu_is
     EXPECT_EXIT(exit_after(use_menu_on_own_window_station), testing::ExitedWithCode(EXIT_SUCCESS), "");
 }
 
-// Returns the text on the clipboard.
 static auto press_ctrl_c_in(stepped_window& target, HWND control) -> std::wstring
 {
     PostMessageW(control, WM_KEYDOWN, 'C', 0);
@@ -2869,7 +2866,7 @@ TEST(main_window, keeps_the_hint_while_the_filter_box_has_the_focus)
     EXPECT_EXIT(exit_after(show_hint_with_focus_on_own_desktop), testing::ExitedWithCode(EXIT_SUCCESS), "");
 }
 
-// Starts without selected text. Returns the control with the focus and the selected part of the filter.
+// Returns the control with the focus and the selected part of the filter.
 static auto press_and_get_selection(stepped_window& target, WPARAM key) -> std::pair<HWND, LRESULT>
 {
     auto* const window = target.window.handle();
@@ -3206,7 +3203,7 @@ static void change_filter_and_listen(stepped_window& target, HWND window)
     };
     type_and_hear('C');
     type_and_hear('H');
-    // The same filter, and then an observation with another match.
+    // Neither the same filter nor an observation announces anything.
     type_in_box(target, {' '});
     show_next(target);
     EXPECT_TRUE(text_of(child(window, STATUSCLASSNAMEW)).starts_with(L"Processes: 2 of 4  "));
@@ -3447,7 +3444,6 @@ static auto wait_for_window(const PROCESS_INFORMATION& process) -> HWND
     return nullptr;
 }
 
-// Closes the window after the action, and expects the program to end without an error.
 static void run_program(const auto& action)
 {
     STARTUPINFOW startup{};

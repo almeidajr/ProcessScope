@@ -582,16 +582,16 @@ auto monitoring_view::message() const -> const std::optional<monitoring_message>
     return current_message;
 }
 
-auto monitoring_view::process_count_text(std::size_t all) const -> std::string
+auto monitoring_view::process_count_text(std::size_t all_processes) const -> std::string
 {
     if (filter.empty())
     {
-        return std::to_string(all);
+        return std::to_string(all_processes);
     }
     const auto count =
         std::ranges::count_if(rows(), [](const auto& row) { return row.mark != process_mark::ended; }, {}) +
         count_matches(waiting, filter);
-    return std::format("{} of {}", count, all);
+    return std::format("{} of {}", count, all_processes);
 }
 
 auto monitoring_view::status_text() const -> std::string
