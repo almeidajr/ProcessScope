@@ -934,7 +934,7 @@ TEST(main_window, opens_on_the_screen_when_large_text_makes_it_wider)
 {
     bool is_moving = false;
     main_window window{quiet_api(),
-                       [&window, &is_moving](UINT message, WPARAM, LPARAM) -> std::optional<LRESULT> {
+                       [&window, &is_moving](UINT message, WPARAM, LPARAM) {
                            if (message == WM_CREATE)
                            {
                                is_moving = true;

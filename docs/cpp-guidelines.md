@@ -30,7 +30,7 @@ Use GoogleTest and CTest for project tests. Exercise pure functions directly wit
 
 CI blocks a PR on any new SonarQube issue, and SonarQube's C++ rules do not run locally. Apply these rules, which have failed earlier PRs, while writing:
 
-- **S3574:** Let a lambda deduce its return type when the deduced type is already the one you want.
+- **S3574:** Let a lambda deduce its return type when the deduced type is already the one you want, also when its only `return` is a conditional such as `is_done ? std::optional{0} : std::nullopt`.
 - **S7040:** Write escape sequences in delimited form, such as `\u{2026}` and `\x{1b}`.
 - **S6177:** Put `using enum` in a scope that names many constants of the same enum.
 - **S3806:** Match the on-disk letter case in `#include` paths, such as `<Windows.h>` and `<TlHelp32.h>`.
