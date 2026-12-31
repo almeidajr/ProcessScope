@@ -1,7 +1,5 @@
-// Before the other headers, so that they define PROPID_ACC_NAME. No library contains it.
-#include <initguid.h> // IWYU pragma: keep
-
 #include "main_window.h"
+#include "accessibility.h"
 #include "monitoring.h"
 #include "monitoring_view.h"
 #include "monitoring_worker.h"
@@ -15,8 +13,6 @@
 #include <Windows.h>
 
 #include <CommCtrl.h>
-#include <UIAutomationCore.h>
-#include <UIAutomationCoreApi.h>
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -30,10 +26,7 @@
 #include <format>
 #include <functional>
 #include <memory>
-#include <oaidl.h>
-#include <oleacc.h>
 #include <optional>
-#include <propvarutil.h>
 #include <ranges>
 #include <string>
 #include <string_view>
@@ -208,13 +201,7 @@ auto main_window::handle_message(UINT message, WPARAM wparam, LPARAM lparam) -> 
         theme = nullptr;
         // Waits for a running capture.
         worker = nullptr;
-        for (auto* const control : {interval_button, filter_box})
-        {
-            accessible_names->ClearHwndProps(control, static_cast<DWORD>(OBJID_CLIENT), CHILDID_SELF, &PROPID_ACC_NAME,
-                                             1);
-        }
-        accessible_names->ClearHwndProps(message_bar, static_cast<DWORD>(OBJID_CLIENT), CHILDID_SELF,
-                                         &LiveSetting_Property_GUID, 1);
+        screen_readers = nullptr;
         PostQuitMessage(EXIT_SUCCESS);
         return 0;
     }
@@ -392,7 +379,7 @@ void main_window::apply_filter()
     refresh();
     if (announcement.has_value())
     {
-        announce(window, to_utf16(*announcement));
+        accessibility::announce(window, *announcement);
     }
 }
 
@@ -438,16 +425,11 @@ static auto create_button(HWND parent, WORD command) -> HWND
     return button;
 }
 
-static void set_accessible_name(IAccPropServices& names, HWND control, std::string_view name)
-{
-    THROW_IF_FAILED(names.SetHwndPropStr(control, static_cast<DWORD>(OBJID_CLIENT), CHILDID_SELF, PROPID_ACC_NAME,
-                                         to_utf16(name).c_str()));
-}
-
 void main_window::create_controls()
 {
     constexpr INITCOMMONCONTROLSEX classes{.dwSize = sizeof(classes), .dwICC = ICC_LISTVIEW_CLASSES | ICC_BAR_CLASSES};
     THROW_IF_WIN32_BOOL_FALSE(InitCommonControlsEx(&classes));
+    screen_readers = std::make_unique<accessibility>();
     pause_button = create_button(window, pause_or_resume_command);
     interval_button = create_button(window, choose_interval_command);
     filter_box = create_control(window, WC_EDITW, WS_GROUP | WS_TABSTOP | ES_AUTOHSCROLL);
@@ -456,15 +438,12 @@ void main_window::create_controls()
     SetWindowLongPtrW(filter_box, GWL_EXSTYLE, WS_EX_CLIENTEDGE);
     const auto hint = to_utf16(std::format("{} ({})", filter_box_text, filter_box_shortcut.key_text));
     SendMessageW(filter_box, EM_SETCUEBANNER, TRUE, std::bit_cast<LPARAM>(hint.c_str()));
-    set_accessible_name(*accessible_names, filter_box, filter_box_text);
+    screen_readers->set_name(filter_box, filter_box_text);
     table = std::make_unique<process_table>(window, view, style);
     status_line = create_control(window, STATUSCLASSNAMEW, SBARS_SIZEGRIP);
     message_bar = create_control(window, WC_STATICW, SS_OWNERDRAW | SS_NOPREFIX);
     ShowWindow(message_bar, SW_HIDE);
-    VARIANT polite{};
-    THROW_IF_FAILED(InitVariantFromInt32(Polite, &polite));
-    THROW_IF_FAILED(accessible_names->SetHwndProp(message_bar, static_cast<DWORD>(OBJID_CLIENT), CHILDID_SELF,
-                                                  LiveSetting_Property_GUID, polite));
+    screen_readers->make_live_region(message_bar);
     refresh();
 }
 
@@ -717,7 +696,7 @@ void main_window::show_update()
     refresh();
     if (is_new_message)
     {
-        NotifyWinEvent(EVENT_OBJECT_LIVEREGIONCHANGED, message_bar, OBJID_CLIENT, CHILDID_SELF);
+        accessibility::report_new_text(message_bar);
     }
 }
 
@@ -759,7 +738,7 @@ void main_window::show_interval() const
         return;
     }
     // Before the text, whose change makes screen readers ask for the name.
-    set_accessible_name(*accessible_names, interval_button, name);
+    screen_readers->set_name(interval_button, name);
     SetWindowTextW(interval_button, text.c_str());
 }
 

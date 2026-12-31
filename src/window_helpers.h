@@ -30,6 +30,3 @@ auto text_of(HWND window) -> std::wstring;
 
 // Does nothing if the window already has the text.
 void show_text(HWND window, const std::wstring& text);
-
-// Makes screen readers say the text in place of an earlier one that they have not finished.
-void announce(HWND window, const std::wstring& text);
