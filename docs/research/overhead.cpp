@@ -5,6 +5,7 @@
 #include "monitoring.h"
 #include "monitoring_view.h"
 #include "snapshot.h"
+#include "window_messages.h"
 #include <Windows.h>
 
 #include <CommCtrl.h>

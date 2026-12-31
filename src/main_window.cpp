@@ -8,6 +8,7 @@
 #include "process_table.h"
 #include "system_theme.h"
 #include "window_helpers.h"
+#include "window_messages.h"
 #include "window_style.h"
 
 // CommCtrl.h does not include what it needs.
@@ -43,9 +44,6 @@
 #include <wil/win32_helpers.h>
 
 static constexpr auto class_name = L"ProcessScope";
-static constexpr UINT update_ready = WM_APP;
-static constexpr UINT open_menu = WM_USER + 102;
-static constexpr WORD choose_interval = 102;
 
 main_window::main_window(monitoring_api source, message_handler first_handler)
     : main_window{std::move(source), std::move(first_handler), {}}
@@ -333,7 +331,7 @@ auto main_window::handle_command(WORD command) -> std::optional<LRESULT>
         change_session(view.pause_or_resume(api.clock.now()));
         refresh();
         return 0;
-    case choose_interval:
+    case choose_interval_command:
         // The program that presses the button through UI Automation would otherwise wait for the menu to close.
         THROW_IF_WIN32_BOOL_FALSE(PostMessageW(window, open_menu, 0, 0));
         return 0;
@@ -396,7 +394,7 @@ void main_window::create_controls()
     constexpr INITCOMMONCONTROLSEX classes{.dwSize = sizeof(classes), .dwICC = ICC_LISTVIEW_CLASSES | ICC_BAR_CLASSES};
     THROW_IF_WIN32_BOOL_FALSE(InitCommonControlsEx(&classes));
     pause_button = create_button(window, pause_or_resume_command);
-    interval_button = create_button(window, choose_interval);
+    interval_button = create_button(window, choose_interval_command);
     table = std::make_unique<process_table>(window, view, style);
     status_line = create_control(window, STATUSCLASSNAMEW, SBARS_SIZEGRIP);
     message_bar = create_control(window, WC_STATICW, SS_OWNERDRAW | SS_NOPREFIX);
