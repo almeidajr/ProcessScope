@@ -6,7 +6,7 @@ Open [GitHub Issues](https://github.com/almeidajr/ProcessScope/issues) for bugs,
 
 Open a pull request against `main` and use a [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/) title such as `fix(ui): correct column alignment`. Pull requests are squash-merged after the title, `clang-format`, PowerShell lint, Windows x64 Debug build, and clang-tidy checks pass. Use `feat` for features and `fix` for fixes, with an optional scope. Mark breaking changes with `!` in the title or a `BREAKING CHANGE:` footer in the PR description.
 
-Format C and C++ files with the repository's `.clang-format` configuration. The repository uses LF for text files, including on Windows. Dependabot checks the vcpkg registry baseline weekly.
+Format C and C++ files with the repository's `.clang-format` configuration. The repository uses LF for text files, including on Windows. Dependabot checks the vcpkg registry baseline and the pinned GitHub Actions weekly. Its pull requests merge automatically once the required checks pass.
 
 Follow the [C++ guidelines](docs/cpp-guidelines.md) for naming, ownership, error handling, and Windows API boundaries.
 
