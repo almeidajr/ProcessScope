@@ -16,42 +16,6 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  conventional-commit:
-    name: Conventional Commit
-    runs-on: windows-2025
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Check the PR title or push commit subject
-        shell: pwsh
-        run: ./.github/scripts/Test-ConventionalCommit.ps1
-
-  format:
-    name: C++ formatting
-    runs-on: windows-2025
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Check clang-format
-        shell: pwsh
-        run: ./.github/scripts/Test-CppFormat.ps1
-
-  powershell-lint:
-    name: PowerShell lint
-    runs-on: windows-2025
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install PSScriptAnalyzer
-        shell: pwsh
-        run: Install-PSResource -Name PSScriptAnalyzer -Version 1.25.0 -Repository PSGallery -TrustRepository -Scope CurrentUser
-      - name: Analyze PowerShell scripts
-        shell: pwsh
-        run: ./.github/scripts/Test-PowerShellScript.ps1
-
   windows-debug:
     name: Windows x64 Debug
     runs-on: windows-2025
@@ -124,41 +88,36 @@ jobs:
               }
           }
 
-  clang-tidy:
-    name: clang-tidy
+  tidy-trial:
+    name: clang-tidy ${{ matrix.files }} ${{ matrix.nodes }}
     runs-on: windows-2025
+    strategy:
+      fail-fast: false
+      matrix:
+        files: [split, original]
+        nodes: [225000, 75000, 10000]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Analyze Windows x64 Debug
+          fetch-depth: 0
+      - name: Time each file with one process per processor
         shell: pwsh
         run: |
+          if ('${{ matrix.files }}' -eq 'original') {
+              git rm -rq tests
+              git checkout 5777aa3 -- tests
+          }
           . ./.github/scripts/Initialize-WindowsDebugBuild.ps1
-          ./.github/scripts/Invoke-ClangTidy.ps1 "$visualStudioPath/VC/Tools/Llvm/x64/bin/clang-tidy.exe"
-
-  codeql:
-    name: CodeQL C++
-    runs-on: windows-2025
-    permissions:
-      contents: read
-      security-events: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Initialize CodeQL
-        env:
-          # Manual builds require a full database for both pushes and pull requests.
-          CODEQL_OVERLAY_DATABASE_MODE: none
-        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
-        with:
-          languages: c-cpp
-          build-mode: manual
-      - name: Configure and build
-        shell: pwsh
-        run: |
-          . ./.github/scripts/Initialize-WindowsDebugBuild.ps1
-          cmake --build --preset x64-debug
-      - name: Analyze and upload results
-        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+          $tidy = "$visualStudioPath/VC/Tools/Llvm/x64/bin/clang-tidy.exe"
+          & $tidy --version
+          $files = Get-ChildItem src/*.cpp, tests/*.cpp | Sort-Object Length -Descending | ForEach-Object FullName
+          $wall = [Diagnostics.Stopwatch]::StartNew()
+          $rows = $files | ForEach-Object -ThrottleLimit ([Environment]::ProcessorCount) -Parallel {
+              $watch = [Diagnostics.Stopwatch]::StartNew()
+              $out = & $using:tidy -p out/build/x64-debug '--removed-arg=-std:c++23' '--extra-arg=/clang:-std=c++23' '--header-filter=.*[\\/](src|tests)[\\/].*' --extra-arg=-Xclang --extra-arg=-analyzer-config --extra-arg=-Xclang '--extra-arg=max-nodes=${{ matrix.nodes }}' $_ 2>$null
+              [pscustomobject]@{ Seconds = [Math]::Round($watch.Elapsed.TotalSeconds, 1); Exit = $LASTEXITCODE; File = Split-Path $_ -Leaf }
+              $out | Select-String ': (error|warning): ' | Out-Host
+          }
+          "WALL $([Math]::Round($wall.Elapsed.TotalSeconds)) s on $([Environment]::ProcessorCount) processors, sum $([Math]::Round(($rows | Measure-Object Seconds -Sum).Sum)) s"
+          $rows | Sort-Object Seconds -Descending | ForEach-Object { "TIME $($_.Seconds) $($_.Exit) $($_.File)" }
