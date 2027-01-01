@@ -161,6 +161,12 @@ static auto stopped_message() -> shown_message
             .end = L" Cause: invalid vector subscript"};
 }
 
+static void expect_pixels(HWND window, const std::vector<POINT>& points, const std::vector<COLORREF>& colors)
+{
+    const auto picture = picture_of(window);
+    EXPECT_EQ(colors_in(picture.get(), points), colors) << save_picture(picture.get());
+}
+
 static void expect_bar_colors(stepped_window& target, HWND window, const shown_message& expected)
 {
     // Windows cannot print this control by itself.
@@ -168,13 +174,13 @@ static void expect_bar_colors(stepped_window& target, HWND window, const shown_m
     const auto place = window_area(message_bar(window));
     const POINT inside{.x = place.left - whole.left + 1, .y = place.top - whole.top + 1};
     set_colors(target, true);
-    EXPECT_EQ(pixels_of(window, vector_of({inside})).front(), expected.dark_background);
+    expect_pixels(window, vector_of({inside}), vector_of({expected.dark_background}));
     const POINT corner{.x = inside.x - 1, .y = inside.y - 1};
     set_mode(target, color_mode::contrast);
-    EXPECT_EQ(pixels_of(window, vector_of({corner, inside})),
-              vector_of({GetSysColor(COLOR_WINDOWTEXT), GetSysColor(COLOR_WINDOW)}));
+    expect_pixels(window, vector_of({corner, inside}),
+                  vector_of({GetSysColor(COLOR_WINDOWTEXT), GetSysColor(COLOR_WINDOW)}));
     set_colors(target, false);
-    EXPECT_EQ(pixels_of(window, vector_of({corner, inside})), vector_of({expected.background, expected.background}));
+    expect_pixels(window, vector_of({corner, inside}), vector_of({expected.background, expected.background}));
 }
 
 static void expect_message(stepped_window& target, HWND window, const shown_message& expected)

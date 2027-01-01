@@ -24,6 +24,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <fileapi.h>
 #include <format>
 #include <initializer_list>
 #include <ranges>
@@ -76,7 +77,7 @@ void ignore_real_input(HWND window)
     THROW_IF_WIN32_BOOL_FALSE(SetLayeredWindowAttributes(window, 0, opaque, LWA_ALPHA));
 }
 
-auto pixels_of(HWND window, const std::vector<POINT>& points) -> std::vector<COLORREF>
+auto picture_of(HWND window) -> wil::unique_hbitmap
 {
     RECT area{};
     THROW_IF_WIN32_BOOL_FALSE(GetWindowRect(window, &area));
@@ -84,9 +85,16 @@ auto pixels_of(HWND window, const std::vector<POINT>& points) -> std::vector<COL
     const auto height = area.bottom - area.top;
     const auto screen = wil::GetDC(nullptr);
     const wil::unique_hdc memory{CreateCompatibleDC(screen.get())};
-    const wil::unique_hbitmap bitmap{CreateCompatibleBitmap(screen.get(), width, height)};
+    wil::unique_hbitmap bitmap{CreateCompatibleBitmap(screen.get(), width, height)};
     const auto selected = wil::SelectObject(memory.get(), bitmap.get());
     THROW_IF_WIN32_BOOL_FALSE(PrintWindow(window, memory.get(), 0));
+    return bitmap;
+}
+
+auto colors_in(HBITMAP picture, const std::vector<POINT>& points) -> std::vector<COLORREF>
+{
+    const wil::unique_hdc memory{CreateCompatibleDC(nullptr)};
+    const auto selected = wil::SelectObject(memory.get(), picture);
     std::vector<COLORREF> colors;
     colors.reserve(points.size());
     for (const auto& [x, y] : points)
@@ -94,6 +102,46 @@ auto pixels_of(HWND window, const std::vector<POINT>& points) -> std::vector<COL
         colors.push_back(GetPixel(memory.get(), x, y));
     }
     return colors;
+}
+
+auto save_picture(HBITMAP picture) -> std::string
+{
+    BITMAP shape{};
+    THROW_LAST_ERROR_IF(GetObjectW(picture, sizeof(shape), &shape) == 0);
+    constexpr WORD bits = 32;
+    BITMAPINFO info{};
+    info.bmiHeader.biSize = sizeof(info.bmiHeader);
+    info.bmiHeader.biWidth = shape.bmWidth;
+    info.bmiHeader.biHeight = shape.bmHeight;
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = bits;
+    std::vector<RGBQUAD> pixels;
+    pixels.resize(static_cast<std::size_t>(shape.bmWidth) * static_cast<std::size_t>(shape.bmHeight));
+    const auto screen = wil::GetDC(nullptr);
+    THROW_LAST_ERROR_IF(GetDIBits(screen.get(), picture, 0, static_cast<UINT>(shape.bmHeight), pixels.data(), &info,
+                                  DIB_RGB_COLORS) == 0);
+
+    constexpr WORD signature = 0x4D42;
+    const auto pixel_bytes = static_cast<DWORD>(pixels.size() * sizeof(RGBQUAD));
+    BITMAPFILEHEADER header{};
+    header.bfType = signature;
+    header.bfOffBits = sizeof(header) + sizeof(info.bmiHeader);
+    header.bfSize = header.bfOffBits + pixel_bytes;
+    const auto* const test = testing::UnitTest::GetInstance()->current_test_info();
+    auto name = std::format("{}.{}.{}.bmp", test->test_suite_name(), test->name(), test->result()->total_part_count());
+    const wil::unique_hfile file{
+        CreateFileA(name.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr)};
+    THROW_LAST_ERROR_IF(!file);
+    DWORD written = 0;
+    THROW_IF_WIN32_BOOL_FALSE(WriteFile(file.get(), &header, sizeof(header), &written, nullptr));
+    THROW_IF_WIN32_BOOL_FALSE(WriteFile(file.get(), &info.bmiHeader, sizeof(info.bmiHeader), &written, nullptr));
+    THROW_IF_WIN32_BOOL_FALSE(WriteFile(file.get(), pixels.data(), pixel_bytes, &written, nullptr));
+    return name;
+}
+
+auto pixels_of(HWND window, const std::vector<POINT>& points) -> std::vector<COLORREF>
+{
+    return colors_in(picture_of(window).get(), points);
 }
 
 auto center_pixel(HWND window) -> COLORREF

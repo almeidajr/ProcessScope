@@ -58,6 +58,18 @@ function Get-WorkingTreeId {
     }
 }
 
+function Install-PrePushHook {
+    $hooksPath = "$(git rev-parse --path-format=absolute --git-common-dir)/hooks"
+    $hookPath = "$hooksPath/pre-push"
+    if ((Test-Path -LiteralPath $hookPath) -and -not (Select-String -LiteralPath $hookPath -SimpleMatch '.githooks/pre-push' -Quiet)) {
+        throw "Move your own hook out of $hookPath, because the check installs one there."
+    }
+    $null = New-Item -Path $hookPath -Force -Value "#!/bin/sh`n[ ! -f .githooks/pre-push ] || exec sh .githooks/pre-push `"`$@`"`n"
+    # Claude Code points a relative path at the main checkout when it creates a worktree.
+    git config core.hooksPath $hooksPath
+    if ($LASTEXITCODE -ne 0) { throw 'Could not turn on the pre-push hook.' }
+}
+
 $lock = [Threading.Mutex]::new($false, 'Global\ProcessScope.Test-Repository')
 $hasLock = $false
 Push-Location -LiteralPath "$PSScriptRoot/../.."
@@ -77,13 +89,12 @@ try {
         $hasLock = $true
     }
 
-    # Git looks for a relative path in the worktree that pushes, so a branch without the hook can still push.
-    git config core.hooksPath .githooks
-    if ($LASTEXITCODE -ne 0) { throw 'Could not turn on the pre-push hook.' }
+    Install-PrePushHook
     if (-not $Quick) { $treeId = Get-WorkingTreeId }
 
     Invoke-Step 'C++ formatting' { ./.github/scripts/Test-CppFormat.ps1 }
     Invoke-Step 'PowerShell lint' { ./.github/scripts/Test-PowerShellScript.ps1 }
+    Invoke-Step 'Workflow lint' { ./.github/scripts/Test-Workflow.ps1 }
     Invoke-Step 'Configure' { . ./.github/scripts/Initialize-WindowsDebugBuild.ps1 }
     if ($failedSteps -notcontains 'Configure') {
         Invoke-Step 'Build' {
