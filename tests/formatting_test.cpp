@@ -108,3 +108,5 @@ TEST(escaped_name, keeps_a_truncated_character)
     EXPECT_EQ(escaped_name("a\xe2\x80"), "a\xe2\x80");
     EXPECT_EQ(escaped_name("a\xe2\x81"), "a\xe2\x81");
 }
+
+static_assert(false, "throwaway build failure");
