@@ -108,3 +108,9 @@ TEST(escaped_name, keeps_a_truncated_character)
     EXPECT_EQ(escaped_name("a\xe2\x80"), "a\xe2\x80");
     EXPECT_EQ(escaped_name("a\xe2\x81"), "a\xe2\x81");
 }
+
+TEST(throwaway, fails_with_a_sonarqube_issue)
+{
+    const auto one = []() -> int { return 1; };
+    EXPECT_EQ(one(), 2);
+}
