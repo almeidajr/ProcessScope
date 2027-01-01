@@ -77,7 +77,8 @@ try {
     }
     else {
         Invoke-Step 'Tests' {
-            ctest --preset x64-debug
+            # Hundreds of lines about passed tests would bury a failure.
+            ctest --preset x64-debug | Where-Object { $_ -notmatch '^ *Start +\d+: |^ *\d+/\d+ Test +#\d+: .* Passed ' }
             if ($LASTEXITCODE -ne 0) { throw 'CTest did not pass.' }
         }
         Invoke-Step 'clang-tidy' {

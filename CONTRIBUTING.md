@@ -8,9 +8,21 @@ Open a pull request against `main` and use a [Conventional Commits](https://www.
 
 The full CI runs when a pull request, including a draft, is opened, reopened or gets new commits, and on every push to `main`. A new commit cancels the older run of the same pull request. Editing the title or description reruns only the title check, and marking a draft ready runs nothing. Every Friday, CI also checks `main` without SonarQube to show when a new CI image breaks something.
 
-Format C and C++ files with the repository's `.clang-format` configuration. The repository uses LF for text files, including on Windows. Dependabot checks the vcpkg registry baseline and the pinned GitHub Actions weekly. Its pull requests merge automatically once the required checks pass.
+Format C and C++ files with the repository's `.clang-format` configuration and the clang-format that comes with Visual Studio. The repository uses LF for text files, including on Windows. Dependabot checks the vcpkg registry baseline and the pinned GitHub Actions weekly. Its pull requests merge automatically once the required checks pass.
 
 Follow the [C++ guidelines](docs/cpp-guidelines.md) for naming, ownership, error handling, and Windows API boundaries.
+
+## Local check
+
+`Test-Repository.ps1 -Quick` finds most problems that CI would reject, in about 40 seconds after the first build:
+
+```powershell
+./.github/scripts/Test-Repository.ps1 -Quick
+```
+
+It uses the same scripts and presets as CI to check the formatting, lint the PowerShell scripts, configure, build, run the tests, and run clang-tidy in its quick form. A failed configure or build stops it. After any other failure it carries on, so one run shows every problem. It lists the failed steps and the tool versions at the end. CI prints its versions too, so compare them when the results differ.
+
+The check includes files that are not added to Git yet, and it never edits source files. For a formatting problem, it prints the command that fixes it. Only one check runs at a time on a PC. A second one, also in another worktree, waits for the first. The form without `-Quick` does not exist yet and fails.
 
 ## PowerShell scripts
 
@@ -18,16 +30,15 @@ Use PowerShell 7.6 LTS or newer (`pwsh`) for repository scripts. Use PascalCase 
 
 Use the same PascalCase name for a module directory, script module, and manifest, such as `ProcessScopeTools/ProcessScopeTools.psm1` and `ProcessScopeTools/ProcessScopeTools.psd1`. Name a Pester test after its target when the file covers one script or function, such as `Test-ConventionalCommit.Tests.ps1`.
 
-The PowerShell lint job checks tracked `.ps1`, `.psm1`, and `.psd1` files with PSScriptAnalyzer's built-in rules and fails on warnings, errors, and parse errors. Run the same check from the repository root:
+The PowerShell lint job checks `.ps1`, `.psm1`, and `.psd1` files with PSScriptAnalyzer's built-in rules and fails on warnings, errors, and parse errors. The script installs the right PSScriptAnalyzer version for the current user if it is missing. Run it from the repository root:
 
 ```powershell
-Install-PSResource -Name PSScriptAnalyzer -Version 1.25.0 -Repository PSGallery -Scope CurrentUser
 ./.github/scripts/Test-PowerShellScript.ps1
 ```
 
 ## Static analysis
 
-The Windows x64 Debug job runs CTest under Microsoft.CodeCoverage.Console. Run the tests locally after building with `ctest --test-dir out/build/x64-debug --no-tests=error --output-on-failure`.
+The Windows x64 Debug job runs CTest under Microsoft.CodeCoverage.Console. Run the tests locally after building with `ctest --preset x64-debug`.
 
 On pushes to main and same-repository PRs, GitHub Actions authenticates to SonarQube Cloud with OIDC. Keep secretless analysis enabled for the organization and automatic analysis disabled for ProcessScope. The scanner uses the Debug compilation database and imports `out/coverage.xml`. Tests and CI scripts are analyzed for issues and excluded from coverage metrics.
 
