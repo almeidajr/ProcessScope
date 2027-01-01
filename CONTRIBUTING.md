@@ -6,6 +6,8 @@ Open [GitHub Issues](https://github.com/almeidajr/ProcessScope/issues) for bugs,
 
 Open a pull request against `main` and use a [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/) title such as `fix(ui): correct column alignment`. Pull requests are squash-merged after the title, `clang-format`, PowerShell lint, Windows x64 Debug build, and clang-tidy checks pass. Use `feat` for features and `fix` for fixes, with an optional scope. Mark breaking changes with `!` in the title or a `BREAKING CHANGE:` footer in the PR description.
 
+The full CI runs when a pull request, including a draft, is opened, reopened or gets new commits, and on every push to `main`. A new commit cancels the older run of the same pull request. Editing the title or description reruns only the title check, and marking a draft ready runs nothing. Every Friday, CI also checks `main` without SonarQube to show when a new CI image breaks something.
+
 Format C and C++ files with the repository's `.clang-format` configuration. The repository uses LF for text files, including on Windows. Dependabot checks the vcpkg registry baseline weekly.
 
 Follow the [C++ guidelines](docs/cpp-guidelines.md) for naming, ownership, error handling, and Windows API boundaries.
