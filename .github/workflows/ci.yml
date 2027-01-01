@@ -55,6 +55,19 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      - &vcpkg-image
+        name: Get the CI image version
+        id: image
+        shell: pwsh
+        run: '"version=$env:ImageVersion" >> $env:GITHUB_OUTPUT'
+      # vcpkg hashes the compiler into each package, so the cache of another image is safe to restore.
+      - &vcpkg-cache
+        name: Cache vcpkg packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/AppData/Local/vcpkg/archives
+          key: vcpkg-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json') }}-${{ steps.image.outputs.version }}
+          restore-keys: vcpkg-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json') }}-
       - name: Build and run CTest with native coverage
         id: test
         shell: pwsh
@@ -69,12 +82,6 @@ jobs:
           if (-not (Select-String -LiteralPath out/coverage.xml -SimpleMatch "$PWD\src\" -Quiet)) {
               throw 'No production sources in coverage report.'
           }
-      - name: Cache SonarQube packages
-        if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.sonar/cache
-          key: ${{ runner.os }}-sonar
       - name: Authenticate to SonarQube Cloud
         id: auth
         # A failed test must not hide new SonarQube issues until the next push.
@@ -127,6 +134,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - *vcpkg-image
+      - *vcpkg-cache
       - name: Analyze Windows x64 Debug
         shell: pwsh
         run: |
@@ -144,6 +153,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - *vcpkg-image
+      - *vcpkg-cache
       - name: Initialize CodeQL
         env:
           # Manual builds require a full database for both pushes and pull requests.
