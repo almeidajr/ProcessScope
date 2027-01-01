@@ -68,7 +68,7 @@ From an x64 Visual Studio developer shell, configure and build with the shared p
 ```powershell
 cmake --preset x64-debug
 cmake --build --preset x64-debug
-ctest --test-dir out/build/x64-debug --output-on-failure
+ctest --preset x64-debug
 ./out/build/x64-debug/ProcessScope.exe
 ```
 

@@ -28,34 +28,25 @@ Use GoogleTest and CTest for project tests. Exercise pure functions directly wit
 
 ## SonarQube rules
 
-CI blocks a PR on any new SonarQube issue, and SonarQube's C++ rules do not run locally. Apply these rules, which have failed earlier PRs, while writing:
+CI blocks a PR on any new SonarQube issue. The [full local check](../CONTRIBUTING.md#local-check) finds almost all of them before you push. Apply these rules while writing. The first four shape a design, and the local check has missed the last one:
 
-- **S3574:** Let a lambda deduce its return type when the deduced type is already the one you want, also when its only `return` is a conditional such as `is_done ? std::optional{0} : std::nullopt`.
-- **S7040:** Write escape sequences in delimited form, such as `\u{2026}` and `\x{1b}`.
-- **S6177:** Put `using enum` in a scope that names many constants of the same enum.
-- **S3806:** Match the on-disk letter case in `#include` paths, such as `<Windows.h>` and `<TlHelp32.h>`.
-- **S7172:** Test presence with `has_value()` when an `std::optional` or `std::expected` holds a value that itself converts to `bool`, such as an integer.
-- **S3608:** Name each captured variable in a lambda capture list.
 - **S1188:** Give a lambda at most 20 lines, in tests too. Move the rest to a named function.
 - **S1820:** Give a class or struct at most 20 fields. Group fields that belong together in a struct of their own.
-- **S6004:** Declare a variable in the `if` or `switch` initializer when only that statement uses it.
-- **S936:** Take a function's address with `&`, such as `&CreateToolhelp32Snapshot`.
-- **S2738, S1181:** Catch the specific type you can handle, such as `std::system_error`. Keep `catch (...)` and `catch (const std::exception&)` for `main` and `noexcept` boundaries.
-- **S112:** Throw a specific exception type, such as `std::system_error` or `std::invalid_argument`, in tests too.
-- **S5008:** Give a pointer a meaningful type, such as `HANDLE`, instead of `void*`.
-- **S1669:** Choose names other than context-sensitive keywords such as `module`, `import`, `final` and `override`.
-- **S5213:** Take a callable that is only used during the call as a template parameter. Keep `std::function` for callables that are stored.
-- **S1238:** Pass large structs, such as a table of API functions or a pair of optional indexes, by reference to `const`.
-- **S5827:** Use `auto` when the initializer already names the type, also through a macro such as `RGB`.
 - **S3776:** Give a function a cognitive complexity of at most 25. Each branch counts one more for every level it is nested in, so move a nested branch to a function of its own.
 - **S1448:** Give a class at most 35 methods, private ones included. Count them before adding one. Make a helper that needs no private state a `static` function in the source file.
 - **S3230:** Initialize a data member in the class when its initial value does not depend on a constructor parameter.
-- **S1186:** Give every function and lambda a body that does something, in tests too. If one has to be empty, say why in a comment inside it.
 
-When SonarQube reports issues on a PR, list them before pushing the fix:
+Only CI checks these:
+
+- the [slow rules](../CONTRIBUTING.md#sonarqube-in-the-full-check) that follow execution paths
+- 10 security rules that SonarQube for VS Code does not run
+- SonarQube's rules for the CI scripts
+- the coverage and duplication limits
+
+Push once the full check passes and let CI decide. If CI still reports issues, list them all:
 
 ```powershell
 (Invoke-RestMethod 'https://sonarcloud.io/api/issues/search?componentKeys=almeidajr_ProcessScope&pullRequest=<number>&resolved=false&ps=500').issues | Format-Table rule, component, line, message -Wrap
 ```
 
-In the same PR as the fix, update the list above for every `cpp:` rule reported. Add a missing rule as one line with its key and what to write instead. If the rule is already listed, sharpen its wording so it covers the new case.
+Fix them together and rerun the full check before pushing again. Add a rule to the list above only when the local check can't find it, as one line with its key and what to write instead.
