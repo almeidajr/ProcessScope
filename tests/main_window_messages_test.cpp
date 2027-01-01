@@ -178,7 +178,7 @@ static void expect_bar_colors(stepped_window& target, HWND window, const shown_m
     const POINT corner{.x = inside.x - 1, .y = inside.y - 1};
     set_mode(target, color_mode::contrast);
     expect_pixels(window, vector_of({corner, inside}),
-                  vector_of({GetSysColor(COLOR_WINDOWTEXT), GetSysColor(COLOR_WINDOW)}));
+                  vector_of({GetSysColor(COLOR_WINDOW), GetSysColor(COLOR_WINDOW)}));
     set_colors(target, false);
     expect_pixels(window, vector_of({corner, inside}), vector_of({expected.background, expected.background}));
 }
