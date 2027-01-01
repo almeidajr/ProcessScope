@@ -501,12 +501,12 @@ static auto headings(HWND table) -> std::vector<std::pair<std::wstring, unsigned
     return result;
 }
 
-TEST(main_window, aligns_names_and_pids_left_and_measurements_right)
+TEST(main_window, aligns_names_left_and_numeric_columns_right)
 {
     main_window window{quiet_api(), {}, fixed_settings()};
     run_with(window, [](HWND handle) {
         const auto expected = vector_of<std::pair<std::wstring, unsigned>>({{L"Name", LVCFMT_LEFT},
-                                                                            {L"PID", LVCFMT_LEFT},
+                                                                            {L"PID", LVCFMT_RIGHT},
                                                                             {L"CPU", LVCFMT_RIGHT},
                                                                             {L"Working Set (MiB)", LVCFMT_RIGHT},
                                                                             {L"Private Bytes (MiB)", LVCFMT_RIGHT}});
