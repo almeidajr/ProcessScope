@@ -2,7 +2,6 @@
 
 param(
     [string]$ClangTidy = 'clang-tidy',
-    # Skips the slow clang-analyzer-* checks.
     [switch]$Quick
 )
 
@@ -12,11 +11,8 @@ $buildDirectory = 'out/build/x64-debug'
 $compilationDatabasePath = "$buildDirectory/compile_commands.json"
 $repositoryRoot = $PWD.Path
 $firstPartyPattern = '(src|tests)[\\/]'
-$compilationDatabase = Get-Content -LiteralPath $compilationDatabasePath -Raw -ErrorAction Stop | ConvertFrom-Json
 $translationUnits = @(
-    $compilationDatabase | ForEach-Object { [IO.Path]::GetFullPath($_.file, $_.directory) } |
-        Where-Object { [IO.Path]::GetRelativePath($repositoryRoot, $_) -match "^$firstPartyPattern" } |
-        Sort-Object -Unique |
+    & "$PSScriptRoot/Get-FirstPartyFile.ps1" | Where-Object { $_ -notmatch '\.h[^.]*$' } |
         Sort-Object { (Get-Item -LiteralPath $_ -ErrorAction Stop).Length } -Descending
 )
 if ($translationUnits.Count -eq 0) {

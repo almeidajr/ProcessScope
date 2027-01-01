@@ -1,7 +1,6 @@
 #Requires -Version 7.6
 
 param(
-    # Leaves out the slow clang-analyzer-* checks and SonarQube.
     [switch]$Quick
 )
 

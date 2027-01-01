@@ -5,14 +5,7 @@ $repositoryRoot = (Resolve-Path -LiteralPath "$PSScriptRoot/../..").Path
 $compilationDatabasePath = "$repositoryRoot/out/build/x64-debug/compile_commands.json"
 
 # Headers must be in the list too, because findings in them are reported only for listed files.
-$files = @(& "$PSScriptRoot/Get-WorkingFile.ps1" 'src', 'tests' | Where-Object { $_ -match '\.(c|cc|cpp|cxx|cppm|ixx|h|hh|hpp|hxx)$' } | ForEach-Object { [IO.Path]::GetFullPath($_, $repositoryRoot) })
-$builtFiles = Get-Content -LiteralPath $compilationDatabasePath -Raw | ConvertFrom-Json | ForEach-Object { [IO.Path]::GetFullPath($_.file, $_.directory) }
-# The analyzer guesses the settings of a source file that has no entry, which gives wrong findings.
-$missingFiles = @($files | Where-Object { $_ -notmatch '\.h[^.]*$' -and $_ -notin $builtFiles })
-if ($missingFiles.Count -gt 0) {
-    $missingFiles
-    throw 'These source files are not in the Windows x64 Debug compilation database. Add them to CMakeLists.txt and configure again.'
-}
+$files = @(& "$PSScriptRoot/Get-FirstPartyFile.ps1")
 
 $repository = 'SonarSource/sonarlint-vscode'
 # One copy serves all worktrees.
@@ -116,24 +109,24 @@ try {
     # The first run also downloads the 160 MB C++ analyzer.
     $deadline = [DateTime]::Now.AddMinutes(10)
     try {
-        $line = $server.StandardOutput.ReadLineAsync()
+        $pendingLine = $server.StandardOutput.ReadLineAsync()
         while ($true) {
             # Ctrl+C takes effect only between these short waits.
-            if (-not $line.Wait(500)) {
+            if (-not $pendingLine.Wait(500)) {
                 # The server logs how the analysis went before it answers the request.
                 if ($analysis.IsCompleted) { break }
                 if ([DateTime]::Now -gt $deadline) { throw 'The SonarQube analyzer did not finish within 10 minutes.' }
                 continue
             }
-            if ($null -eq $line.Result) { throw 'The SonarQube server stopped.' }
-            if ($line.Result -match '^Content-Length: (\d+)') { $length = [int]$Matches[1] }
-            if ($line.Result) {
-                $line = $server.StandardOutput.ReadLineAsync()
+            if ($null -eq $pendingLine.Result) { throw 'The SonarQube server stopped.' }
+            if ($pendingLine.Result -match '^Content-Length: (\d+)') { $length = [int]$Matches[1] }
+            if ($pendingLine.Result) {
+                $pendingLine = $server.StandardOutput.ReadLineAsync()
                 continue
             }
             $body = [char[]]::new($length)
             $null = $server.StandardOutput.ReadBlock($body, 0, $length)
-            $line = $server.StandardOutput.ReadLineAsync()
+            $pendingLine = $server.StandardOutput.ReadLineAsync()
             $message = [Text.Encoding]::UTF8.GetString([Text.Encoding]::Latin1.GetBytes($body)) | ConvertFrom-Json -AsHashtable
 
             switch ($message.method) {
@@ -163,9 +156,9 @@ try {
             }
         }
 
-        $reply = $analysis.GetAwaiter().GetResult()
-        $answer = $reply.Content.ReadAsStringAsync().GetAwaiter().GetResult()
-        if (-not $reply.IsSuccessStatusCode) { throw "The SonarQube server rejected the request: $answer" }
+        $httpResponse = $analysis.GetAwaiter().GetResult()
+        $responseText = $httpResponse.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+        if (-not $httpResponse.IsSuccessStatusCode) { throw "The SonarQube server rejected the request: $responseText" }
         # Each of these problems gives fewer findings without an error.
         $includePaths = @($log | Select-String 'MSVC INCLUDE environment variable value:(.*)' | ForEach-Object { $_.Matches.Groups[1].Value })
         foreach ($header in 'vcruntime.h', 'Windows.h') {
@@ -175,8 +168,8 @@ try {
         }
         $analyzedCount = ($log | Select-String '(\d+) compilation units? analyzed' | ForEach-Object { [int]$_.Matches.Groups[1].Value } | Measure-Object -Sum).Sum
         if ($analyzedCount -ne $files.Count) { throw "The SonarQube analyzer checked $([int]$analyzedCount) of $($files.Count) files." }
-        $response = $answer | ConvertFrom-Json
-        if ($null -eq $response.findings) { throw 'The SonarQube server returned no list of findings.' }
+        $analysisResult = $responseText | ConvertFrom-Json
+        if ($null -eq $analysisResult.findings) { throw 'The SonarQube server returned no list of findings.' }
     }
     catch {
         $log | Select-Object -Last 20
@@ -187,8 +180,8 @@ try {
     Write-Information "SonarQube C++ analyzer $($analyzer.actualVersion)" -Tags ToolVersion -InformationAction Continue
     Get-ChildItem -LiteralPath "$storePath/analyzer/cpp" -Directory | Where-Object Name -NE $analyzer.actualVersion | Remove-Item -Recurse -Force
 
-    if ($response.findings) {
-        $response.findings | Sort-Object filePath, { $_.textRange.startLine } | ForEach-Object {
+    if ($analysisResult.findings) {
+        $analysisResult.findings | Sort-Object filePath, { $_.textRange.startLine } | ForEach-Object {
             "$([IO.Path]::GetRelativePath($repositoryRoot, $_.filePath.TrimStart('/'))):$($_.textRange.startLine): $($_.ruleKey) $($_.message)"
         } | Select-Object -Unique
         throw 'SonarQube reported issues.'

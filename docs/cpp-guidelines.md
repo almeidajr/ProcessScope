@@ -36,7 +36,14 @@ CI blocks a PR on any new SonarQube issue. The [full local check](../CONTRIBUTIN
 - **S1448:** Give a class at most 35 methods, private ones included. Count them before adding one. Make a helper that needs no private state a `static` function in the source file.
 - **S3230:** Initialize a data member in the class when its initial value does not depend on a constructor parameter.
 
-Only CI runs the 41 rules that follow execution paths, and only CI checks the coverage and duplication limits. Push once the full check passes and let CI decide. If CI still reports issues, list them all:
+Only CI checks these:
+
+- the [slow rules](../CONTRIBUTING.md#sonarqube-in-the-full-check) that follow execution paths
+- 10 security rules that SonarQube for VS Code does not run
+- SonarQube's rules for the CI scripts
+- the coverage and duplication limits
+
+Push once the full check passes and let CI decide. If CI still reports issues, list them all:
 
 ```powershell
 (Invoke-RestMethod 'https://sonarcloud.io/api/issues/search?componentKeys=almeidajr_ProcessScope&pullRequest=<number>&resolved=false&ps=500').issues | Format-Table rule, component, line, message -Wrap

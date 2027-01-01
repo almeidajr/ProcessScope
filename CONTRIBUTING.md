@@ -29,6 +29,8 @@ The check includes files that are not added to Git yet, and it never edits sourc
 
 `git push` stops when the pushed files have not passed the full check. The hook in `.githooks` only compares, so it takes about half a second. Either form of the check turns it on for the whole clone, with all its worktrees, by setting `core.hooksPath`. Git then ignores any hooks in `.git/hooks`. A branch from before the hook was added pushes as before.
 
+Claude Code changes `core.hooksPath` to the full path of the main checkout's `.githooks` whenever it creates a worktree. Until either check sets it back, every worktree uses the hook of the branch in the main checkout: none if that branch has no hook, and otherwise one that also applies to branches from before the hook was added.
+
 A full check that passes records the ID of the files it checked, including new ones. Commit exactly those files, before or after the check. Any other change, also one made while the check runs, needs a new check. A branch that changes only `.md` files compared with `origin/main` needs none.
 
 Use `git push --no-verify` to skip the hook in two cases only:
@@ -48,7 +50,7 @@ Only C and C++ are turned on. Keep it that way, because SonarSource's licence ex
 
 ## PowerShell scripts
 
-Use PowerShell 7.6 LTS or newer (`pwsh`) for repository scripts. Use PascalCase `Verb-SingularNoun` for function names and runnable `.ps1` filenames, with [verbs approved by PowerShell](https://learn.microsoft.com/en-us/powershell/scripting/developer/cmdlet/approved-verbs-for-windows-powershell-commands). Use PascalCase parameter names, camelCase local variables, and full cmdlet names. Format scripts with `Invoke-Formatter` and the repository's four-space indentation.
+Use PowerShell 7.6 LTS or newer (`pwsh`) for repository scripts. The exception is `.githooks/pre-push`, because Git runs hooks with `sh` and starting PowerShell would slow every push. Use PascalCase `Verb-SingularNoun` for function names and runnable `.ps1` filenames, with [verbs approved by PowerShell](https://learn.microsoft.com/en-us/powershell/scripting/developer/cmdlet/approved-verbs-for-windows-powershell-commands). Use PascalCase parameter names, camelCase local variables, and full cmdlet names. Format scripts with `Invoke-Formatter` and the repository's four-space indentation.
 
 Use the same PascalCase name for a module directory, script module, and manifest, such as `ProcessScopeTools/ProcessScopeTools.psm1` and `ProcessScopeTools/ProcessScopeTools.psd1`. Name a Pester test after its target when the file covers one script or function, such as `Test-ConventionalCommit.Tests.ps1`.
 
