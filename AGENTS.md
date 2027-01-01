@@ -18,7 +18,7 @@ Before writing or reviewing C++ or changing the C++ toolchain, read and follow t
 
 ## Local check
 
-While working, run the quick check from the repository root. It takes about 40 seconds after the first build.
+While working, run the quick check from the repository root. It takes about 55 seconds after the first build.
 
 ```powershell
 ./.github/scripts/Test-Repository.ps1 -Quick

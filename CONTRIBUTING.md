@@ -14,7 +14,7 @@ Follow the [C++ guidelines](docs/cpp-guidelines.md) for naming, ownership, error
 
 ## Local check
 
-`Test-Repository.ps1` runs everything that CI would reject and a PC can check. Run the quick form while working, in about 40 seconds after the first build, and the full form before pushing, in about 2.5 minutes:
+`Test-Repository.ps1` runs everything that CI would reject and a PC can check. Run the quick form while working, in about 55 seconds after the first build, and the full form before pushing, in about 2.5 minutes:
 
 ```powershell
 ./.github/scripts/Test-Repository.ps1 -Quick

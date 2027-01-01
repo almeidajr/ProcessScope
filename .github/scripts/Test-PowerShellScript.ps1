@@ -8,7 +8,7 @@ foreach ($module in $modules) {
     if (-not (Get-Module -ListAvailable -FullyQualifiedName $module)) {
         Install-PSResource -Name $module.ModuleName -Version $module.RequiredVersion -Repository PSGallery -TrustRepository -Scope CurrentUser -ErrorAction Stop
     }
-    Import-Module -FullyQualifiedName $module -ErrorAction Stop
+    Import-Module -FullyQualifiedName $module -DisableNameChecking -ErrorAction Stop
     Write-Information "$($module.ModuleName) $($module.RequiredVersion)" -Tags ToolVersion -InformationAction Continue
 }
 
