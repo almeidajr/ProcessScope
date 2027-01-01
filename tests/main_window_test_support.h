@@ -69,7 +69,13 @@ void run_with(main_window& window, const auto& action)
     EXPECT_EQ(window.handle(), nullptr);
 }
 
+auto picture_of(HWND window) -> wil::unique_hbitmap;
+
 // The points are relative to the window.
+auto colors_in(HBITMAP picture, const std::vector<POINT>& points) -> std::vector<COLORREF>;
+
+auto save_picture(HBITMAP picture) -> std::string;
+
 auto pixels_of(HWND window, const std::vector<POINT>& points) -> std::vector<COLORREF>;
 
 auto center_pixel(HWND window) -> COLORREF;

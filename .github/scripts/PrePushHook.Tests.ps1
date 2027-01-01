@@ -47,7 +47,7 @@ BeforeAll {
     Copy-Item -Path "$root/.gitattributes", "$root/.gitignore" -Destination $clone
     Copy-Item -Path "$root/.githooks/pre-push" -Destination "$clone/.githooks"
     Copy-Item -Path "$PSScriptRoot/Test-Repository.ps1" -Destination "$clone/.github/scripts"
-    foreach ($step in 'Test-CppFormat', 'Test-PowerShellScript', 'Initialize-WindowsDebugBuild', 'Invoke-ClangTidy', 'Invoke-SonarQube') {
+    foreach ($step in 'Test-CppFormat', 'Test-PowerShellScript', 'Test-Workflow', 'Initialize-WindowsDebugBuild', 'Invoke-ClangTidy', 'Invoke-SonarQube') {
         Save-File ".github/scripts/$step.ps1" ''
     }
     Save-File 'src/app.cpp'
@@ -174,6 +174,23 @@ Describe 'pre-push hook' {
         Invoke-Push -Repository $worktree | Should -Match 'full check'
         Invoke-Check $worktree
         Invoke-Push -Repository $worktree | Should -Be 'pushed'
+    }
+
+    It 'works from a worktree when the main checkout has no hook' {
+        $worktree = "$sandbox/worktree"
+        git -C $clone worktree add --quiet -b second $worktree
+        git -C $clone rm --quiet -r .githooks
+        Save-File 'src/app.cpp' -Repository $worktree
+        Invoke-Check $worktree -Quick
+        Save-Commit $worktree
+        Invoke-Push -Repository $worktree | Should -Match 'full check'
+    }
+
+    It 'keeps a hook that the check did not install' {
+        $hook = "$clone/.git/hooks/pre-push"
+        $null = New-Item -Path $hook -Value 'own hook' -Force
+        { Invoke-Check -Quick } | Should -Throw '*Move your own hook*'
+        Get-Content -LiteralPath $hook | Should -Be 'own hook'
     }
 
     It 'allows a push from a branch that has no hook' {

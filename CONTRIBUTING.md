@@ -4,7 +4,7 @@ Open [GitHub Issues](https://github.com/almeidajr/ProcessScope/issues) for bugs,
 
 ## Pull requests
 
-Open a pull request against `main` and use a [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/) title such as `fix(ui): correct column alignment`. Pull requests are squash-merged after the title, `clang-format`, PowerShell lint, Windows x64 Debug build, and clang-tidy checks pass. Use `feat` for features and `fix` for fixes, with an optional scope. Mark breaking changes with `!` in the title or a `BREAKING CHANGE:` footer in the PR description.
+Open a pull request against `main` and use a [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/) title such as `fix(ui): correct column alignment`. Pull requests are squash-merged after all required checks pass. Use `feat` for features and `fix` for fixes, with an optional scope. Mark breaking changes with `!` in the title or a `BREAKING CHANGE:` footer in the PR description.
 
 The full CI runs when a pull request, including a draft, is opened, reopened or gets new commits, and on every push to `main`. A new commit cancels the older run of the same pull request. Editing the title or description reruns only the title check, and marking a draft ready runs nothing. Every Friday, CI also checks `main` without SonarQube to show when a new CI image breaks something.
 
@@ -12,33 +12,21 @@ Format C and C++ files with the repository's `.clang-format` configuration and t
 
 Follow the [C++ guidelines](docs/cpp-guidelines.md) for naming, ownership, error handling, and Windows API boundaries.
 
+In every language, tests and workflows included, let names and structure explain the code and write no comment by default. Add one only when it tells the reader something important that the code can't show, such as a Windows quirk or the reason for a surprising choice. Before adding a lint suppression, prove that the check fails without it.
+
 ## Local check
 
-`Test-Repository.ps1` runs everything that CI would reject and a PC can check. Run the quick form while working, in about 55 seconds after the first build, and the full form before pushing, in about 2.5 minutes:
+`Test-Repository.ps1` runs everything that CI would reject and a PC can check. [AGENTS.md](AGENTS.md#local-check) says when to run its quick and full forms, and when `--no-verify` is allowed. The rules there apply to everyone.
 
-```powershell
-./.github/scripts/Test-Repository.ps1 -Quick
-./.github/scripts/Test-Repository.ps1
-```
-
-Both use the same scripts and presets as CI to check the formatting, lint and test the PowerShell scripts, configure, build, run the tests, and run clang-tidy. The full form runs clang-tidy with every check and then SonarQube. A failed configure or build stops the check. After any other failure it carries on, so one run shows every problem. It lists the failed steps and the tool versions at the end. CI prints its versions too, so compare them when the results differ.
+Both use the same scripts and presets as CI to check the formatting, lint and test the PowerShell scripts, lint the workflows, configure, build, run the tests, and run clang-tidy. The full form runs clang-tidy with every check and then SonarQube. A failed configure or build stops the check. After any other failure it carries on, so one run shows every problem. It lists the failed steps and the tool versions at the end. CI prints its versions too, so compare them when the results differ.
 
 The check includes files that are not added to Git yet, and it never edits source files. For a formatting problem, it prints the command that fixes it. Only one check runs at a time on a PC. A second one, also in another worktree, waits for the first.
 
 ### Pre-push hook
 
-`git push` stops when the pushed files have not passed the full check. The hook in `.githooks` only compares, so it takes about half a second. Either form of the check turns it on for the whole clone, with all its worktrees, by setting `core.hooksPath`. Git then ignores any hooks in `.git/hooks`. A branch from before the hook was added pushes as before.
-
-Claude Code changes `core.hooksPath` to the full path of the main checkout's `.githooks` whenever it creates a worktree. Until either check sets it back, every worktree uses the hook of the branch in the main checkout: none if that branch has no hook, and otherwise one that also applies to branches from before the hook was added.
+`git push` stops when the pushed files have not passed the full check. The hook in `.githooks` only compares, so it takes about half a second. Either form of the check turns it on for the whole clone by installing a `pre-push` hook in `.git/hooks` and pointing `core.hooksPath` there. That hook runs the `.githooks/pre-push` of the worktree that pushes, so a branch without one pushes freely.
 
 A full check that passes records the ID of the files it checked, including new ones. Commit exactly those files, before or after the check. Any other change, also one made while the check runs, needs a new check. A branch that changes only `.md` files compared with `origin/main` needs none.
-
-Use `git push --no-verify` to skip the hook in two cases only:
-
-- a throwaway branch that won't be merged
-- a check that can't run because of a tool problem, which you state in the pull request
-
-Findings and failed tests are never a reason to skip it.
 
 ### SonarQube in the full check
 
@@ -60,9 +48,11 @@ The PowerShell lint job checks `.ps1`, `.psm1`, and `.psd1` files with PSScriptA
 ./.github/scripts/Test-PowerShellScript.ps1
 ```
 
+The same job runs `Test-Workflow.ps1`, which checks the GitHub workflows with actionlint.
+
 ## Static analysis
 
-The Windows x64 Debug job runs CTest under Microsoft.CodeCoverage.Console. Run the tests locally after building with `ctest --preset x64-debug`.
+The Windows x64 Debug job runs CTest under Microsoft.CodeCoverage.Console. When a test of the message bar's colors fails, the job's `window-pictures` artifact has the picture that the test saw. Run the tests locally after building with `ctest --preset x64-debug`.
 
 On pushes to main and same-repository PRs, GitHub Actions authenticates to SonarQube Cloud with OIDC. Keep secretless analysis enabled for the organization and automatic analysis disabled for ProcessScope. The scanner uses the Debug compilation database and imports `out/coverage.xml`. Tests and CI scripts are analyzed for issues and excluded from coverage metrics.
 

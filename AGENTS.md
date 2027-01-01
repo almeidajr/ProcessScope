@@ -18,13 +18,13 @@ Before writing or reviewing C++ or changing the C++ toolchain, read and follow t
 
 ## Local check
 
-While working, run the quick check from the repository root. It takes about 55 seconds after the first build.
+While working, run the quick check from the repository root:
 
 ```powershell
 ./.github/scripts/Test-Repository.ps1 -Quick
 ```
 
-Before pushing, run the full check. It takes about 2.5 minutes, so give the command a timeout of 10 minutes. It adds the slow clang-tidy checks and SonarQube.
+Before pushing, run the full check with a command timeout of 10 minutes:
 
 ```powershell
 ./.github/scripts/Test-Repository.ps1
