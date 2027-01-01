@@ -29,7 +29,7 @@ The Windows x64 Debug job runs CTest under Microsoft.CodeCoverage.Console. Run t
 
 On pushes to main and same-repository PRs, GitHub Actions authenticates to SonarQube Cloud with OIDC. Keep secretless analysis enabled for the organization and automatic analysis disabled for ProcessScope. The scanner uses the Debug compilation database and imports `out/coverage.xml`. Tests and CI scripts are analyzed for issues and excluded from coverage metrics.
 
-Every PR, including Dependabot updates, must pass the SonarQube quality gate and introduce zero issues of any severity. Sonar way requires 80% coverage on new production code, subject to the small-change exemption. The separate issue check verifies the analyzed commit and blocks new bugs, vulnerabilities and code smells even when the ratings pass.
+Every PR, including Dependabot updates, must pass the SonarQube quality gate and introduce zero issues of any severity. Sonar way requires 80% coverage on new production code, subject to the small-change exemption. The separate issue check verifies the analyzed commit and blocks new bugs, vulnerabilities and code smells even when the ratings pass. Both also run when a test fails, as long as the build succeeded. Coverage may then read low.
 
 Fork PRs run the build and tests without SonarQube authentication. A maintainer must review the changes and resubmit them on a branch in this repository for analysis before merging.
 
