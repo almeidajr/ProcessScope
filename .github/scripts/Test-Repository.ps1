@@ -41,6 +41,24 @@ function Invoke-Step {
     }
 }
 
+# A commit with the same files has the same ID.
+function Get-WorkingTreeId {
+    $index = New-TemporaryFile
+    try {
+        # The copy leaves the staged changes alone. It keeps the time of the original, which Git uses to find edits.
+        Copy-Item -LiteralPath (git rev-parse --git-path index) -Destination $index
+        $env:GIT_INDEX_FILE = $index
+        git -c core.safecrlf=false add --all
+        if ($LASTEXITCODE -ne 0) { throw 'Could not read the working files.' }
+        git write-tree
+        if ($LASTEXITCODE -ne 0) { throw 'Could not get the ID of the working files.' }
+    }
+    finally {
+        $env:GIT_INDEX_FILE = $null
+        Remove-Item -LiteralPath $index
+    }
+}
+
 $lock = [Threading.Mutex]::new($false, 'Global\ProcessScope.Test-Repository')
 $hasLock = $false
 Push-Location -LiteralPath "$PSScriptRoot/../.."
@@ -59,6 +77,11 @@ try {
         # The other check was ended early, which hands the lock to this one.
         $hasLock = $true
     }
+
+    # Git looks for a relative path in the worktree that pushes, so a branch without the hook can still push.
+    git config core.hooksPath .githooks
+    if ($LASTEXITCODE -ne 0) { throw 'Could not turn on the pre-push hook.' }
+    if (-not $Quick) { $treeId = Get-WorkingTreeId }
 
     Invoke-Step 'C++ formatting' { ./.github/scripts/Test-CppFormat.ps1 }
     Invoke-Step 'PowerShell lint' { ./.github/scripts/Test-PowerShellScript.ps1 }
@@ -89,6 +112,13 @@ try {
     "Tools: $($toolVersions -join ', ')"
     if ($failedSteps.Count -gt 0) {
         throw "The check failed in: $($failedSteps -join ', ')."
+    }
+    if (-not $Quick) {
+        if ((Get-WorkingTreeId) -ne $treeId) {
+            throw 'Files changed while the check ran, so it does not count. Run it again.'
+        }
+        # The pre-push hook reads this list. It needs LF line endings.
+        Add-Content -LiteralPath "$(git rev-parse --git-common-dir)/checked-trees" -Value "$treeId`n" -NoNewline
     }
     "The $($Quick ? 'quick' : 'full') check passed."
 }
