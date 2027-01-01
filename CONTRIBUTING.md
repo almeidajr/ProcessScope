@@ -21,9 +21,22 @@ Follow the [C++ guidelines](docs/cpp-guidelines.md) for naming, ownership, error
 ./.github/scripts/Test-Repository.ps1
 ```
 
-Both use the same scripts and presets as CI to check the formatting, lint the PowerShell scripts, configure, build, run the tests, and run clang-tidy. The full form runs clang-tidy with every check and then SonarQube. A failed configure or build stops the check. After any other failure it carries on, so one run shows every problem. It lists the failed steps and the tool versions at the end. CI prints its versions too, so compare them when the results differ.
+Both use the same scripts and presets as CI to check the formatting, lint and test the PowerShell scripts, configure, build, run the tests, and run clang-tidy. The full form runs clang-tidy with every check and then SonarQube. A failed configure or build stops the check. After any other failure it carries on, so one run shows every problem. It lists the failed steps and the tool versions at the end. CI prints its versions too, so compare them when the results differ.
 
 The check includes files that are not added to Git yet, and it never edits source files. For a formatting problem, it prints the command that fixes it. Only one check runs at a time on a PC. A second one, also in another worktree, waits for the first.
+
+### Pre-push hook
+
+`git push` stops when the pushed files have not passed the full check. The hook in `.githooks` only compares, so it takes about half a second. Either form of the check turns it on for the whole clone, with all its worktrees, by setting `core.hooksPath`. Git then ignores any hooks in `.git/hooks`. A branch from before the hook was added pushes as before.
+
+A full check that passes records the ID of the files it checked, including new ones. Commit exactly those files, before or after the check. Any other change, also one made while the check runs, needs a new check. A branch that changes only `.md` files compared with `origin/main` needs none.
+
+Use `git push --no-verify` to skip the hook in two cases only:
+
+- a throwaway branch that won't be merged
+- a check that can't run because of a tool problem, which you state in the pull request
+
+Findings and failed tests are never a reason to skip it.
 
 ### SonarQube in the full check
 
@@ -39,7 +52,7 @@ Use PowerShell 7.6 LTS or newer (`pwsh`) for repository scripts. Use PascalCase 
 
 Use the same PascalCase name for a module directory, script module, and manifest, such as `ProcessScopeTools/ProcessScopeTools.psm1` and `ProcessScopeTools/ProcessScopeTools.psd1`. Name a Pester test after its target when the file covers one script or function, such as `Test-ConventionalCommit.Tests.ps1`.
 
-The PowerShell lint job checks `.ps1`, `.psm1`, and `.psd1` files with PSScriptAnalyzer's built-in rules and fails on warnings, errors, and parse errors. The script installs the right PSScriptAnalyzer version for the current user if it is missing. Run it from the repository root:
+The PowerShell lint job checks `.ps1`, `.psm1`, and `.psd1` files with PSScriptAnalyzer's built-in rules and fails on warnings, errors, and parse errors. It then runs the Pester tests in `.github/scripts`. The script installs the right versions of PSScriptAnalyzer and Pester for the current user if they are missing. Run it from the repository root:
 
 ```powershell
 ./.github/scripts/Test-PowerShellScript.ps1

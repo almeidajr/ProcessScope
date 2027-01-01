@@ -1,0 +1,21 @@
+#!/bin/sh
+
+# Test-Repository.ps1 adds the tree ID of the files to this list when the full check passes.
+checked_trees="$(git rev-parse --git-common-dir)/checked-trees"
+status=0
+while read -r _ commit ref _; do
+    # Git sends only zeros when the push deletes the branch.
+    case $commit in *[!0]*) ;; *) continue ;; esac
+
+    # Without origin/main the comparison fails, which blocks the push.
+    if grep -qsxF "$(git rev-parse "$commit^{tree}")" "$checked_trees" ||
+        git diff-tree -r --quiet --merge-base refs/remotes/origin/main "$commit^{commit}" -- . ':(exclude)*.md'; then
+        continue
+    fi
+    echo "Blocked the push to $ref, because its files have not passed the full check." >&2
+    status=1
+done
+if [ $status -ne 0 ]; then
+    echo 'Run ./.github/scripts/Test-Repository.ps1, commit exactly the files that it checked, and push again.' >&2
+fi
+exit $status
