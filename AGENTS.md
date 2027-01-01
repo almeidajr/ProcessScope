@@ -24,7 +24,13 @@ While working, run the quick check from the repository root. It takes about 40 s
 ./.github/scripts/Test-Repository.ps1 -Quick
 ```
 
-Fix every step that it lists as failed. It may first wait for a check in another worktree.
+Before pushing, run the full check. It takes about 2.5 minutes, so give the command a timeout of 10 minutes. It adds the slow clang-tidy checks and SonarQube.
+
+```powershell
+./.github/scripts/Test-Repository.ps1
+```
+
+Fix every step that either check lists as failed. A check may first wait for one in another worktree.
 
 ## Pull requests
 

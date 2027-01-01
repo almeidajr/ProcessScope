@@ -14,15 +14,24 @@ Follow the [C++ guidelines](docs/cpp-guidelines.md) for naming, ownership, error
 
 ## Local check
 
-`Test-Repository.ps1 -Quick` finds most problems that CI would reject, in about 40 seconds after the first build:
+`Test-Repository.ps1` runs everything that CI would reject and a PC can check. Run the quick form while working, in about 40 seconds after the first build, and the full form before pushing, in about 2.5 minutes:
 
 ```powershell
 ./.github/scripts/Test-Repository.ps1 -Quick
+./.github/scripts/Test-Repository.ps1
 ```
 
-It uses the same scripts and presets as CI to check the formatting, lint the PowerShell scripts, configure, build, run the tests, and run clang-tidy in its quick form. A failed configure or build stops it. After any other failure it carries on, so one run shows every problem. It lists the failed steps and the tool versions at the end. CI prints its versions too, so compare them when the results differ.
+Both use the same scripts and presets as CI to check the formatting, lint the PowerShell scripts, configure, build, run the tests, and run clang-tidy. The full form runs clang-tidy with every check and then SonarQube. A failed configure or build stops the check. After any other failure it carries on, so one run shows every problem. It lists the failed steps and the tool versions at the end. CI prints its versions too, so compare them when the results differ.
 
-The check includes files that are not added to Git yet, and it never edits source files. For a formatting problem, it prints the command that fixes it. Only one check runs at a time on a PC. A second one, also in another worktree, waits for the first. The form without `-Quick` does not exist yet and fails.
+The check includes files that are not added to Git yet, and it never edits source files. For a formatting problem, it prints the command that fixes it. Only one check runs at a time on a PC. A second one, also in another worktree, waits for the first.
+
+### SonarQube in the full check
+
+`Invoke-SonarQube.ps1` runs SonarQube's C++ analyzer on every file in `src` and `tests`, without the editor, a sign-in or telemetry. Any finding fails it, and so does an analysis that did not cover every file. It leaves out 41 slow rules, which CI runs.
+
+It needs the [GitHub CLI](https://cli.github.com/), signed in. Each run asks GitHub for the latest release of SonarQube for VS Code, downloads it when it is new and verifies it. One copy in `%LOCALAPPDATA%\ProcessScope-SonarQube` serves all worktrees and is separate from the extension in your editor. It takes about 340 MB. When the latest release can't be downloaded, for example without a connection, the check uses that copy and says so next to the version.
+
+Only C and C++ are turned on. Keep it that way, because SonarSource's licence excludes AI use for some of its other analyzers.
 
 ## PowerShell scripts
 

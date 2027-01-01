@@ -1,14 +1,11 @@
 #Requires -Version 7.6
 
 param(
-    # Leaves out the slow clang-analyzer-* checks.
+    # Leaves out the slow clang-analyzer-* checks and SonarQube.
     [switch]$Quick
 )
 
 $ErrorActionPreference = 'Stop'
-if (-not $Quick) {
-    throw 'The full check does not exist yet. Run Test-Repository.ps1 -Quick.'
-}
 
 $failedSteps = [Collections.Generic.List[string]]::new()
 $toolVersions = [Collections.Generic.List[string]]::new()
@@ -82,7 +79,10 @@ try {
             if ($LASTEXITCODE -ne 0) { throw 'CTest did not pass.' }
         }
         Invoke-Step 'clang-tidy' {
-            ./.github/scripts/Invoke-ClangTidy.ps1 "$env:VSINSTALLDIR/VC/Tools/Llvm/x64/bin/clang-tidy.exe" -Quick
+            ./.github/scripts/Invoke-ClangTidy.ps1 "$env:VSINSTALLDIR/VC/Tools/Llvm/x64/bin/clang-tidy.exe" -Quick:$Quick
+        }
+        if (-not $Quick) {
+            Invoke-Step 'SonarQube' { ./.github/scripts/Invoke-SonarQube.ps1 }
         }
     }
 
@@ -90,7 +90,7 @@ try {
     if ($failedSteps.Count -gt 0) {
         throw "The check failed in: $($failedSteps -join ', ')."
     }
-    'The quick check passed.'
+    "The $($Quick ? 'quick' : 'full') check passed."
 }
 finally {
     Pop-Location
