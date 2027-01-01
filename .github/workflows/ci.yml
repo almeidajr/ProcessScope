@@ -37,9 +37,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install PSScriptAnalyzer
-        shell: pwsh
-        run: Install-PSResource -Name PSScriptAnalyzer -Version 1.25.0 -Repository PSGallery -TrustRepository -Scope CurrentUser
       - name: Analyze PowerShell scripts
         shell: pwsh
         run: ./.github/scripts/Test-PowerShellScript.ps1
@@ -67,7 +64,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           'built=true' >> $env:GITHUB_OUTPUT
           $collector = "$visualStudioPath/Common7/IDE/Extensions/Microsoft/CodeCoverage.Console/Microsoft.CodeCoverage.Console.exe"
-          & $collector collect -f xml -o out/coverage.xml ctest --test-dir out/build/x64-debug --no-tests=error --output-on-failure
+          & $collector collect -f xml -o out/coverage.xml ctest --preset x64-debug
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           if (-not (Select-String -LiteralPath out/coverage.xml -SimpleMatch "$PWD\src\" -Quiet)) {
               throw 'No production sources in coverage report.'

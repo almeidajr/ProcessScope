@@ -1,11 +1,13 @@
 #Requires -Version 7.6
-#Requires -Modules @{ ModuleName = 'PSScriptAnalyzer'; RequiredVersion = '1.25.0' }
 
-$scriptPaths = @(git ls-files -- '*.ps1' '*.psm1' '*.psd1')
-if ($LASTEXITCODE -ne 0) {
-    throw 'Could not list tracked PowerShell files.'
+$module = @{ ModuleName = 'PSScriptAnalyzer'; RequiredVersion = '1.25.0' }
+if (-not (Get-Module -ListAvailable -FullyQualifiedName $module)) {
+    Install-PSResource -Name $module.ModuleName -Version $module.RequiredVersion -Repository PSGallery -TrustRepository -Scope CurrentUser -ErrorAction Stop
 }
+Import-Module -FullyQualifiedName $module -ErrorAction Stop
+Write-Information "$($module.ModuleName) $($module.RequiredVersion)" -Tags ToolVersion -InformationAction Continue
 
+$scriptPaths = @(& "$PSScriptRoot/Get-WorkingFile.ps1" '*.ps1', '*.psm1', '*.psd1')
 $findings = foreach ($scriptPath in $scriptPaths) {
     Invoke-ScriptAnalyzer -Path $scriptPath -Severity Warning, Error, ParseError -ErrorAction Stop
 }

@@ -7,6 +7,7 @@ param(
 )
 
 $clangTidyPath = (Get-Command -Name $ClangTidy -CommandType Application -ErrorAction Stop).Source
+Write-Information "clang-tidy $((& $clangTidyPath --version | Select-String 'version').Line.Trim())" -Tags ToolVersion -InformationAction Continue
 $buildDirectory = 'out/build/x64-debug'
 $compilationDatabasePath = "$buildDirectory/compile_commands.json"
 $repositoryRoot = $PWD.Path
