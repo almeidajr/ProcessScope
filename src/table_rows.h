@@ -30,7 +30,7 @@ struct column_heading
 
 inline constexpr std::array table_headings{
     column_heading{.text = "Name", .is_right_aligned = false},
-    column_heading{.text = "PID", .is_right_aligned = false},
+    column_heading{.text = "PID", .is_right_aligned = true},
     column_heading{.text = "CPU", .is_right_aligned = true},
     column_heading{.text = "Working Set (MiB)", .is_right_aligned = true},
     column_heading{.text = "Private Bytes (MiB)", .is_right_aligned = true},
