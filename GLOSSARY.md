@@ -43,6 +43,20 @@ One execution of a process from creation to exit.
 The combination of process identifier (PID) and creation time used to
 distinguish one **Process Instance** from another.
 
+**Parent PID**
+
+The PID Windows recorded for the parent when a **Process Instance** began.
+The PID may since have been reused by another **Process Instance**.
+
+**Process Account**
+
+The user account associated with the primary access token of a
+**Process Instance**.
+
+**Process Uptime**
+
+The elapsed time since a **Process Instance** began, including time spent idle.
+
 **Process Continuity**
 
 Whether the same PID in two compared **Process Snapshots** represents the same
@@ -86,3 +100,9 @@ The percentage of time across all active logical processors that a process
 spent executing in user or kernel mode during the measured interval between
 two consecutive **Process Snapshots**. Each logical processor contributes
 equally regardless of clock frequency.
+
+**Cumulative CPU Time**
+
+The total time all threads of a **Process Instance** have spent executing in
+user or kernel mode since creation. Threads running in parallel can bring
+this total above **Process Uptime**.
