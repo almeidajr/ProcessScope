@@ -4,7 +4,7 @@ ProcessScope is an early-stage Windows process explorer intended to provide a li
 
 ## Direction
 
-The intended scope includes exploring process details and hierarchy, monitoring CPU and memory usage, and inspecting information such as loaded modules, connections, and command lines. These are goals, not implemented features.
+[PRODUCT.md](PRODUCT.md) says what ProcessScope is for, what it must respect and what is planned.
 
 ## Current status
 
