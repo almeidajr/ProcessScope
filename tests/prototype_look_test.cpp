@@ -188,3 +188,86 @@ TEST(prototype_look, DISABLED_pictures)
 {
     EXPECT_EXIT(exit_after(save_pictures_on_own_desktop), testing::ExitedWithCode(EXIT_SUCCESS), "");
 }
+
+static auto pixels_now(HWND control) -> std::vector<COLORREF>
+{
+    const auto area = window_area(control);
+    const int width = area.right - area.left;
+    const int height = area.bottom - area.top;
+    const wil::unique_hdc_window source{GetWindowDC(control)};
+    const wil::unique_hdc canvas{CreateCompatibleDC(source.get())};
+    const wil::unique_hbitmap bitmap{CreateCompatibleBitmap(source.get(), width, height)};
+    const auto selected = wil::SelectObject(canvas.get(), bitmap.get());
+    // In one step, because the control soon notices that the real pointer is somewhere else.
+    BitBlt(canvas.get(), 0, 0, width, height, source.get(), 0, 0, SRCCOPY);
+    std::vector<COLORREF> pixels;
+    for (int y = 0; y < area.bottom - area.top; ++y)
+    {
+        for (int x = 0; x < area.right - area.left; x += 3)
+        {
+            pixels.push_back(GetPixel(canvas.get(), x, y));
+        }
+    }
+    return pixels;
+}
+
+static auto differences(const std::vector<COLORREF>& one, const std::vector<COLORREF>& other) -> int
+{
+    int count = 0;
+    for (std::size_t index = 0; index < one.size(); ++index)
+    {
+        count += one[index] != other[index] ? 1 : 0;
+    }
+    return count;
+}
+
+// The box has no hover state of its own, so a moving pointer must change no pixel.
+static void hover_box(stepped_window& target, HWND window)
+{
+    ASSERT_TRUE(is_signalled(target.engine.idle));
+    wait_until_shown(target);
+    target.appearance = windows_appearance{.has_dark_theme = true};
+    auto* const box = filter_box(window);
+    for (const auto shown : {look::documented, look::themed, look::fluent})
+    {
+        for (const auto mode : {color_mode::light, color_mode::dark, color_mode::contrast})
+        {
+            proto.shown = shown;
+            proto.mode = mode;
+            SendMessageW(window, apply_prototype, 0, 0);
+            SendMessageW(window, WM_COMMAND, go_to_table, 0);
+            Sleep(50);
+            wait_until_shown(target);
+            const auto before = pixels_now(box);
+            SendMessageW(box, WM_MOUSEMOVE, 0, MAKELPARAM(5, 5));
+            const auto over = differences(before, pixels_now(box));
+            Sleep(50);
+            wait_until_shown(target);
+            EXPECT_EQ(over, 0) << "over, look " << std::to_underlying(shown) << " mode " << std::to_underlying(mode);
+            EXPECT_EQ(differences(before, pixels_now(box)), 0)
+                << "after, look " << std::to_underlying(shown) << " mode " << std::to_underlying(mode);
+            SendMessageW(window, WM_COMMAND, go_to_filter_box, 0);
+            SendMessageW(box, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(5, 5));
+            Sleep(50);
+            wait_until_shown(target);
+            const auto pressed = pixels_now(box);
+            SendMessageW(box, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(60, 5));
+            // The caret can blink in between.
+            EXPECT_LE(differences(pressed, pixels_now(box)), 20)
+                << "over, dragging, look " << std::to_underlying(shown) << " mode " << std::to_underlying(mode);
+            SendMessageW(box, WM_LBUTTONUP, 0, MAKELPARAM(60, 5));
+        }
+    }
+}
+
+static void hover_box_on_own_desktop()
+{
+    const auto desktop = use_own_desktop();
+    stepped_window target{.engine = {.results = vector_of<collection_result>({base_rows(0, {})})}};
+    run_on_own_desktop(target, desktop, hover_box);
+}
+
+TEST(prototype_look, DISABLED_hover)
+{
+    EXPECT_EXIT(exit_after(hover_box_on_own_desktop), testing::ExitedWithCode(EXIT_SUCCESS), "");
+}

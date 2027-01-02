@@ -732,14 +732,19 @@ void show_clear_button(HWND box, HWND clear)
 
 static void draw_box(HWND box)
 {
-    const wil::unique_hdc_window canvas{GetWindowDC(box)};
+    const wil::unique_hdc_window screen{GetWindowDC(box)};
     auto area = area_of(box);
     RECT inside{};
     GetClientRect(box, &inside);
     MapWindowPoints(box, nullptr, std::bit_cast<POINT*>(&inside), 2);
     OffsetRect(&inside, -area.left, -area.top);
     OffsetRect(&area, -area.left, -area.top);
-    ExcludeClipRect(canvas.get(), inside.left, inside.top, inside.right, inside.bottom);
+    ExcludeClipRect(screen.get(), inside.left, inside.top, inside.right, inside.bottom);
+    // Copied to the screen in one step. Windows asks for the border whenever the pointer enters or leaves the box, and the
+    // layers below would flicker.
+    const wil::unique_hdc canvas{CreateCompatibleDC(screen.get())};
+    const wil::unique_hbitmap buffer{CreateCompatibleBitmap(screen.get(), area.right, area.bottom)};
+    const auto selected = wil::SelectObject(canvas.get(), buffer.get());
     FillRect(canvas.get(), &area, brush_for(canvas.get(), bar_background()));
     const bool has_focus = GetFocus() == box;
     if (is_drawn_by_us())
@@ -770,6 +775,7 @@ static void draw_box(HWND box)
     const auto color = is_dark() ? RGB(0xCF, 0xCF, 0xCF) : RGB(0x5D, 0x5D, 0x5D);
     draw_glyph(canvas.get(), L"\u{e721}", icon, to_pixels(14, text_scale),
                is_contrast() ? GetSysColor(COLOR_WINDOWTEXT) : color);
+    BitBlt(screen.get(), 0, 0, area.right, area.bottom, canvas.get(), 0, 0, SRCCOPY);
 }
 
 // Keeps the edit control and only adds space around its text, for the border, the magnifier and the clear button.
