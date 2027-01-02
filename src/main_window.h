@@ -84,6 +84,7 @@ class main_window
     HWND pause_button = nullptr;
     HWND interval_button = nullptr;
     HWND filter_box = nullptr;
+    HWND clear_button = nullptr;
     // Exists from WM_CREATE until WM_DESTROY.
     std::unique_ptr<accessibility> screen_readers;
     // Exists from WM_CREATE on. A menu can return to it after the window has closed.

@@ -5,7 +5,7 @@
 #include "monitoring_view.h"
 #include "monitoring_worker.h"
 #include "process_table.h"
-#include "prototype_rows.h"
+#include "prototype_look.h"
 #include "system_theme.h"
 #include "window_helpers.h"
 #include "window_messages.h"
@@ -102,19 +102,9 @@ void main_window::run(int show_command)
     MSG message{};
     while (GetMessageW(&message, nullptr, 0, 0) > 0)
     {
-        if (message.message == WM_KEYDOWN && (message.wParam == VK_F8 || message.wParam == VK_F7))
+        if (message.message == WM_KEYDOWN && change_prototype(message.wParam))
         {
-            if (message.wParam == VK_F8)
-            {
-                set_rows(static_cast<rows_variant>((static_cast<int>(current_rows()) + 1) % 3));
-            }
-            else
-            {
-                toggle_tall_rows();
-            }
-            shape_rows(table->handle(), nullptr);
-            refresh();
-            RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
+            SendMessageW(window, apply_prototype, 0, 0);
             continue;
         }
         auto* const active = message.hwnd == filter_box ? box_shortcuts.get() : shortcuts.get();
@@ -261,6 +251,13 @@ auto main_window::handle_message(UINT message, WPARAM wparam, LPARAM lparam) -> 
         settings.display_dpi = HIWORD(wparam);
         apply_style(*std::bit_cast<const RECT*>(lparam));
         return 0;
+    case apply_prototype:
+        // Reads the settings again, so that a change that is over can return to them.
+        settings = settings_from(reader.read_appearance(), settings.display_dpi);
+        apply_style(area_of(window));
+        apply_colors();
+        refresh();
+        return 0;
     case settings_changed:
         if (const auto previous =
                 std::exchange(settings, settings_from(reader.read_appearance(), settings.display_dpi));
@@ -268,7 +265,7 @@ auto main_window::handle_message(UINT message, WPARAM wparam, LPARAM lparam) -> 
         {
             apply_style(area_of(window));
         }
-        style.colors = choose_style(settings).colors;
+        style.colors = prototype_style(settings).colors;
         // Even in the same mode, because one contrast theme can replace another.
         apply_colors();
         return 0;
@@ -289,19 +286,23 @@ auto main_window::handle_message(UINT message, WPARAM wparam, LPARAM lparam) -> 
         restore_focus(window, table->handle());
         return 0;
     case WM_ERASEBKGND:
-        fill_background(window, std::bit_cast<HDC>(wparam), background_of(style));
+        fill_background(window, std::bit_cast<HDC>(wparam), bar_background());
         return TRUE;
     case WM_CTLCOLOREDIT:
         SetTextColor(std::bit_cast<HDC>(wparam), text_color_of(style));
-        SetBkColor(std::bit_cast<HDC>(wparam), background_of(style));
-        [[fallthrough]];
+        SetBkColor(std::bit_cast<HDC>(wparam), box_background(filter_box));
+        return std::bit_cast<LRESULT>(brush_for(std::bit_cast<HDC>(wparam), box_background(filter_box)));
     case WM_CTLCOLORBTN:
         // For a button, the background around it.
-        return std::bit_cast<LRESULT>(brush_for(std::bit_cast<HDC>(wparam), background_of(style)));
+        return std::bit_cast<LRESULT>(brush_for(std::bit_cast<HDC>(wparam), bar_background()));
     case WM_DRAWITEM:
         messages->draw(*std::bit_cast<const DRAWITEMSTRUCT*>(lparam));
         return TRUE;
     case WM_NOTIFY:
+        if (const auto drawn = draw_prototype_button(lparam))
+        {
+            return drawn;
+        }
         // The table can already notify the window while it is being created.
         return table ? table->answer(lparam) : std::nullopt;
     case WM_COMMAND:
@@ -357,6 +358,10 @@ auto main_window::handle_command(WORD command) -> std::optional<LRESULT>
         return 0;
     case go_to_filter_box:
         SendMessageW(filter_box, EM_SETSEL, 0, -1);
+        SetFocus(filter_box);
+        return 0;
+    case clear_filter_command:
+        SetWindowTextW(filter_box, L"");
         SetFocus(filter_box);
         return 0;
     case IDCANCEL:
@@ -449,6 +454,7 @@ void main_window::create_controls()
     screen_readers = std::make_unique<accessibility>();
     pause_button = create_button(window, pause_or_resume_command);
     interval_button = create_button(window, choose_interval_command);
+    clear_button = create_clear_button(window);
     filter_box = create_control(window, WC_EDITW, WS_GROUP | WS_TABSTOP | ES_AUTOHSCROLL);
     SetWindowLongPtrW(filter_box, GWLP_ID, filter_box_number);
     // The theme of Windows draws the border only for this style.
@@ -459,13 +465,14 @@ void main_window::create_controls()
     table = std::make_unique<process_table>(window, view, style);
     status_line = create_control(window, STATUSCLASSNAMEW, SBARS_SIZEGRIP);
     messages = std::make_unique<message_bar>(window, *screen_readers, style);
+    connect_prototype(filter_box, clear_button, table->handle(), status_line);
     refresh();
 }
 
 void main_window::open_at_default_size()
 {
     settings = settings_from(reader.read_appearance(), GetDpiForWindow(window));
-    const auto initial = choose_style(settings);
+    const auto initial = prototype_style(settings);
     MONITORINFO monitor{};
     monitor.cbSize = sizeof(monitor);
     THROW_IF_WIN32_BOOL_FALSE(GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &monitor));
@@ -498,7 +505,7 @@ static auto create_font(const font_style& font) -> wil::unique_hfont
 
 void main_window::apply_style(const RECT& area)
 {
-    style = choose_style(settings);
+    style = prototype_style(settings);
     auto icons = create_font(style.icons);
     auto text = create_font(style.text);
     auto numbers = create_font(style.numbers);
@@ -532,6 +539,7 @@ void main_window::apply_colors() const
     table->apply_colors(style.colors);
     messages->apply_colors(style.colors);
     set_menu_theme(is_dark);
+    theme_prototype(pause_button, interval_button, filter_box, table->handle(), status_line);
     const BOOL has_dark_title = is_dark ? TRUE : FALSE;
     // Only the title bar keeps the other colors if this fails.
     LOG_IF_FAILED(
@@ -571,7 +579,8 @@ void main_window::lay_out() const
     THROW_IF_WIN32_BOOL_FALSE(GetClientRect(window, &client));
     const measured_heights heights{.status_line = height_of(status_line),
                                    .message_text = messages->text_height(client.right)};
-    const auto layout = arrange_controls(style, {.width = client.right, .height = client.bottom}, heights);
+    const auto layout =
+        prototype_layout(arrange_controls(style, {.width = client.right, .height = client.bottom}, heights));
     for (const auto& [control, area] :
          {std::pair{table->handle(), layout.table}, std::pair{messages->handle(), layout.message_bar},
           std::pair{pause_button, layout.pause_button}, std::pair{interval_button, layout.interval_button},
@@ -580,6 +589,7 @@ void main_window::lay_out() const
         THROW_IF_WIN32_BOOL_FALSE(SetWindowPos(control, nullptr, area.left, area.top, area.width, area.height,
                                                SWP_NOZORDER | SWP_NOACTIVATE));
     }
+    place_prototype(filter_box, clear_button);
     // Windows would keep what is already drawn, but the text can wrap at other places.
     InvalidateRect(messages->handle(), nullptr, FALSE);
 }
@@ -671,9 +681,9 @@ void main_window::refresh()
         return;
     }
     table->show();
-    show_text(window, GetEnvironmentVariableW(L"PROTOTYPE_TITLE", nullptr, 0) != 0
-                          ? std::wstring{rows_name()} + L" - F8 switches, F7 taller rows"
-                          : to_utf16(view.title()));
+    show_text(window, GetEnvironmentVariableW(L"PROTOTYPE_PLAIN_TITLE", nullptr, 0) != 0 ? to_utf16(view.title())
+                                                                                         : prototype_title());
+    show_clear_button(filter_box, clear_button);
     show_text(pause_button, with_access_key(view.pause_command_text()));
     show_interval();
     if (messages->show(view.message()))

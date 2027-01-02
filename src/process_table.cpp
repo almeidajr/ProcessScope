@@ -1,6 +1,6 @@
 #include "process_table.h"
 #include "monitoring_view.h"
-#include "prototype_rows.h"
+#include "prototype_look.h"
 #include "system_theme.h"
 #include "window_helpers.h"
 #include "window_messages.h"
@@ -262,7 +262,7 @@ void process_table::apply_style(const window_style& next_style, table_fonts next
                                   style.column_widths.at(index), previous.column_widths.at(index));
         SendMessageW(table, LVM_SETCOLUMNWIDTH, index, width);
     }
-    shape_rows(table, &style);
+    shape_rows(table);
 }
 
 void process_table::apply_colors(const color_style& colors)
@@ -358,6 +358,13 @@ void process_table::show_sorting() const
 auto process_table::answer(LPARAM lparam) -> std::optional<LRESULT>
 {
     const auto& header = *std::bit_cast<const NMHDR*>(lparam);
+    if (header.hwndFrom == table_header(table) && header.code == NM_CUSTOMDRAW)
+    {
+        if (const auto drawn = draw_prototype_header(*std::bit_cast<const NMCUSTOMDRAW*>(lparam)))
+        {
+            return drawn;
+        }
+    }
     if (header.hwndFrom == table_header(table) && header.code == NM_CUSTOMDRAW && style.colors.mode == color_mode::dark)
     {
         return draw_heading(*std::bit_cast<const NMCUSTOMDRAW*>(lparam), style);
@@ -371,11 +378,13 @@ auto process_table::answer(LPARAM lparam) -> std::optional<LRESULT>
     case LVN_GETDISPINFOW:
         fill_cell(view, std::bit_cast<NMLVDISPINFOW*>(lparam)->item);
         return 0;
+    case LVN_GETEMPTYMARKUP:
+        return answer_empty_table(lparam);
     case NM_CUSTOMDRAW:
-        if (const auto result = draw_prototype_row(view, style, *std::bit_cast<NMLVCUSTOMDRAW*>(lparam), fonts.text,
-                                                   fonts.numbers))
+        if (const auto drawn = draw_prototype_row(view, *std::bit_cast<NMLVCUSTOMDRAW*>(lparam), fonts.text,
+                                                  fonts.numbers))
         {
-            return result;
+            return drawn;
         }
         color_row(view, style, *std::bit_cast<NMLVCUSTOMDRAW*>(lparam));
         outline_selection(*std::bit_cast<const NMCUSTOMDRAW*>(lparam), style);
