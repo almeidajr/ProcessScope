@@ -20,7 +20,7 @@ enum class look : int
 struct prototype_state
 {
     look shown = look::fluent;
-    int row_height = 24;
+    int row_height = 32;
     std::optional<bool> has_red_ended_rows; // By default not in the fluent look.
     bool has_strong_outlines = true;        // At least 3:1, as PRODUCT.md will ask for.
     std::optional<color_mode> mode;
