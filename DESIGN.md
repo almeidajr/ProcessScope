@@ -9,7 +9,7 @@ Exact values live in the code, not here.
 | Values | File |
 | --- | --- |
 | Colors, fonts, sizes, positions | `src/window_style.cpp` |
-| Messages, status line, title, timings | `src/monitoring_view.cpp` |
+| Messages, status line, title, intervals, timings | `src/monitoring_view.h` and `src/monitoring_view.cpp` |
 | Headings, marks, sorting | `src/table_rows.h` and `src/table_rows.cpp` |
 | Commands and shortcut keys | `src/window_messages.h` |
 | Number formats | `src/formatting.cpp` |
@@ -30,16 +30,16 @@ Exact values live in the code, not here.
 
 - **Order.** Command bar, table, message bar, status line.
 - **Growth.** Everything grows with the display scaling. Text and the controls around it also follow the Windows text size.
-- **Window.** Opens at a fixed size, or smaller on a small screen. It always fits the command bar, three rows and a one-line message.
+- **Window.** Opens at a fixed size, smaller on a small screen and wider with very large text. It always fits the command bar, three rows and a one-line message.
 - **Cut text.** Ends in "…" in the table. The status line just stops, and messages wrap.
 
 ## Table
 
 - **Movement.** Values change with every update, but rows move only every few seconds, and not until shortly after the last use of the table. Sorting, filtering and "Update row order" move them at once.
 - **Screen readers.** While one runs, rows move only on such a command, and once when the first CPU values arrive.
-- **Marks.** "(new)", "(ended)" and "(may have restarted)" follow the name for a few seconds. New and ended rows also have a color. An ended row shows no values.
+- **Marks.** "(new)", "(ended)" and "(may have restarted)" follow the name for at least a few seconds. New and ended rows also have a color. An ended row shows no values.
 - **Selection.** One row. It follows the process, not the place in the table. It clears when the filter hides the process.
-- **Sorting.** The table opens with the highest CPU Usage first. A new column starts ascending, and a second click reverses it. Missing values are always last. Ties go by name, then PID.
+- **Sorting.** The highest CPU Usage comes first, as soon as there are values. A new column starts ascending, and a second click reverses it. Missing values are always last. Ties go by name, then PID.
 - **Alignment.** Name on the left. PID and all values on the right, in a font whose digits have equal widths.
 
 ## Commands and keys
