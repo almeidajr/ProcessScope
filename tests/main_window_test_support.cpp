@@ -77,7 +77,7 @@ void ignore_real_input(HWND window)
     THROW_IF_WIN32_BOOL_FALSE(SetLayeredWindowAttributes(window, 0, opaque, LWA_ALPHA));
 }
 
-auto picture_of(HWND window) -> wil::unique_hbitmap
+auto picture_of(HWND window, bool has_full_content) -> wil::unique_hbitmap
 {
     RECT area{};
     THROW_IF_WIN32_BOOL_FALSE(GetWindowRect(window, &area));
@@ -87,7 +87,7 @@ auto picture_of(HWND window) -> wil::unique_hbitmap
     const wil::unique_hdc memory{CreateCompatibleDC(screen.get())};
     wil::unique_hbitmap bitmap{CreateCompatibleBitmap(screen.get(), width, height)};
     const auto selected = wil::SelectObject(memory.get(), bitmap.get());
-    THROW_IF_WIN32_BOOL_FALSE(PrintWindow(window, memory.get(), 0));
+    THROW_IF_WIN32_BOOL_FALSE(PrintWindow(window, memory.get(), has_full_content ? PW_RENDERFULLCONTENT : 0));
     return bitmap;
 }
 

@@ -5,6 +5,7 @@
 #include "monitoring_view.h"
 #include "monitoring_worker.h"
 #include "process_table.h"
+#include "prototype_rows.h"
 #include "system_theme.h"
 #include "window_helpers.h"
 #include "window_messages.h"
@@ -101,6 +102,21 @@ void main_window::run(int show_command)
     MSG message{};
     while (GetMessageW(&message, nullptr, 0, 0) > 0)
     {
+        if (message.message == WM_KEYDOWN && (message.wParam == VK_F8 || message.wParam == VK_F7))
+        {
+            if (message.wParam == VK_F8)
+            {
+                set_rows(static_cast<rows_variant>((static_cast<int>(current_rows()) + 1) % 3));
+            }
+            else
+            {
+                toggle_tall_rows();
+            }
+            shape_rows(table->handle(), nullptr);
+            refresh();
+            RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
+            continue;
+        }
         auto* const active = message.hwnd == filter_box ? box_shortcuts.get() : shortcuts.get();
         // IsDialogMessageW handles Tab, Enter, Esc and the underlined characters of the buttons.
         if (TranslateAcceleratorW(window, active, &message) == 0 && IsDialogMessageW(window, &message) == FALSE)
@@ -655,7 +671,9 @@ void main_window::refresh()
         return;
     }
     table->show();
-    show_text(window, to_utf16(view.title()));
+    show_text(window, GetEnvironmentVariableW(L"PROTOTYPE_TITLE", nullptr, 0) != 0
+                          ? std::wstring{rows_name()} + L" - F8 switches, F7 taller rows"
+                          : to_utf16(view.title()));
     show_text(pause_button, with_access_key(view.pause_command_text()));
     show_interval();
     if (messages->show(view.message()))

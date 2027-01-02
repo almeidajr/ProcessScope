@@ -67,6 +67,14 @@ static auto has_dark_theme() -> bool
     return header && GetThemeColor(header.get(), HP_HEADERITEM, HIS_NORMAL, TMT_TEXTCOLOR, &text) >= 0;
 }
 
+auto accent_color(bool is_dark) -> std::uint32_t
+{
+    using enum view_management::UIColorType;
+    static const auto settings = open_settings();
+    const auto color = settings.GetColorValue(is_dark ? AccentLight2 : AccentDark1);
+    return (std::uint32_t{color.R} << 16U) | (std::uint32_t{color.G} << 8U) | color.B;
+}
+
 auto read_appearance() -> windows_appearance
 {
     using enum color_mode;

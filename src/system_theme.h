@@ -1,6 +1,7 @@
 #pragma once
 #include "window_style.h"
 #include <Windows.h>
+#include <cstdint>
 #include <functional>
 #include <memory>
 
@@ -13,6 +14,9 @@ struct windows_appearance
 };
 
 auto read_appearance() -> windows_appearance;
+
+// PROTOTYPE: 0xRRGGBB, the shade that WinUI uses for an accent fill.
+auto accent_color(bool is_dark) -> std::uint32_t;
 
 // Narrator does not set this flag.
 auto is_screen_reader_flag_set() -> bool;

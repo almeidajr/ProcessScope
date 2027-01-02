@@ -1,5 +1,6 @@
 #include "process_table.h"
 #include "monitoring_view.h"
+#include "prototype_rows.h"
 #include "system_theme.h"
 #include "window_helpers.h"
 #include "window_messages.h"
@@ -261,6 +262,7 @@ void process_table::apply_style(const window_style& next_style, table_fonts next
                                   style.column_widths.at(index), previous.column_widths.at(index));
         SendMessageW(table, LVM_SETCOLUMNWIDTH, index, width);
     }
+    shape_rows(table, &style);
 }
 
 void process_table::apply_colors(const color_style& colors)
@@ -370,6 +372,11 @@ auto process_table::answer(LPARAM lparam) -> std::optional<LRESULT>
         fill_cell(view, std::bit_cast<NMLVDISPINFOW*>(lparam)->item);
         return 0;
     case NM_CUSTOMDRAW:
+        if (const auto result = draw_prototype_row(view, style, *std::bit_cast<NMLVCUSTOMDRAW*>(lparam), fonts.text,
+                                                   fonts.numbers))
+        {
+            return result;
+        }
         color_row(view, style, *std::bit_cast<NMLVCUSTOMDRAW*>(lparam));
         outline_selection(*std::bit_cast<const NMCUSTOMDRAW*>(lparam), style);
         return draw_cell(*std::bit_cast<const NMLVCUSTOMDRAW*>(lparam), fonts.text, fonts.numbers);
