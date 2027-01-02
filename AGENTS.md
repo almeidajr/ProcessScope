@@ -16,6 +16,10 @@ Use the single-context layout. See `docs/agents/domain.md`.
 
 Before writing or reviewing C++ or changing the C++ toolchain, read and follow the [C++ guidelines](docs/cpp-guidelines.md).
 
+## Window changes
+
+Before changing anything the user sees or operates in the window, read [DESIGN.md](DESIGN.md). Update it and the README in the same pull request.
+
 ## Local check
 
 While working, run the quick check from the repository root:
