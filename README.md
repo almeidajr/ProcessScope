@@ -4,7 +4,7 @@ ProcessScope is an early-stage Windows process explorer intended to provide a li
 
 ## Direction
 
-The intended scope includes exploring process details and hierarchy, monitoring CPU and memory usage, and inspecting information such as loaded modules, connections, and command lines. These are goals, not implemented features.
+[PRODUCT.md](PRODUCT.md) says what ProcessScope is for, what it must respect and what is planned.
 
 ## Current status
 
@@ -25,7 +25,7 @@ ProcessScope opens one window with a live table of every process that Windows li
 - Type in the box beside **Interval** to show only the processes whose name contains the text or whose PID starts with it. Upper and lower case of A to Z count as equal, and spaces around the text do not count. The status line then says how many processes match, such as `Processes: 12 of 312`. The filter is empty at every start.
 - The context menu of a row copies it, sorts the table and updates the row order. Ctrl+C copies the selected row and F5 updates the order. In the filter box, Ctrl+C copies the selected text instead.
 - Ctrl+F goes to the filter box and selects its text. In the box, Esc clears the filter and goes to the table. Enter or Down keeps the filter and goes to the table.
-- Values change with every capture, but rows move at most every 5 seconds. They stay in place while you use the table and for 3 seconds afterwards. While a screen reader runs, they move only when you sort, change the filter or update the order. These commands move the rows at once.
+- Values change with every capture, but rows move at most every 5 seconds. They stay in place while you use the table and for 3 seconds afterwards. While a screen reader runs, they move only when you sort, change the filter or update the order, and once when the first CPU values arrive. These commands move the rows at once.
 
 A process is marked for about 3 seconds after a change:
 
